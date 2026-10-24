@@ -3,6 +3,7 @@
 //   node render.mjs --fps 60 --out x.mp4    -> other frame rate / file
 //   node render.mjs --from 20 --to 30       -> render a time range only
 //   node render.mjs --stills 3,12.5,40 --dir frames  -> PNG stills at those times
+//   node render.mjs --query mock=dc-a --stills 1,3.5 --dir mockups --prefix dc-a  -> mockup stills
 import puppeteer from 'puppeteer-core';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -23,7 +24,7 @@ const browser = await puppeteer.launch({ executablePath: chrome, headless: true,
 const page = await browser.newPage();
 await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
 page.on('pageerror', e => console.error('page error:', e.message));
-await page.goto(pathToFileURL(path.join(here, 'mneme-showcase.html')).href + '?render=1');
+await page.goto(pathToFileURL(path.join(here, 'mneme-showcase.html')).href + '?render=1' + (arg('query') ? '&' + arg('query') : ''));
 await page.evaluate(() => document.fonts.ready);
 const DUR = await page.evaluate(() => window.DUR);
 const canvas = await page.$('canvas');
@@ -32,7 +33,8 @@ const shot = async t => { await page.evaluate(t => window.renderFrame(t), t); re
 const stills = arg('stills');
 if (stills) {
   const dir = path.resolve(here, arg('dir', 'frames')); mkdirSync(dir, { recursive: true });
-  for (const s of stills.split(',')) { const t = +s; writeFileSync(path.join(dir, `t${t.toFixed(2)}.png`), await shot(t)); console.log('still', t); }
+  const prefix = arg('prefix');
+  for (const [k, s] of stills.split(',').entries()) { const t = +s; writeFileSync(path.join(dir, prefix ? `${prefix}-${k + 1}.png` : `t${t.toFixed(2)}.png`), await shot(t)); console.log('still', t); }
   await browser.close(); process.exit(0);
 }
 
