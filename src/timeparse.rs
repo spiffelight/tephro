@@ -1,0 +1,169 @@
+use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
+
+use crate::note::TimeSpan;
+use crate::text;
+
+const MONTHS: [&str; 12] = [
+    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
+];
+
+fn day_span(d: NaiveDate) -> TimeSpan {
+    TimeSpan {
+        lo: Utc.from_utc_datetime(&d.and_hms_opt(0, 0, 0).unwrap()),
+        hi: Utc.from_utc_datetime(&d.and_hms_opt(23, 59, 59).unwrap()),
+    }
+}
+
+fn range(lo: NaiveDate, hi: NaiveDate) -> TimeSpan {
+    TimeSpan { lo: day_span(lo).lo, hi: day_span(hi).hi }
+}
+
+fn month_span(year: i32, month: u32) -> TimeSpan {
+    let lo = NaiveDate::from_ymd_opt(year, month, 1).unwrap();
+    let next = if month == 12 { NaiveDate::from_ymd_opt(year + 1, 1, 1) } else { NaiveDate::from_ymd_opt(year, month + 1, 1) };
+    range(lo, next.unwrap() - Duration::days(1))
+}
+
+fn year_span(year: i32) -> TimeSpan {
+    range(NaiveDate::from_ymd_opt(year, 1, 1).unwrap(), NaiveDate::from_ymd_opt(year, 12, 31).unwrap())
+}
+
+fn number(w: &str) -> Option<i64> {
+    w.parse().ok().or(Some(match w {
+        "one" | "a" => 1,
+        "two" | "couple" => 2,
+        "three" => 3,
+        "four" => 4,
+        "five" => 5,
+        "six" => 6,
+        "seven" => 7,
+        "eight" => 8,
+        "nine" => 9,
+        "ten" => 10,
+        "few" => 3,
+        _ => return None,
+    }))
+}
+
+/// First English time expression in `text`, as an interval relative to `now`.
+/// Covers relative days, weeks, months, years, seasons, month names and years.
+pub fn parse(text_in: &str, now: DateTime<Utc>) -> Option<TimeSpan> {
+    let w = text::words(text_in);
+    let today = now.date_naive();
+    let at = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
+    for i in 0..w.len() {
+        let (a, b, c) = (at(i), at(i + 1), at(i + 2));
+        match (a, b) {
+            ("today", _) | ("tonight", _) | ("this", "morning") | ("this", "evening") | ("this", "afternoon") => {
+                return Some(day_span(today))
+            }
+            ("yesterday", _) | ("last", "night") => return Some(day_span(today - Duration::days(1))),
+            ("this", "week") => return Some(range(today - Duration::days(7), today)),
+            ("last", "week") => return Some(range(today - Duration::days(14), today - Duration::days(6))),
+            ("last", "weekend") => return Some(range(today - Duration::days(9), today - Duration::days(1))),
+            ("this", "month") => return Some(month_span(today.year(), today.month())),
+            ("last", "month") => {
+                let (y, m) = if today.month() == 1 { (today.year() - 1, 12) } else { (today.year(), today.month() - 1) };
+                return Some(month_span(y, m));
+            }
+            ("this", "year") => return Some(year_span(today.year())),
+            ("last", "year") => return Some(year_span(today.year() - 1)),
+            ("this" | "last", "summer" | "winter" | "spring" | "autumn" | "fall") => {
+                let (start, end) = match b {
+                    "summer" => (6, 8),
+                    "autumn" | "fall" => (9, 11),
+                    "spring" => (3, 5),
+                    _ => (12, 2),
+                };
+                // The most recent such season that has started (this) or ended (last).
+                let mut y = today.year();
+                let started = |y: i32| NaiveDate::from_ymd_opt(y, start, 1).unwrap() <= today;
+                let ended = |y: i32| {
+                    let end_year = if end < start { y + 1 } else { y };
+                    month_span(end_year, end).hi.date_naive() < today
+                };
+                if a == "this" {
+                    while !started(y) {
+                        y -= 1;
+                    }
+                } else {
+                    while !ended(y) {
+                        y -= 1;
+                    }
+                }
+                let end_year = if end < start { y + 1 } else { y };
+                return Some(TimeSpan { lo: month_span(y, start).lo, hi: month_span(end_year, end).hi });
+            }
+            _ => {}
+        }
+        // "3 days ago", "a few weeks ago", "two months ago"
+        let (n_word, unit, ago) = if a == "a" && b == "few" { (b, c, at(i + 3)) } else { (a, b, c) };
+        if ago == "ago" {
+            if let Some(n) = number(n_word) {
+                let days = match unit.trim_end_matches('s') {
+                    "day" => 1,
+                    "week" => 7,
+                    "month" => 30,
+                    "year" => 365,
+                    _ => 0,
+                };
+                if days > 0 {
+                    let center = today - Duration::days(n * days);
+                    let slack = Duration::days((days / 2).max(1));
+                    return Some(range(center - slack, center + slack));
+                }
+            }
+        }
+        // Month names; "may" and "march" only after "in"/"last"/"since".
+        if let Some(m) = MONTHS.iter().position(|x| *x == a) {
+            let prev = if i > 0 { at(i - 1) } else { "" };
+            let ambiguous = a == "may" || a == "march";
+            if !ambiguous || matches!(prev, "in" | "last" | "since" | "during") {
+                let month = m as u32 + 1;
+                let year = b.parse::<i32>().ok().filter(|y| (1900..2200).contains(y)).unwrap_or(
+                    if month > today.month() { today.year() - 1 } else { today.year() },
+                );
+                return Some(month_span(year, month));
+            }
+        }
+        if a.len() == 4 {
+            if let Ok(y) = a.parse::<i32>() {
+                if (1950..=today.year() + 1).contains(&y) {
+                    return Some(year_span(y));
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn now() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 10, 24, 12, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn relative_days() {
+        let s = parse("what did I say yesterday?", now()).unwrap();
+        assert_eq!(s.lo.date_naive(), NaiveDate::from_ymd_opt(2026, 10, 23).unwrap());
+    }
+
+    #[test]
+    fn seasons_and_months() {
+        let s = parse("last summer at the cabin", now()).unwrap();
+        assert_eq!(s.lo.date_naive(), NaiveDate::from_ymd_opt(2026, 6, 1).unwrap());
+        let s = parse("back in december", now()).unwrap();
+        assert_eq!(s.lo.date_naive(), NaiveDate::from_ymd_opt(2025, 12, 1).unwrap());
+        assert!(parse("you may be right", now()).is_none());
+    }
+
+    #[test]
+    fn ago_and_years() {
+        let s = parse("two weeks ago", now()).unwrap();
+        assert!(s.lo.date_naive() < NaiveDate::from_ymd_opt(2026, 10, 10).unwrap());
+        assert_eq!(parse("in 2019 we moved", now()).unwrap().lo.year(), 2019);
+    }
+}

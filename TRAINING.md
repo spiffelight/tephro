@@ -1,0 +1,627 @@
+# Mneme: reviews and the gated training plan
+
+This document goes with [ARCHITECTURE.md](ARCHITECTURE.md) v0.4. It records four reviews
+from 2026-10-24 and turns them into a plan where **each model is trained only after a
+measurement shows it is needed.**
+
+Vendor claims (Jev, CLM-8B, GLiNER2.5-Decide, Qwen 3.5, Gemma 4) are treated as
+unverified. Nothing in this plan depends on them.
+
+---
+
+## 1. What the reviews concluded
+
+| Review | Main point |
+|---|---|
+| **Companion architect** (round 1) | The design decides *which* memory but not *whether* to mention it. **Scope decision:** Mneme only fetches the correct memory, and the host AI handles phrasing, tact and persona. The reviewer's points on correctness stayed in scope: versioned facts, provenance, a real `forget`, private typing |
+| **Neural IR scientist** (round 1) | The query must include conversation context. The decision should be listwise with NONE. Masks should be soft, BM25 should come back, and event time should be separate from creation time. Bit-distance merging destroys data. The 300-turn gold set was being used for everything |
+| **Chief-scientist reviewer** (final) | The value that lasts is the vault, current facts, provenance, `forget` and calibrated abstention. Picking a referent is what host LLMs get better at, so add **`recall(query)`**, benchmark against **LLM baselines** before training anything, gate every model, default the write path to the host LLM, and cut categories from v1 |
+| **Representation & indexing researcher** (final) | The base is sound (static 256-d vectors, exact int8 scan, no product keys). It corrected the quantization (per-dimension, centred), the decision rule, the BM25 implementation (not FTS5), the scan costs (fused Rust kernel), the scale point (~200–300k), RAM figures, HDBSCAN cost and how `forget` is implemented. **M5 figures were inconsistent:** a GLiNER2-style model is ~200–280M parameters, ~200 MB int8, ~50–250 ms on a CPU |
+
+The chief scientist's M5 advice (host LLM by default) and the indexing researcher's
+(GLiNER2 encoder) are reconciled this way: **v1 uses the host LLM with schema-constrained
+output plus rules. GLiNER2 is an optional pre-pass for spans. A trained M5 must win
+experiment E2.**
+
+---
+
+## 2. Experiments before any training
+
+### E1: is the read path worth building? (~1 week)
+
+Defined in ARCH §14. Juliette's real turns, hand-labelled and sealed, are compared across
+four systems:
+
+- (a) v1
+- (b) a host-rewritten query
+- (c) the whole vault in context
+- (d) an LLM choosing from the top 20
+
+The decision rules in ARCH §14 decide which of M1–M4 stay on the plan.
+
+### E2: does a trained write model beat the host LLM?
+
+- **Data:** held-out Juliette (conversation → note) pairs, plus synthetic slot-update
+  cases (moved city, new job, a birthday each year).
+- **Systems:**
+  - (a) the host LLM with a JSON schema and the rules from ARCH §7
+  - (b) a small local LLM through llama.cpp with a grammar
+  - (c) off-the-shelf GLiNER2 spans with rules
+  - (d) a fine-tuned GLiNER2-style encoder with a 5-way pair head (only built if (a)–(c)
+    leave a gap)
+- **Metrics:**
+  - update-relation accuracy (new / duplicate / elaborates / supersedes / contradicts)
+  - entity-linking accuracy
+  - event-time interval IoU
+  - schema-violation rate
+  - CPU latency
+
+### Trustworthy evidence
+
+- **Seal the real test set** before any generator or model is tuned, and pre-register
+  the metrics.
+- **Report the minimum detectable effect.** With about 75 conversations, bootstrap
+  confidence intervals will be several points wide.
+- **One labeller is a known weakness.** Recruit 3–5 consenting users for a second real
+  set, and have a second person adjudicate a sample.
+
+---
+
+## 3. Models and their gates
+
+| # | Model | Size | Train it only if… |
+|---|---|---|---|
+| **M1** | Static embedder: Model2Vec distilled from a sentence-transformer teacher (English first), fine-tuned with InfoNCE on hard negatives, with query-side token weights. One global model | 25–50 MB (vocabulary pruned to ≤ 100–200k tokens) | v1 Recall@20 on real turns < 90%, and a small transformer embedder isn't simpler |
+| **M2** | Context query encoder: weights per role and position, plus a 256×256 projection | ~66k params | The `resolve()` path falls behind the `recall()` path on callback and pronoun turns |
+| **M3** | Decision head: a set transformer over the top-20 features plus NONE, with sigmoid heads for multiple referents and temperature calibration | < 100k params | The fitted v1 decision falls behind "LLM over the top 20" on false injection or ECE, **and** there are thousands of real labels |
+| **M4** | MiniLM-class cross-encoder reranker | 22–33M | Deferred. The host LLM already reranks in E1 (d) |
+| **M5** | Write model: a GLiNER2-style encoder for spans and typed decisions, with a 5-way pair head over [new ⟂ candidate], batched over K ≤ 3–5 candidates | ~200–280M, ~200 MB int8 | It wins E2 by a clear margin, or target hosts often have no LLM available on the write path |
+
+Training costs, if a model is gated in:
+- M2 and M3 train in minutes on a CPU.
+- M1 takes minutes to hours.
+- M5 takes about 1–2 h on the RX 9060 XT, if PyTorch works on it (checked in T0). If
+  not, a few hours of cloud GPU.
+
+---
+
+## 4. Data
+
+### Real
+
+**Juliette** (`datasets/juliette/`, personal, never published):
+- 122 vault notes
+- 75 conversations
+- 62 note histories
+- 5 dismissed memories, which serve as real "don't store this" negatives
+- character and reflection state
+
+Many notes quote the conversation they came from. That gives (conversation → note,
+turn → referent) pairs for E1, E2 and the sealed test set.
+
+Juliette's notes were likely written by an LLM. **The labels in the sealed set are
+hand-checked.**
+
+**From use:** the feedback API records corrections, ambiguity resolutions and
+`used_ulids`. Exploration runs on a small share of turns, with logged propensities.
+
+### Synthetic (only for models that pass their gate)
+
+- **Generate with one model family, label with another,** and have humans adjudicate a
+  stratified sample of at least 200 turns, reporting agreement.
+- **Personas with planted fact changes,** near-duplicates, aliases and fuzzy event
+  times. Vaults are padded to 1k, 10k and 100k notes with name-swapped distractors.
+- **Round-trip filter:** a second model has to recover the referent. Turns it can't
+  recover are **dropped, not relabelled as ambiguous,** so "hard" never gets taught as
+  "ambiguous".
+- **Report the sim-to-real gap directly:** a model trained on synthetic data, tested on
+  the sealed real set, against v1. **If it doesn't beat v1 there, stop spending on the
+  generator.**
+
+---
+
+## 5. Evaluation
+
+| Area | Metrics |
+|---|---|
+| Headline | **Stale-fact rate, forget compliance (0 resurfacings), false-injection rate, Recall@1, ECE** |
+| Retrieval | Recall@5/20, MRR, per-channel candidate recall, sliced by reference kind and antecedent distance |
+| Against LLMs | The E1 systems at matched coverage, plus tokens per turn |
+| Write path | The E2 metrics |
+| End to end | Blind pairwise reply quality: no memory vs Mneme vs full context |
+| Systems | `recall`/`resolve` p50/p99 at 1k, 10k and 100k, cold and warm; RSS; rebuild time |
+| Security | Injection payloads planted in memories never change the host's behaviour, given the documented data delimiters |
+
+---
+
+## 6. Phases
+
+| Phase | Deliverable | Done when |
+|---|---|---|
+| **T0** | Minimal v1 (vault reader, numpy scan, BM25 impact index, aliases, fitted decision, `recall`/`resolve`/`remember`/`forget`), labelling of ~300 Juliette turns, the baselines, and the PyTorch check on the RX 9060 XT | E1 has run and its decision is recorded |
+| **T1** | The correctness core: slot facts, supersession, provenance, the tombstone `forget`, poisoning guards, and the forget-compliance and stale-fact tests | Headline metrics are reported |
+| **T2** | E2 on the write path | Write-path decision is recorded |
+| **T3** | The Rust kernel and the 100k scale benchmark | The latency test passes in CI |
+| **T4+** | Only the models and features that passed their gates (§3, ARCH §13) | Each beats v1 on the sealed real set |
+
+---
+
+## 7. Models used without training
+
+| Role | Model |
+|---|---|
+| Embedder (v1) | potion-base-8M (English) or potion-multilingual |
+| Write path (default) | The host's LLM, schema-constrained |
+| Write path (local-only) | A small GGUF LLM (Qwen 3.5 0.8–2B or Gemma 3 1B) through llama.cpp with a grammar. Off-the-shelf GLiNER2 as a span pre-pass |
+| Teacher (only if synthetic data is gated in) | Strong hosted models from **two different families**: one generates, the other labels |
+
+To verify before use: the current release, size, licence and language coverage of
+GLiNER2 (English-only backbone), Qwen 3.5 and Gemma, on their official pages.
+
+---
+
+## 8. T0 results (2026-10-24)
+
+### Latency
+
+`mneme bench`, synthetic notes, release build, this desktop:
+
+| Notes | `recall` p50 | p99 | Vectors |
+|---|---|---|---|
+| 1k | 69 µs | 102 µs | 1.0 MB f32 |
+| 10k | 350 µs | 447 µs | 10.2 MB f32 |
+| 100k | 1.09 ms | 1.29 ms | 25.6 MB int8 |
+
+This meets the v0.4 targets (< 0.5 ms at 10k, ~1–2 ms at 100k). Building the index takes
+2.3 s for 100k notes. The synthetic top-1 figure is not an accuracy measure: the notes are
+random draws from a 120-word vocabulary.
+
+### E1, system (a) only
+
+Run with `mneme eval --fit` on Juliette's copy: 122 notes (1,152 passages) and 320
+labelled user turns. 91 turns refer to a memory and 229 need none. `resolve` p50 is
+243 µs and p99 1.2 ms.
+
+| Decision | R@1 | R@5 | Right note in pool (30) | Confident | False injection | Missed | None correct | ECE |
+|---|---|---|---|---|---|---|---|---|
+| Hand-set weights | 0.374 | 0.637 | **0.857** | 4.1% | 2.5% | 41.8% | 79.5% | 0.162 |
+| Fitted, 5-fold CV by conversation | 0.341 | 0.626 | 0.857 | 0% | 0% | 97.8% | 100% | **0.048** |
+
+Adding note recency and note length as features raised R@1 from 0.297 to 0.374. The
+fitted decision is calibrated but almost never confident: at a confident threshold of 0.3
+it covers 2.5% of turns with 38% precision. **The features do not separate the right note
+well enough to inject it confidently.**
+
+**Decision by the ARCH §14 rules:** the right note is among the candidates for only
+**86% of referent turns, below the 90% bar**, so **candidate generation is the
+bottleneck.** The next step is a better embedder: a small transformer embedder, or M1.
+Decision features alone won't get there. The fitted decision is calibrated enough to
+fall back to `none` safely in the meantime.
+
+### Embedder comparison and the recency channel
+
+The 86% pool recall above was below the 90% bar, so two things were tried:
+
+- **Small transformer embedders.** bge-small-en-v1.5 (CLS pooling, retrieval
+  instruction on queries) and all-MiniLM-L6-v2 (mean pooling), run on the CPU in pure
+  Rust through candle. Built with `--features transformer`, which is on by default.
+- **A recency channel.** Notes written in the last 12 h (at most 8, newest first) join the
+  candidate pool even without a text match, because many turns continue a thread whose
+  note was written minutes earlier.
+
+| Embedder | Recency channel | Pool recall | R@1 (fitted, CV) | R@5 (fitted, CV) | Index build, 1,152 passages | `resolve` p50 |
+|---|---|---|---|---|---|---|
+| potion-base-8M (static) | no | 0.857 | 0.341 | 0.626 | 0.16 s | 0.24 ms |
+| potion-base-8M (static) | yes | **0.912** | 0.363 | 0.615 | 0.16 s | 0.24 ms |
+| bge-small-en-v1.5 | no | 0.879 | 0.264 | 0.747 | 111 s | 343 ms uncached |
+| bge-small-en-v1.5 | yes | **0.923** | 0.275 | 0.725 | (cached) | 0.11 ms cached |
+| all-MiniLM-L6-v2 | yes | **0.923** | **0.385** | **0.736** | 51 s | 161 ms uncached |
+
+Uncached `resolve` embeds up to 5 recent turns, some of them long. A single short query
+is well under 0.2 s wall time, including process start.
+
+**What this means:**
+
+- **The 90% bar is passed** by every embedder once the recency channel is on. The
+  channel did more than the embedders did: it adds 5–6 points, against 1–2 for a
+  transformer.
+- **Candidate generation is no longer the bottleneck. Ranking and the decision are.**
+  R@1 stays at 0.28–0.39, and the calibrated decision still almost never says
+  `confident`. Its best result is MiniLM at threshold 0.3: 3.1% of turns covered at 50%
+  precision.
+- **Next, following ARCH §14:**
+  - Run E1 (d), an LLM choosing from the top 20, to measure how much ranking headroom
+    there is. Only then build M3 or M4.
+  - MiniLM is the best transformer here: about 2x faster than bge and better ranked.
+- **Transformers on this CPU are slow under candle,** at 44–96 ms per passage. Indexing
+  100k notes would take hours, so the transformer path suits small vaults. Faster
+  options: ONNX Runtime (also DirectML on the RX 9060 XT), quantized weights, or using
+  the transformer only to rerank the top 50.
+
+### Restructuring Juliette's notes (mechanical, no LLM)
+
+Static embedder with the recency channel, on the same 320 labels:
+
+| Change | Pool | R@1 (hand) | R@5 | Effect |
+|---|---|---|---|---|
+| None (baseline) | 0.912 | 0.374 | 0.626 | — |
+| Strip generated boilerplate | 0.912 | **0.396** | **0.637** | Small gain; **kept** (`--restructure`) |
+| Index long chapters by their opening only | 0.890 | 0.275 | 0.549 | **Worse.** Chapter text is what users talk about ("nobody died in that scene"), so chapters are memories here |
+| Names from titles as aliases (98) | 0.912 | 0.374 | 0.582 | **Worse.** Names like the setting's own name occur in many turns and pull in the wrong notes; specificity drops from 0.82 to 0.72 |
+
+**Lesson:** reformatting alone buys about 2 points. The misses that remain are vague
+turns ("here you go", "what were you coming back to?"). Those depend on the thread the
+turn belongs to, not on how a note is formatted.
+
+### Second labeller: Codex (a different model family)
+
+Codex (codex-cli 0.164, run read-only) labelled 288 turns **blind**, with the same policy
+text and the note catalog, without seeing Claude's labels or v1's candidate pools. The
+intimate conversation was left out to limit what was sent: 34 turns, all labelled "none".
+
+| Agreement | Value |
+|---|---|
+| Turn needs memory or not | 85.7% agreement, **Cohen's κ 0.67** (substantial) |
+| Turns where both say a memory is needed | 71 |
+| …sharing at least one note | 84.5% |
+| …picking the same set | 38 of 71 |
+
+**Consensus set** (`labels-consensus.jsonl`, 234 turns): both say "none", or both share at
+least one note, keeping only the shared notes as gold. Run with `--restructure`:
+
+| Embedder | Pool | R@1 (fitted, CV) | R@5 (fitted, CV) | Best confident operating point (CV) |
+|---|---|---|---|---|
+| potion-base-8M | **0.967** | 0.433 | 0.667 | 0.4% of turns at 100% precision |
+| all-MiniLM-L6-v2 | **0.967** | **0.467** | **0.750** | **2.6% of turns at 83% precision** |
+
+**What changes:**
+
+- **Part of the earlier weakness was label noise.** On turns that both labellers agree on,
+  pool recall is 97% and R@1 reaches 0.47.
+- **Ranking is still the gap.** The decision is still very conservative, but now it is
+  right when it does speak up.
+
+The consensus set is the best test set available until a human labels a sample.
+
+### Candidate generation at scale (consensus labels, padded to 50k notes)
+
+**Distractors (two kinds, both seeded and reproducible):**
+
+| Kind | Made from | Difficulty |
+|---|---|---|
+| `recombine` | 2–4 random sentences from the vault's own notes | Near-copies of real notes, close to worst case |
+| `chatter` | 2–4 random sentences from the assistant's own replies in the conversations | Same topics and style, but not memories |
+
+Both are dated in 2025, before the real notes.
+
+**Per-channel recall of the right note (note level), at 50k:**
+
+| Channel | @30 | @100 | @300 | @1000 |
+|---|---|---|---|---|
+| Vector only (recombine / chatter) | 0.60 / 0.47 | 0.70 / 0.58 | 0.75 / 0.65 | 0.85 / 0.77 |
+| BM25 only | 0.40 / 0.43 | 0.50 / 0.48 | 0.72 / 0.63 | 0.90 / 0.82 |
+| Best of both | 0.67 / 0.57 | 0.75 / 0.70 | 0.87 / 0.80 | 0.97 / 0.92 |
+
+The right note is in the deep lists, but the old 64-passage scan cut it off.
+
+**Pool recall at 50k (recombine / chatter):**
+
+| Setup | Pool @30 | Pool @100 | R@1 | `resolve` p50 |
+|---|---|---|---|---|
+| Old default (scan 64 passages) | 0.583 / 0.550 | — | 0.22 / 0.27 | ~1.8 ms |
+| **Adaptive depth** (scan `max(64, passages/50)`, ≤1000), **now the default** | **0.717** / — | 0.883 / — | 0.22 | 6 ms |
+| Adaptive depth + MiniLM rerank of the top 300 | **0.783 / 0.717** | **0.900 / 0.850** | 0.22 / 0.28 | 7 ms cached; indexing ~23 ms per passage (20 min for 52k) |
+
+**Findings:**
+
+- **Pool recall at 50k is back to 0.72** by default (0.78 with MiniLM), and 0.85–0.90 for
+  hosts that take 100 candidates. Not all the way back to 0.97, but the right note is
+  available to a host LLM that picks from a larger list.
+- **Top-1 does not move with scale fixes** (0.22–0.28 at 50k). Ranking among look-alike
+  notes is the open problem: the decision features, or the host LLM (E1 d).
+- **Cost:** `recall` now takes 0.15 ms at 1k notes, 0.85 ms at 10k and 4.0 ms at 100k
+  (was 0.12 / 0.42 / 1.19 ms). Still far below an LLM's first token.
+- **The MiniLM rerank** adds 6–17 points of pool recall at a 30-item cut, but needs a
+  transformer pass over every passage. With candle on this CPU that is impractical
+  above ~10k notes. It needs ONNX Runtime or a GPU before it becomes a default.
+
+### File-system ideas borrowed from MFT scanning
+
+| Idea | Measured | Verdict |
+|---|---|---|
+| Read the MFT or USN journal directly | Not built: needs admin, NTFS only | **No.** Breaks portability, and plain walks are fast enough |
+| One snapshot file instead of opening every note | 50k notes: **7.5 s** per file vs **0.35 s** from a 37 MB snapshot (22×); 10k: 1.6 s vs 79 ms | **Yes, worth building** for startup and `rebuild` on large vaults |
+| Metadata-only scan for changes (size, mtime) | 66 ms at 50k notes | **Yes.** It's the cheap reconcile against the snapshot. A file watcher (`notify`) avoids even this after startup |
+| File creation time as a fallback note date | Matches frontmatter within 1 h for 24 of 31 dated notes, but **6 gold notes get dates after the turn that cited them**, because safe writes (temp file + rename) reset creation time. Pool recall fell from 0.967 to 0.850 | **No.** The date must live in the note. Kept behind `MNEME_FS_DATES` for experiments |
+
+### Snapshot startup and file watcher (built)
+
+`mneme open-bench` on synthetic vaults (Windows, this desktop):
+
+| Notes | `open`, no snapshot | `open`, snapshot (unchanged) | After one outside edit | Watcher: outside write → indexed | Outside delete → purged | Idle `sync` |
+|---|---|---|---|---|---|---|
+| 1k | 6.0 s | **0.13 s** | 0.13 s | 13 ms | 9 ms | 4 µs |
+| 10k | 54 s | **0.95 s** | 0.92 s | 30 ms | 24 ms | 4 µs |
+| 50k | 173 s | **4.6 s** | 4.7 s | 135 ms | 112 ms | 5 µs |
+
+- **Reading files** at 50k: 169 s → 0.67 s (about 250×). Opening each file costs about
+  3–6 ms on this machine, even for recently read files. The likely cause is real-time
+  antivirus scanning; I haven't verified that.
+- **What's left of startup** is indexing (embedding plus BM25), 3.9 s at 50k. An index
+  snapshot is the next step.
+- **Watcher updates** take 100+ ms at 50k because they rewrite the whole snapshot (37 MB)
+  so edited-out or deleted text doesn't linger. An append log with compaction would make
+  that cheaper.
+
+### Prototypes: snapshot as an append log (option 1) and an index snapshot (option 4)
+
+`mneme proto-bench <vault> --edits 200`, on the synthetic vaults. These are prototypes;
+the library still uses the full-rewrite snapshot.
+
+**Option 1: append-only log with in-place scrub**
+
+| Notes | Per edit, log (no fsync / fsync) | Per edit, full rewrite today | Log load | Compaction |
+|---|---|---|---|---|
+| 1k | 30 µs / 0.98 ms | 2 ms | 1 ms | 1 ms |
+| 10k | 33 µs / 0.98 ms | 7 ms | 7 ms | 7 ms |
+| 50k | **32 µs / 1.0 ms** | **101 ms** | 37 ms | 113 ms |
+
+Checks:
+- After 200 edits and one delete, **0 old versions of edited text remain** in the file, and
+  the deleted note is gone.
+- A torn (half-written) tail record is ignored on load and cut off at the next append.
+- Dead space after 200 edits is 0–16%, so compaction is rarely needed.
+
+**Option 4: index snapshot (vectors, BM25, snippets)**
+
+| Notes | Index build today (passages + embed + BM25 + snippets) | Index snapshot load | `open` estimate today → with snapshot | On disk |
+|---|---|---|---|---|
+| 1k | 65 ms | 7 ms | 72 → **14 ms** | 1.0 MB vectors, 0.3 MB BM25, 0.4 MB snippets |
+| 10k | 669 ms | 12 ms | 742 → **85 ms** | 10.4 / 3.4 / 3.8 MB |
+| 50k | 3,419 ms (embed 1.9 s, BM25 1.3 s) | 56 ms | 3,790 → **426 ms** (9×) | 52 MB f32 vectors (13 MB as int8), 17 MB BM25, 19 MB snippets |
+
+BM25 round-trips identically.
+
+**What a full implementation needs:**
+- **Index files are derived data,** so they fall under `forget`. Vectors are fixed-size
+  rows, so zeroing one in place is trivial. Snippets hold text, so they get the same
+  in-place scrub as the log.
+- **The index snapshot should be written at idle or shutdown,** keyed by each note's file
+  hash, so `open` re-indexes only notes that changed since.
+- **fsync:** batch it rather than paying about 1 ms per edit, and always fsync before
+  reporting a `forget` as done.
+
+### Built: snapshot log and index snapshot
+
+Implemented in the library:
+- `reclog.rs`: an append-only keyed log with in-place scrub, torn-tail repair, repair of
+  an unscrubbed old copy left by a crash, and compaction.
+- `.mneme/snapshot.log` holds file bytes; `.mneme/index.log` holds, per note: file hash,
+  embedder, passage size, and per passage the token count, term counts and vector.
+- Index records are written at `checkpoint`: on drop, every 20 MCP calls, or when the host
+  calls it. Records are keyed by file hash, so `open` re-embeds only new or edited notes.
+- `forget`, and deletes picked up by `sync`, scrub both logs in place and fsync before
+  returning.
+
+`mneme open-bench` (same synthetic vaults as above):
+
+| Notes | Cold open (no logs) | **Warm open** (before → now) | Open after one outside edit | Outside edit applied (before → now) | Delete applied (before → now) | `forget` | Logs on disk |
+|---|---|---|---|---|---|---|---|
+| 1k | 5.3 s | 0.13 s → **0.07 s** | 0.07 s (1 note re-indexed) | 13 → **6 ms** | 9 → **3 ms** | 1.8 ms | 0.6 + 1.5 MB |
+| 10k | 52 s | 0.95 s → **0.34 s** | 0.38 s | 30 → **7 ms** | 24 → **1 ms** | 2.7 ms | 5.8 + 15 MB |
+| 50k | 157 s | 4.6 s → **1.59 s** | 1.58 s | 135 → **6 ms** | 112 → **1 ms** | 1.7 ms | 29 + 77 MB |
+
+- **Edits are now constant-time** in vault size: about 6 ms through the watcher, about 2 ms
+  for `forget`.
+- **Warm open at 50k is 2.9× faster** (4.6 s → 1.6 s), short of the prototype's 0.43 s
+  estimate. Decoding the 77 MB index log and rebuilding the BM25 term map from strings
+  costs about 0.8 s each.
+- **Next steps if startup matters more:**
+  - a shared term dictionary instead of per-note term strings
+  - f16 vectors (halves 52 MB)
+  - memory-mapping the vector block
+- **The one-time checkpoint after a cold open** costs 1.7 s at 50k; later checkpoints only
+  write changed notes (≈1 ms each).
+- **Tests:** 41 pass, covering:
+  - reuse after reopen, re-indexing only edited notes
+  - a reused index ranking exactly like a fresh one
+  - scrubbed text absent from both logs after `forget`, after outside deletes, and after
+    an edit replaces old text
+  - torn tails, crash leftovers and compaction
+  - replacing the old `snapshot.bin`
+  - Mneme's own writes reopening without a re-read
+
+### E1 (d): an LLM picks from v1's top 20
+
+**Setup:** Codex (a different model family) saw each turn (two previous messages plus the
+user message) and v1's top 20 candidates as id, title and a 160-character excerpt, and
+answered with one id or `none`. The intimate conversation was left out, leaving 286
+turns. `mneme export-pick` / `mneme score-pick`.
+
+| Labels | System | R@1 (referent turns) | "none" right | Wrong memory handed over (share of all turns) |
+|---|---|---|---|---|
+| Claude labels (independent of Codex), 91 referent / 195 none turns | v1 top-1, always used | 0.396 | 0 | 0.874 |
+| | **v1 decision** (only when `confident`) | 0.044 | **0.979** | **0.028** |
+| | **LLM picks from top 20** | **0.341** | 0.908 | 0.129 |
+| Consensus labels (partly circular: Codex co-labelled), 60 / 174 turns | v1 top-1, always used | 0.450 | 0 | 0.885 |
+| | v1 decision | 0.067 | 0.977 | 0.026 |
+| | LLM picks from top 20 | 0.467 | 0.937 | 0.103 |
+
+**What it says:**
+
+- **The LLM does not rank better than v1's top-1.** It gets 0.34 against 0.40 on
+  independent labels, and 0.47 against 0.45 on the consensus labels. By the ARCH §14
+  rule, the ranking stays and a trained ranker isn't justified yet.
+- **Part of the remaining gap is label ambiguity, not ranking.** The two labellers picked
+  the same exact referent set on only 38 of 71 turns. With labels this uncertain, a top-1
+  score near 0.4–0.5 may already be close to the ceiling.
+- **The two paths trade off differently:**
+  - **v1's decision is the safe auto-inject path.** It hands over a wrong memory on under
+    3% of turns, but finds only 4–7% of the referents.
+  - **The host LLM picking from the shortlist** finds 7× more of them (34–47%), at the
+    cost of a wrong pick on 10–13% of turns.
+  - This confirms the module split: **`recall` plus the host's pick is the main path.
+    `resolve`'s gated block is the conservative fallback** for hosts that can't call
+    tools.
+- **Caveats:** the LLM saw only short excerpts (calling `get` would show it the whole
+  note), and the labels come from one user.
+
+### Caveats
+
+- **Who labelled:** Claude (`claude-opus-5-5`), as you asked, not you. That makes it one
+  labeller with no second check. Any LLM baseline in E1 (b–d) that uses a Claude model
+  would be scored against Claude's own judgement, so a human pass on a sample is needed
+  before comparing.
+- **Labelling policy:**
+  - A referent is a note that already existed at the turn and that the AI should see to
+    answer correctly.
+  - Notes written *from* that turn don't count.
+  - Two open-ended turns ("tell us a memory of us two", "look over your notes") were
+    skipped.
+- **Time-travel leakage:** 37 of 122 notes have no recoverable creation date, so
+  `as_of` can't hide them on earlier turns. Long story notes (EV-1, Grave of Halos) show
+  up in most pools partly because of this.
+- **Not yet run:** E1 systems (b)–(d), which need an LLM, and E2.
+- **Sample size:** 91 referent turns from one user give roughly ±10 points of confidence
+  interval on R@1.
+
+### Live integration: DeepSeek as the companion, Mneme over MCP (2026-10-24)
+
+**Setup:** `eval/live_deepseek.py`.
+
+- **Vault:** an imported copy (`mneme import-vault`, 122 notes) in a scratch folder.
+- **Model and memory:** `deepseek-flash` with Mneme's tools (recall, get, remember, forget,
+  feedback), with a short Juliette persona.
+- **Turns:** 100 consensus-labelled turns (60 referent, 40 none), each replayed `as_of` its
+  own time with the 4 previous messages. The intimate conversation was excluded.
+- **Judge:** a second DeepSeek call graded each reply against the gold label.
+- **Two host designs:**
+  - **tools only:** the model must decide to call `recall` itself.
+  - **auto shortlist:** the host calls `resolve` before each turn and puts the top 8 into
+    the system prompt as candidates.
+
+| | tools only | auto shortlist |
+|---|---|---|
+| Referent turns: right memory reached the model | 17% | **80%** |
+| Referent turns: **reply actually used the right memory** | 42% | **75%** |
+| Referent turns: brought in a wrong memory | 3% | 7% |
+| Referent turns: invented shared history | 10% | 12% |
+| None turns: brought in a wrong memory | 2.5% | 5% |
+| None turns: invented shared history | 15% | **7.5%** |
+| Mneme call latency p50 / p95 | 0.5 / 8 ms | 0.8 / 7 ms |
+| DeepSeek time per turn p50 | 2.1 s | 2.7 s |
+| Tokens (100 turns) | 0.63 M | 1.01 M |
+
+**Findings:**
+
+- **The retrieval held up.** When a search ran, the gold note was in its results every
+  time, and the model used it about 80% of those times.
+- **The weak point is the model deciding to search.** In tools-only mode DeepSeek called
+  `recall` on only 17% of referent turns. **Hosts should run `resolve` every turn**, and
+  the README should say so.
+- **The shortlist costs little.** Wrong-memory rates rise by 2–4 points, and invented
+  history on none turns halves.
+- **Mneme is 3–4 orders of magnitude faster than the model**, so it adds nothing noticeable
+  to the reply time.
+- **Write, update and forget work through a real model.**
+  - It saved the scenario fact, recalled it, and saved the correction.
+  - It answered the corrected city.
+  - `forget` removed every note, and a byte scan found the name nowhere on disk.
+- **Gap 1: corrections become separate notes.** The model didn't use slots, so the correction
+  was a separate `new` note. `remember` gave no `related` hint, and the model resolved it by
+  reading both.
+- **Gap 2: deleted information can come back.** In auto mode, after `forget`, the model
+  stored a new note saying "Mira's information is off-limits", which keeps the first name.
+- **Model and harness quirks, handled:**
+  - The model invented a tool from its conversation history (`run_project`), and Mneme
+    returned a clean "unknown tool" error.
+  - DeepSeek output limits can cut off long `remember` arguments, and they are rejected
+    cleanly.
+- **Both gaps fixed (same day):**
+  - `remember` now returns `similar`: up to 3 current memories with cosine ≥ 0.6, scored
+    with potion. The correction scored 0.92 against the old note, and 7 unrelated new
+    facts listed nothing.
+  - `remember` takes an explicit `supersedes`, which closes the old note and keeps it as
+    history.
+  - The MCP instructions and the `forget` result now tell the model never to save anything
+    about a forgotten memory or the deletion.
+- **Rerun of the scenario, 2× per mode:**
+  - All 4 runs passed `supersedes` on the correction (relation `supersedes`).
+  - Every run answered the corrected city.
+  - No run re-saved anything after `forget`.
+  - In 3 runs, `forget` left zero disk traces. In the fourth, the model asked the user to
+    confirm before deleting; the scripted user never confirmed, so nothing was deleted.
+    That is reasonable behaviour, not a Mneme fault.
+- **Evaluation of the fix (`similar` / `supersedes`):**
+  - **Speed** (`mneme bench`, in memory, including the similar scan):
+
+    | Notes | `remember` p50 / p95 | Slot `remember` p50 / p95 |
+    |---|---|---|
+    | 1k | 0.11 / 0.27 ms | 0.05 / 0.07 ms |
+    | 10k | 0.48 / 0.68 ms | 0.26 / 0.35 ms |
+    | 100k | 0.72 / 1.45 ms | 0.43 / 1.28 ms |
+
+    Through MCP with a file on disk it is about 7 ms, mostly the atomic write and fsync.
+  - **Catch rate** (`eval/similar_eval.py`): DeepSeek wrote 40 sets of
+    fact/correction/update/unrelated notes, written into the Juliette vault copy.
+
+    | Cosine threshold | Corrections caught | Updates caught | Unrelated note flags anything |
+    |---|---|---|---|
+    | **0.6 (default)** | **90%** | 65% | 45% |
+    | 0.7 | 78% | 28% | 20% |
+    | 0.8 | 28% | 3% | 15% |
+
+    - No unrelated note ever flagged its own case's fact.
+    - All 26 stray flags landed on other short "the user's X" test facts, never on
+      Juliette's notes, and some were genuine look-alikes.
+  - **Real vault** (`mneme similar-audit`): at 0.6, 109 of 122 notes list something. Long
+    documents in one style (periodic log notes, chapters) resemble each other. At 0.8, 24
+    notes list something, and the flagged pairs are genuine overlaps.
+  - **Tried and dropped:** requiring a shared rare word as well. In a vault of about 1k
+    passages almost every word counts as rare, so it removed almost nothing (45% vs 47%).
+  - **Choice:** keep cosine 0.6. Missing a correction leaves a stale fact, while a stray
+    flag costs a few tokens. The model judges the titles, and in the live runs it never
+    forgot anything because of a stray flag.
+  - **Follow-up: mean-centred `similar`.**
+    - **Change:** candidates still come from the plain scan (top 64 passages). They are
+      then re-scored with the vault's mean vector subtracted from both sides, so the shared
+      style of a vault stops counting as similarity. The mean is a running sum in
+      `VecIndex`; vaults under 50 rows use plain cosine.
+    - **Results at 0.6** (plain → centred):
+
+      | | Plain | Centred |
+      |---|---|---|
+      | Corrections caught | 90% | **95%** |
+      | Updates caught | 65% | 65% |
+      | Juliette notes with a flag | 109/122 | **36/122** |
+      | Synthetic unrelated note flags something | 45% | 55% |
+
+      The remaining real-vault flags are genuine (the two reference-board notes, the two
+      watchalong notes, near-identical periodic logs). The synthetic noise rise is
+      partly an artefact: the eval vault's mean is Juliette's style, so the short "the
+      user's X" test notes stand out from it together.
+    - **Cost:** `remember` p50/p95 went 0.72/1.45 → 0.85/1.32 ms at 100k (unslotted) and
+      0.43/1.28 → 0.79/1.18 ms (slot facts), well under the 7 ms disk write.
+    - **Live scenario:** passes. The correction was stored as `supersedes`, and forget
+      left no disk traces.
+  - **Live regression check** (100 replay turns, auto mode, new instructions; before → after):
+    - Right memory used: 75% → 80%.
+    - Wrong memory on referent turns: 7% → 2%.
+    - Invented history on none turns: 7.5% → 2.5%.
+    - Invented history on referent turns: 12% → 18%.
+    - All of these are within run-to-run noise.
+    - The model wrote 13 notes and passed `supersedes` on 4, all updates of chapter and
+      design notes. Tool errors: 0.
+- **Caveats:**
+  - The judge is the same model family and saw only a 1,200-character gold excerpt. The
+    model sometimes read full notes with `get`, so "invented" is overcounted.
+  - One run per design, so differences of a few points are noise.
+
+---
+
+## 9. Open decisions
+
+1. **Private mode:** should Juliette's private-mode data stay out (the current choice)?
+2. **Real users:** who are the 3–5 consenting users for a second real test set?
+3. **Teacher budget,** only if synthetic data passes its gate. I'll price it at current
+   rates first.
