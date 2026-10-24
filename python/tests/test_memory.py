@@ -80,3 +80,15 @@ def test_closed_memory_refuses(tmp_path):
     m.close()
     with pytest.raises(MnemeError):
         m.stats()
+
+
+def test_context_leaves_out_the_live_conversation_transcript(mem):
+    long = "We talked about the lighthouse at Hornby and the 212 steps. " * 20
+    mem.log("old", [("user", long, "2026-01-01T10:00:00+00:00")])
+    mem.flush()
+    mem.log("live", [("user", long), ("assistant", "Yes, the lighthouse!")])
+    mem.flush()
+    ctx = mem.context("live", [{"role": "user", "content": "the lighthouse at Hornby"}])
+    convs = [it["title"] for it in ctx.items]
+    assert ctx.items, "the old conversation is found"
+    assert all("2026-01-01" in t for t in convs), convs
