@@ -13,11 +13,15 @@
 <canvas id="c" width="1920" height="1080"></canvas>
 <script>
 /* Mneme product showcase. Fixed timeline, fully deterministic: renderFrame(t) draws time t (seconds).
-   Open in a browser to preview (add ?t=40 to start at 40 s); render.mjs captures it frame by frame. */
+   Open in a browser to preview (add ?t=40 to start at 40 s), ?review=1 for review mode;
+   render.mjs captures it frame by frame. */
 'use strict';
+/* The call-to-action line on the end card. Change it here only. */
+const CTA_LINE = 'MIT licensed · Runs on your PC';
+
 const W = 1920, H = 1080;
-const S = { hook: 0, speed: 9, loco: 22, tok: 33, gains: 44.5, live: 58, comp: 69.5, acc: 82, foot: 92.5, trust: 101, code: 115, title: 124 };
-const DUR = 134;
+const S = { hook: 0, speed: 9, live: 21, acc: 35, tok: 46, lat: 60, cacc: 74, rel: 84, trust: 101, foot: 121, code: 129, end: 136 };
+const DUR = 150;
 window.DUR = DUR;
 
 const cv = document.getElementById('c');
@@ -25,10 +29,13 @@ let ctx = cv.getContext('2d');
 const off = document.createElement('canvas'); off.width = W; off.height = H;
 const offCtx = off.getContext('2d');
 
+/* Design system: cyan = Mneme only, grey = baselines, one warm hue (amber tints) = competitors,
+   green = improvements, red = errors / villain only, violet = "Mneme + facts" only. */
 const C = {
   bg: '#04060b', cyan: '#3ee8ff', violet: '#8f6bff', mag: '#ff4fd8', green: '#46ffb0',
-  red: '#ff4d6d', amber: '#ffb86b', text: '#eaf2ff', dim: '#8391ad', faint: '#2a3550', grey: '#8a96b3'
+  red: '#ff4d6d', amber: '#ffb86b', text: '#eaf2ff', dim: '#8391ad', faint: '#2a3550', grey: '#8a96b3', foot: '#7f8aa6'
 };
+const AMB = ['#ffcf96', '#ffb86b', '#f2a85c', '#ffc785', '#e89a50', '#ffd9a8', '#f5b070'];
 const FONT = '"Segoe UI", "Segoe UI Variable Display", Inter, Arial, sans-serif';
 const MONO = '"Cascadia Code", "Cascadia Mono", Consolas, monospace';
 
@@ -42,9 +49,11 @@ const eio3 = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 const eoExpo = t => t >= 1 ? 1 : 1 - Math.pow(2, -10 * t);
 const eioExpo = t => t <= 0 ? 0 : t >= 1 ? 1 : t < .5 ? Math.pow(2, 20 * t - 10) / 2 : (2 - Math.pow(2, -20 * t + 10)) / 2;
 const eoBack = t => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
+const bump = (t, a, b) => { const u = seg(t, a, b); return Math.sin(u * Math.PI); };
 const fmt = n => Math.round(n).toLocaleString('en-US');
 function hexA(hex, a) { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; }
 function gauss(r) { let u = 0, v = 0; while (u === 0) u = r(); while (v === 0) v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); }
+const qb = (a, c, b, t) => [(1 - t) * (1 - t) * a[0] + 2 * (1 - t) * t * c[0] + t * t * b[0], (1 - t) * (1 - t) * a[1] + 2 * (1 - t) * t * c[1] + t * t * b[1]];
 
 let SA = 1; // current scene alpha
 function A(a) { ctx.globalAlpha = clamp(SA * a); }
@@ -60,7 +69,7 @@ function spr(c) {
 function dot(x, y, r, c, a) { if (a <= 0.003 || r <= 0) return; ctx.globalAlpha = clamp(a * SA); ctx.drawImage(spr(c), x - r, y - r, 2 * r, 2 * r); }
 
 function txt(s, x, y, o = {}) {
-  const a = o.a === undefined ? 1 : o.a; if (a <= 0.002) return 0;
+  const a = o.a === undefined ? 1 : o.a; if (a <= 0.002) return measure(s, o);
   ctx.save(); ctx.globalCompositeOperation = 'source-over'; A(a);
   ctx.font = `${o.w || 600} ${o.size || 32}px ${o.mono ? MONO : FONT}`;
   ctx.fillStyle = o.c || C.text; ctx.textAlign = o.al || 'left'; ctx.textBaseline = o.bl || 'alphabetic';
@@ -70,14 +79,12 @@ function txt(s, x, y, o = {}) {
   const w = ctx.measureText(s).width; ctx.restore(); return w;
 }
 function measure(s, o = {}) { ctx.save(); ctx.font = `${o.w || 600} ${o.size || 32}px ${o.mono ? MONO : FONT}`; ctx.letterSpacing = (o.ls || 0) + 'px'; const w = ctx.measureText(s).width; ctx.restore(); return w; }
-// a line of differently styled parts, centred on cx (or left-aligned at x when o.left)
 function rich(parts, x, y, o = {}) {
   const ws = parts.map(p => measure(p.s, p)); const tot = ws.reduce((a, b) => a + b, 0);
   let cx = o.left ? x : x - tot / 2;
-  parts.forEach((p, i) => { txt(p.s, cx, y, Object.assign({ a: o.a }, p, { al: 'left' })); cx += ws[i]; });
+  parts.forEach((p, i) => { txt(p.s, cx, y, Object.assign({ a: o.a }, p, { al: 'left', dy: o.dy || 0 })); cx += ws[i]; });
   return tot;
 }
-// fade-up reveal
 function rv(lt, t0, d = .55) { const p = eo3(seg(lt, t0, t0 + d)); return { a: p, dy: (1 - p) * 26 }; }
 function panel(x, y, w, h, a = 1, o = {}) {
   if (a <= 0) return;
@@ -98,13 +105,32 @@ function pill(x, y, label, o = {}) {
   txt(label, xx + w / 2, y + size * .36, { size, w: o.w || 700, c: o.tc || o.c || C.cyan, al: 'center', a: o.a ?? 1, mono: o.mono });
   return w;
 }
-function line(x1, y1, x2, y2, c, a, w = 2) { ctx.save(); A(a); ctx.strokeStyle = c; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.restore(); }
-function header(lt, title, sub, x = 130, y = 140) {
-  const r1 = rv(lt, .15), r2 = rv(lt, .4);
-  txt(title, x, y, { size: 58, w: 750, a: r1.a, dy: r1.dy });
+function line(x1, y1, x2, y2, c, a, w = 2, dash) { ctx.save(); A(a); ctx.strokeStyle = c; ctx.lineWidth = w; if (dash) ctx.setLineDash(dash); ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.restore(); }
+function header(lt, title, sub, o = {}) {
+  const x = 130, y = 140, r1 = rv(lt, .15), r2 = rv(lt, .4);
+  txt(title, x, y, { size: o.size || 58, w: 750, a: r1.a, dy: r1.dy });
   if (sub) txt(sub, x, y + 46, { size: 25, w: 500, c: C.dim, a: r2.a, dy: r2.dy });
   ctx.save(); A(r1.a); const g = ctx.createLinearGradient(x, 0, x + 260, 0); g.addColorStop(0, C.cyan); g.addColorStop(1, hexA(C.violet, 0));
   ctx.fillStyle = g; ctx.fillRect(x, y - 86, 260 * r1.a, 4); ctx.restore();
+}
+function footnote(s, a, y = 1045) { txt(s, 960, y, { size: 18, w: 500, c: C.foot, al: 'center', a }); }
+function bubble(x, y, s, o = {}) {
+  const size = o.size || 28; const w = measure(s, { size, w: 500 }) + 48, h = size * 2.2;
+  const xx = o.right ? x - w : x;
+  ctx.save(); A(o.a ?? 1); ctx.globalCompositeOperation = 'source-over';
+  ctx.beginPath(); ctx.roundRect(xx, y - h / 2, w, h, [22, 22, o.right ? 6 : 22, o.right ? 22 : 6]);
+  ctx.fillStyle = o.fill || (o.right ? 'rgba(143,107,255,0.28)' : 'rgba(62,232,255,0.10)'); ctx.fill();
+  ctx.lineWidth = o.bad ? 2.5 : 1.5; ctx.strokeStyle = o.stroke || (o.right ? 'rgba(175,150,255,0.6)' : 'rgba(62,232,255,0.35)');
+  if (o.glow) { ctx.shadowColor = o.glow; ctx.shadowBlur = 26; }
+  ctx.stroke(); ctx.restore();
+  txt(s, xx + 24, y + size * .35, { size, w: 500, a: o.a ?? 1, c: o.tc || C.text });
+  return { x: xx, w };
+}
+function stamp(x, y, label, c, a, rot = -.12, size = 40) {
+  if (a <= 0) return; const p = eoBack(clamp(a)); ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.scale(1.6 - .6 * p, 1.6 - .6 * p);
+  const w = measure(label, { size, w: 800, ls: 4 }) + size; A(clamp(a * 1.5)); ctx.strokeStyle = c; ctx.lineWidth = 4; ctx.beginPath(); ctx.roundRect(-w / 2, -size * .85, w, size * 1.7, 10); ctx.stroke();
+  ctx.restore(); ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.scale(1.6 - .6 * p, 1.6 - .6 * p);
+  txt(label, 0, size * .36, { size, w: 800, ls: 4, c, al: 'center', a: clamp(a * 1.5), glow: hexA(c, .6) }); ctx.restore();
 }
 
 /* ---------- background ---------- */
@@ -121,7 +147,6 @@ function drawBg(t) {
     ctx.globalAlpha = .12 + .22 * (0.5 + 0.5 * Math.sin(t * s.sp * 2 + s.ph));
     ctx.fillStyle = s.c; ctx.fillRect(s.x, y, s.s, s.s);
   }
-  // perspective floor grid
   ctx.strokeStyle = C.cyan; ctx.lineWidth = 1;
   const hy = 700, vx = 960;
   for (let i = -14; i <= 14; i++) { ctx.globalAlpha = .045; ctx.beginPath(); ctx.moveTo(vx + i * 30, hy); ctx.lineTo(vx + i * 260, H + 40); ctx.stroke(); }
@@ -164,43 +189,35 @@ const FIELD = (() => {
 })();
 const LCOL = [C.cyan, C.violet, C.mag];
 function proj(p, cam) {
+  const x = p[0] - (cam.tx || 0), y = p[1] - (cam.ty || 0), z0 = p[2] - (cam.tz || 0);
   const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
-  let X = p[0] * cy - p[2] * sy, Z = p[0] * sy + p[2] * cy;
+  let X = x * cy - z0 * sy, Z = x * sy + z0 * cy;
   const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
-  const Y = p[1] * cp - Z * sp; Z = p[1] * sp + Z * cp; Z += cam.dist;
-  const k = cam.f / Z; return [cam.cx + X * k, cam.cy + Y * k, k];
+  const Y = y * cp - Z * sp; Z = y * sp + Z * cp; Z += cam.dist;
+  const k = cam.f / Math.max(Z, 1); return [cam.cx + X * k, cam.cy + Y * k, k];
 }
 function drawField(t, cam, o) {
-  const build = o.build ?? 1, dim = o.dim ?? 0, fa = o.a ?? 1;
+  const build = o.build ?? 1, dim = o.dim ?? 0, fa = o.a ?? 1, minR = o.minR || 0;
+  if (fa <= 0) return;
   ctx.globalCompositeOperation = 'lighter';
-  // layer planes
-  for (let L = 0; L < 3; L++) {
+  if (!o.noPlanes) for (let L = 0; L < 3; L++) {
     const y = LY[L], col = LCOL[L];
     ctx.save(); A(fa * build * (.16 - dim * .06)); ctx.strokeStyle = col; ctx.lineWidth = 1.2;
-    for (let i = 0; i <= 10; i++) {
-      const x = -1000 + i * 200; const a = proj([x, y, -560], cam), b = proj([x, y, 560], cam);
-      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
-    }
-    for (let i = 0; i <= 4; i++) {
-      const z = -560 + i * 280; const a = proj([-1000, y, z], cam), b = proj([1000, y, z], cam);
-      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
-    }
+    for (let i = 0; i <= 10; i++) { const x = -1000 + i * 200; const a = proj([x, y, -560], cam), b = proj([x, y, 560], cam); ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); }
+    for (let i = 0; i <= 4; i++) { const z = -560 + i * 280; const a = proj([-1000, y, z], cam), b = proj([1000, y, z], cam); ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); }
     ctx.restore();
   }
-  // keyword threads
   ctx.save(); ctx.strokeStyle = C.violet; ctx.lineWidth = 1.3;
   FIELD.threads.forEach((th, j) => {
     A(fa * build * (j === 0 ? .55 : .3) * (1 - dim * .7));
     ctx.beginPath(); th.forEach((n, k) => { const p = proj(n, cam); k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); }); ctx.stroke();
   });
-  // time axis + ticks
   A(fa * build * .5 * (1 - dim * .5)); ctx.strokeStyle = C.mag; ctx.lineWidth = 2;
   let a = proj([-1000, LY[2], 0], cam), b = proj([1000, LY[2], 0], cam);
   ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
   ctx.lineWidth = 1.2;
   for (let i = -10; i <= 10; i++) { const p1 = proj([i * 95, LY[2] - 18, 0], cam), p2 = proj([i * 95, LY[2] + 18, 0], cam); ctx.beginPath(); ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.stroke(); }
   ctx.restore();
-  // points
   const pts = FIELD.pts, N = pts.length;
   for (let i = 0; i < N; i++) {
     const q = pts[i];
@@ -209,17 +226,18 @@ function drawField(t, cam, o) {
     const p = proj([q.x * sc, q.y + (1 - e) * (q.L - 1) * 400, q.z * sc], cam);
     const tw = .55 + .45 * Math.sin(t * 2.1 + q.ph);
     const al = fa * q.b * tw * e * (1 - dim * .78);
-    dot(p[0], p[1], (5 + q.b * 6) * p[2], LCOL[q.L], al * .9);
+    dot(p[0], p[1], Math.max(minR, (5 + q.b * 6) * p[2]), LCOL[q.L], al * .9);
   }
   ctx.globalCompositeOperation = 'source-over';
 }
 
-/* ---------- mascot: "Lattice", a living hypercube of index nodes ---------- */
+/* ---------- mascot: a living hypercube of index nodes ---------- */
 const MV = (() => { const v = []; for (const s of [1, .46]) for (let i = 0; i < 8; i++) v.push([(i & 1 ? 1 : -1) * s, (i & 2 ? 1 : -1) * s, (i & 4 ? 1 : -1) * s]); return v; })();
 const ME = (() => { const e = []; for (const k of [0, 8]) for (let i = 0; i < 8; i++) for (let j = i + 1; j < 8; j++) { const d = i ^ j; if (d === 1 || d === 2 || d === 4) e.push([k + i, k + j, k ? 1 : 0]); } for (let i = 0; i < 8; i++) e.push([i, i + 8, 2]); return e; })();
 const MSCAT = (() => { const r = rng(3); return MV.map(() => [(r() * 2 - 1), (r() * 2 - 1)]); })();
-function drawMascot(x, y, s, t, a, asm, happy) {
-  if (a <= 0 || s <= 1) return;
+function drawMascot(x, y, s, t, a, asm, happy, mode = {}) {
+  if (a <= 0 || s <= .5) return;
+  const evil = !!mode.evil, wink = mode.wink || 0;
   const ry = t * 1.05, rx = -.5 + .16 * Math.sin(t * .8), ry2 = -t * 1.7;
   y += Math.sin(t * 2.3) * s * .08;
   const e = eio3(clamp(asm));
@@ -231,43 +249,52 @@ function drawMascot(x, y, s, t, a, asm, happy) {
     if (e < 1) { px = lerp(x + MSCAT[i][0] * s * 7, px, e); py = lerp(y + MSCAT[i][1] * s * 5, py, e); }
     return [px, py, Z];
   });
+  const cOut = evil ? '#ff6b81' : C.cyan, cIn = evil ? '#ffb3c0' : '#b9a4ff', cDot = evil ? '#ff4d6d' : C.cyan;
+  if (evil && s > 6) { // tiny cape
+    ctx.save(); ctx.globalCompositeOperation = 'source-over'; A(a * .9);
+    const wv = Math.sin(t * 9) * s * .12;
+    const g = ctx.createLinearGradient(0, y - s * .4, 0, y + s * 1.5); g.addColorStop(0, '#d01c45'); g.addColorStop(1, '#5a0718');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(x - s * .55, y - s * .35); ctx.lineTo(x + s * .55, y - s * .35);
+    ctx.quadraticCurveTo(x + s * 1.1, y + s * .6, x + s * .95 + wv, y + s * 1.5); ctx.lineTo(x - s * 1.15 + wv, y + s * 1.45);
+    ctx.quadraticCurveTo(x - s * 1.0, y + s * .5, x - s * .55, y - s * .35); ctx.fill(); ctx.restore();
+  }
   ctx.save(); ctx.globalCompositeOperation = 'lighter';
-  dot(x, y, s * 3.4, C.cyan, .16 * a * e);
-  dot(x, y, s * 1.9, C.violet, .22 * a * e);
+  dot(x, y, s * 3.4, evil ? C.red : C.cyan, .16 * a * e);
+  dot(x, y, s * 1.9, evil ? '#ff2d55' : C.violet, .22 * a * e);
   ctx.lineCap = 'round';
   for (const [i, j, kind] of ME) {
     ctx.globalAlpha = clamp(SA * a * e * (kind === 0 ? .7 : kind === 1 ? .85 : .38));
-    ctx.strokeStyle = kind === 1 ? '#b9a4ff' : C.cyan; ctx.lineWidth = Math.max(1.2, s * (kind === 2 ? .03 : .05));
+    ctx.strokeStyle = kind === 1 ? cIn : cOut; ctx.lineWidth = Math.max(1, s * (kind === 2 ? .03 : .05));
     ctx.beginPath(); ctx.moveTo(P[i][0], P[i][1]); ctx.lineTo(P[j][0], P[j][1]); ctx.stroke();
   }
-  P.forEach((p, i) => { const r = s * (i < 8 ? .2 : .15) * (1 - p[2] * .18); dot(p[0], p[1], r, i < 8 ? C.cyan : '#c9b8ff', a * .95); dot(p[0], p[1], r * .35, '#ffffff', a * .9); });
-  // satellite node
+  P.forEach((p, i) => { const r = s * (i < 8 ? .2 : .15) * (1 - p[2] * .18); dot(p[0], p[1], r, i < 8 ? cDot : cIn, a * .95); dot(p[0], p[1], r * .35, '#ffffff', a * .9); });
   const sa = t * 2.6, sx = x + Math.cos(sa) * s * 1.75, sy = y + Math.sin(sa) * s * .65 - s * .2;
-  ctx.globalAlpha = clamp(SA * a * e * .35); ctx.strokeStyle = C.cyan; ctx.lineWidth = 1.2;
+  ctx.globalAlpha = clamp(SA * a * e * .35); ctx.strokeStyle = cOut; ctx.lineWidth = 1.2;
   ctx.beginPath(); ctx.moveTo(P[3][0], P[3][1]); ctx.lineTo(sx, sy); ctx.stroke();
-  dot(sx, sy, s * .16, C.mag, a * e);
-  // core
-  dot(x, y, s * .95, C.violet, .55 * a * (.85 + .15 * Math.sin(t * 4)));
+  dot(sx, sy, s * .16, evil ? C.red : C.mag, a * e);
+  dot(x, y, s * .95, evil ? '#ff2d55' : C.violet, .55 * a * (.85 + .15 * Math.sin(t * 4)));
   dot(x, y, s * .42, '#ffffff', .5 * a);
   ctx.restore();
-  // eyes on a dark visor so the face reads
-  if (e > .6) {
-    ctx.save(); ctx.globalCompositeOperation = 'source-over'; A(a * seg(e, .6, 1) * .75);
-    ctx.fillStyle = '#0a0d24'; ctx.beginPath(); ctx.ellipse(x, y - s * .01, s * .38, s * .25, 0, 0, Math.PI * 2); ctx.fill();
+  if (e > .6 && s > 7) {
+    ctx.save(); ctx.globalCompositeOperation = 'source-over'; A(a * seg(e, .6, 1) * (evil ? .9 : .75));
+    ctx.fillStyle = evil ? '#2a0610' : '#0a0d24'; ctx.beginPath(); ctx.ellipse(x, y - s * .01, s * .38, s * .25, 0, 0, Math.PI * 2); ctx.fill();
     A(a * seg(e, .6, 1));
-    ctx.fillStyle = '#f4fbff'; ctx.strokeStyle = '#f4fbff'; ctx.shadowColor = C.cyan; ctx.shadowBlur = 14;
+    const ec = evil ? '#ff5470' : '#f4fbff';
+    ctx.fillStyle = ec; ctx.strokeStyle = ec; ctx.shadowColor = evil ? C.red : C.cyan; ctx.shadowBlur = 14; ctx.lineCap = 'round';
     const bl = (t % 3.7) < .13 ? .15 : 1;
     for (const sgn of [-1, 1]) {
       const ex = x + sgn * s * .2, ey = y - s * .02;
-      if (happy) { ctx.lineWidth = Math.max(2, s * .065); ctx.lineCap = 'round'; ctx.beginPath(); ctx.arc(ex, ey + s * .07, s * .1, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke(); }
-      else { const w = s * .13, h = s * .26 * bl; ctx.beginPath(); ctx.roundRect(ex - w / 2, ey - h / 2, w, h, w / 2); ctx.fill(); }
+      if (evil) { ctx.lineWidth = Math.max(2, s * .075); ctx.beginPath(); ctx.moveTo(ex + sgn * s * .09, ey - s * .06); ctx.lineTo(ex - sgn * s * .08, ey + s * .03); ctx.stroke(); continue; }
+      const wk = sgn === 1 ? wink : 0;
+      if (happy || wk > .55) { ctx.lineWidth = Math.max(2, s * .065); ctx.beginPath(); ctx.arc(ex, ey + s * .07, s * .1, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke(); }
+      else { const w = s * .13, h = s * .26 * bl * (1 - wk); ctx.beginPath(); ctx.roundRect(ex - w / 2, ey - h / 2, w, Math.max(h, 1), w / 2); ctx.fill(); }
     }
     ctx.restore();
   }
 }
 
-/* mascot path over the whole film */
-function camSpeed(lt) { return { yaw: -.62 + lt * .03, pitch: .4, dist: 2350 - 260 * eio3(seg(lt, 0, 13)), f: 1250, cx: 720, cy: 560 }; }
+/* ---------- mascot path over the whole film ---------- */
+function camSpeed(lt) { return { yaw: -.62 + lt * .03, pitch: .4, dist: 2350 - 260 * eio3(seg(lt, 0, 12)), f: 1250, cx: 720, cy: 560 }; }
 const PATH = [[-1900, -800, -200], [-700, -260, 160], T1, [430, 170, 120], T2, [540, -80, -40], [T0[0], T0[1] - 75, T0[2]]];
 function crom(P, u) {
   const n = P.length - 1, f = clamp(u) * n; const i = Math.min(n - 1, Math.floor(f)), s = f - i;
@@ -277,67 +304,81 @@ function crom(P, u) {
 const ZIP0 = 3.3, ZIP1 = 5.0, ZPOW = 1.5;
 const zipU = lt => 1 - Math.pow(1 - seg(lt, ZIP0, ZIP1), ZPOW);
 const hitTime = u => ZIP0 + (ZIP1 - ZIP0) * (1 - Math.pow(1 - u, 1 / ZPOW));
-function speedMascot(lt) {
-  const cam = camSpeed(lt); const p = proj(crom(PATH, zipU(lt)), cam);
-  return { x: p[0], y: p[1], s: clamp(62 * p[2], 18, 80) };
-}
-// trust card geometry
-const CARDS = [[150, 235], [700, 235], [1250, 235], [150, 575], [700, 575], [1250, 575]];
-const CW = 520, CH = 305;
-const cardIn = i => .6 + i * .9;
-// token scene streak
-const TOK = { x0: 300, maxW: 1060, rows: [385, 590, 795] };
-const tokCut = lt => lerp(2250, TOK.x0 + 300, seg(lt, 1.9, 2.7));
-// gains tiles
-const GT = [[130, 245], [690, 245], [1250, 245], [130, 590], [690, 590], [1250, 590]];
-const GW = 540, GH = 310;
-const gainIn = i => .5 + i * 1.05;
-// competitor latency chart (log scale, 0.1 ms .. 100 s)
-const CL = { x0: 560, w: 1140, rows: [300, 405, 510, 615, 745], px: ms => (Math.log10(ms) + 1) / 6 * 1140 };
-// accuracy vs own baseline (diverging)
+function speedMascot(lt) { const p = proj(crom(PATH, zipU(lt)), camSpeed(lt)); return { x: p[0], y: p[1], s: clamp(62 * p[2], 18, 80) }; }
+// tokens scene streak
+const TK = { x0: 470, maxW: 960, rows: [270, 332, 394], comp0: 505, compDy: 60 };
+const tokCut = lt => lerp(2250, TK.x0 + 150, seg(lt, 3.4, 4.2));
+// latency scene
+const LAT = { x0: 560, w: 1100, rows: { lang: 300, zep: 420, mem0: 530, me: 660 } };
+// competitor accuracy (diverging)
 const CA = { z: 1010, sc: 62, rows: [300, 400, 500, 600, 700] };
-function kfPrev(k) { const e = k[k.length - 1]; return typeof e.p === 'function' ? e.p : Object.assign({}, e.p); }
+// trust frame 3: the forget path
+const CELLS = Array.from({ length: 10 }, (_, i) => [330 + i * 140, 600 + Math.sin(i * 1.1) * 80]);
+function evilMascot(u) {
+  if (u < .35) { const e = eioExpo(u / .35); return { x: lerp(-200, 190, e), y: 470, s: 46 }; }
+  if (u < 1.2) return { x: 190, y: 470, s: 46 };
+  if (u < 2.6) { const f = seg(u, 1.2, 2.6) * 9, i = Math.min(8, Math.floor(f)), r = f - i; const pre = seg(u, 1.2, 1.3);
+    return { x: lerp(CELLS[i][0], CELLS[i + 1][0], r), y: lerp(CELLS[i][1], CELLS[i + 1][1], r) - 10 + (1 - pre) * -120, s: 40 }; }
+  const e = eioExpo(seg(u, 2.6, 2.95)); return { x: lerp(CELLS[9][0], 2200, e), y: lerp(CELLS[9][1], 520, e), s: 40 };
+}
+// end scene: galaxy
+const GAL = (() => {
+  const r = rng(42); const C0 = [16000, 0, 9000]; const pts = [];
+  for (let i = 0; i < 70; i++) {
+    const arm = i % 3, rr = 4000 + r() * 30000, th = arm * 2.094 + rr / 7000 + gauss(r) * .25;
+    const cx = C0[0] + Math.cos(th) * rr, cy = gauss(r) * 900, cz = C0[2] + Math.sin(th) * rr, n = 50 + Math.floor(r() * 90);
+    for (let k = 0; k < n; k++) pts.push([cx + gauss(r) * 800, cy + gauss(r) * 280, cz + gauss(r) * 800, r() < .6 ? 0 : r() < .5 ? 1 : 2, r()]);
+  }
+  for (let k = 0; k < 2600; k++) { const arm = k % 3, rr = r() * 36000, th = arm * 2.094 + rr / 7000 + gauss(r) * .35; pts.push([C0[0] + Math.cos(th) * rr, gauss(r) * 500, C0[2] + Math.sin(th) * rr, 3, r()]); }
+  for (let k = 0; k < 900; k++) pts.push([C0[0] + gauss(r) * 2600, gauss(r) * 500, C0[2] + gauss(r) * 2600, 4, r()]);
+  return { pts, C0 };
+})();
+const GCOL = [C.cyan, C.violet, C.mag, '#7f8cff', '#fff1d6'];
+function endCam(lt) {
+  const p = eio3(seg(lt, .8, 4.2));
+  return { yaw: .25 + lt * .03, pitch: lerp(.42, .95, p), dist: 2600 * Math.pow(110000 / 2600, p), f: 1100, cx: 960, cy: 560,
+    tx: GAL.C0[0] * .55 * p, ty: 0, tz: GAL.C0[2] * .55 * p };
+}
+const END_BUBBLE = [1560, 880], END_LAND = [960, 300];
+function endAnchor(lt) { const p = proj([T0[0], T0[1] - 75, T0[2]], endCam(Math.min(lt, 6))); return p; }
+function endMascot(lt) {
+  const a = endAnchor(lt), s0 = clamp(62 * a[2], 2.5, 40);
+  if (lt < 6.0) return { x: a[0], y: a[1], s: s0 };
+  const u = eio3(seg(lt, 6.0, 7.2)); const p = qb([a[0], a[1]], [END_BUBBLE[0] - 120, END_BUBBLE[1] - 260], END_LAND, u);
+  return { x: p[0], y: p[1], s: lerp(s0, 84, u) + 6 * seg(lt, 7.2, 14) };
+}
 let KF = null;
+const CORNER = [1815, 110, 30];
 function buildKF() {
   const k = [];
   const P = (t, x, y, s, m) => k.push({ t, p: typeof x === 'function' || typeof x === 'object' ? x : { x, y, s }, m: m || 'zip' });
+  const park = (t0, t1) => { P(t0 - .5, 2300, 100, 30, 'jump'); P(t0, ...CORNER, 'zip'); P(t1, ...CORNER, 'hold'); P(t1 + .5, 2350, 100, 30, 'zip'); };
   P(0, -400, 430, 70, 'jump');
   P(6.8, 960, 420, 72, 'jump'); P(8.8, 960, 420, 72, 'hold'); P(9.4, 2350, 330, 50, 'zip');
-  P(S.speed + 12.8, () => speedMascot(12.8), 0, 0, 'jump'); P(S.speed + 13.3, 2350, 150, 44, 'zip');
-  P(S.loco + 2.2, -300, 300, 44, 'jump'); P(S.loco + 2.9, 290, 305, 38, 'zip'); P(S.loco + 10.3, 290, 305, 38, 'hold'); P(S.loco + 10.9, 2350, 300, 44, 'zip');
-  P(S.tok + 2.7, TOK.x0 + 300, 692, 50, 'jump'); P(S.tok + 3.3, 1180, 692, 46, 'zip'); P(S.tok + 10.9, 1180, 692, 46, 'hold'); P(S.tok + 11.4, 2350, 320, 44, 'zip');
-  // gains: zips get faster tile after tile
-  P(S.gains + .1, -200, 200, 36, 'jump');
-  GT.forEach((c, i) => { const ta = S.gains + gainIn(i) + .45, d = [.6, .48, .38, .29, .21, .14][i]; P(ta - d, kfPrev(k), 0, 0, 'hold'); P(ta, c[0] + GW - 36, c[1] + 6, 34, 'zip'); });
-  P(S.gains + 12.4, GT[5][0] + GW - 36, GT[5][1] + 6, 34, 'hold'); P(S.gains + 12.9, 2350, 300, 40, 'zip');
-  P(S.live + 1.2, -250, 450, 44, 'jump'); P(S.live + 1.9, 1620, 430, 44, 'zip'); P(S.live + 10.9, 1620, 430, 44, 'hold'); P(S.live + 11.4, 2350, 200, 40, 'zip');
-  // competitors: latency race
-  P(S.comp + 3.3, CL.x0 - 60, CL.rows[4], 36, 'jump'); P(S.comp + 3.45, CL.x0 + CL.px(0.28) + 34, CL.rows[4], 36, 'zip');
-  P(S.comp + 11.9, CL.x0 + CL.px(0.28) + 34, CL.rows[4], 36, 'hold'); P(S.comp + 12.4, 2350, 300, 40, 'zip');
-  P(S.acc + 1.0, -200, 300, 36, 'jump'); P(S.acc + 1.6, CA.z + 2.7 * CA.sc + 240, CA.rows[0] - 4, 34, 'zip');
-  P(S.acc + 9.9, CA.z + 2.7 * CA.sc + 240, CA.rows[0] - 4, 34, 'hold'); P(S.acc + 10.4, 2350, 300, 40, 'zip');
-  P(S.foot + .6, -200, 260, 40, 'jump'); P(S.foot + 1.2, 880, 262, 40, 'zip'); P(S.foot + 8.0, 880, 262, 40, 'hold'); P(S.foot + 8.5, 2350, 230, 36, 'zip');
-  P(S.trust + .2, -200, 230, 36, 'jump');
-  CARDS.forEach((c, i) => { const ta = S.trust + cardIn(i) + .25; P(ta, c[0] + CW - 40, c[1] + 4, 34, 'zip'); P(ta + .6, c[0] + CW - 40, c[1] + 4, 34, 'hold'); });
-  P(S.trust + 14.1, CARDS[5][0] + CW - 40, CARDS[5][1] + 4, 34, 'hold');
-  P(S.code + .6, 1555, 235, 42, 'zip'); P(S.code + 3.9, 1555, 235, 42, 'hold');
-  P(S.code + 4.3, 1680, 472, 36, 'zip'); P(S.code + 5.5, 1680, 472, 36, 'hold');
-  P(S.code + 5.9, 1680, 610, 36, 'zip'); P(S.code + 8.6, 1680, 610, 36, 'hold');
-  P(S.title + .9, 960, 300, 80, 'zip'); P(DUR, 960, 300, 88, 'ease');
+  P(S.speed + 11.6, () => speedMascot(11.6), 0, 0, 'jump'); P(S.speed + 12.1, 2350, 150, 44, 'zip');
+  P(S.live + 4.2, 2300, 330, 40, 'jump'); P(S.live + 5.0, 1470, 285, 40, 'zip'); P(S.live + 6.8, 1470, 285, 40, 'hold');
+  P(S.live + 7.3, ...CORNER, 'zip'); P(S.live + 13.5, ...CORNER, 'hold'); P(S.live + 14.0, 2350, 100, 30, 'zip');
+  park(S.acc + 1.1, S.acc + 10.5);
+  P(S.tok + 4.2, TK.x0 + 150, 363, 44, 'jump'); P(S.tok + 4.7, -300, 363, 44, 'zip');
+  P(S.lat + 3.9, 2300, 100, 30, 'jump'); P(S.lat + 4.5, 1600, 250, 40, 'zip'); P(S.lat + 6.4, LAT.x0 - 6, LAT.rows.me - 4, 10, 'ease');
+  P(S.lat + 7.1, ...CORNER, 'zip'); P(S.lat + 13.5, ...CORNER, 'hold'); P(S.lat + 14.0, 2350, 100, 30, 'zip');
+  park(S.cacc + 1.1, S.cacc + 9.5);
+  park(S.rel + 1.1, S.rel + 16.5);
+  P(S.trust + 12.0, -300, 500, 30, 'jump');
+  park(S.foot + 1.0, S.foot + 7.5);
+  P(S.code + .5, 2300, 100, 30, 'jump'); P(S.code + 1.0, ...CORNER, 'zip'); P(S.code + 6.4, ...CORNER, 'hold'); P(S.code + 6.9, 2350, 100, 30, 'zip');
   return k;
 }
 function kfPos(e) { return typeof e.p === 'function' ? e.p() : e.p; }
 function mascotPos(t) {
-  if (t >= S.speed + ZIP0 - .05 && t < S.speed + 12.8) {
-    const lt = t - S.speed; if (lt < ZIP0) return { x: -999, y: 0, s: 0 };
-    return speedMascot(lt);
-  }
-  if (t >= S.tok + 1.9 && t < S.tok + 2.7) return { x: tokCut(t - S.tok), y: 692, s: 50 };
+  if (t >= S.speed + ZIP0 - .05 && t < S.speed + 11.6) { const lt = t - S.speed; if (lt < ZIP0) return { x: -999, y: 0, s: 0 }; return speedMascot(lt); }
+  if (t >= S.tok + 3.4 && t < S.tok + 4.2) return { x: tokCut(t - S.tok), y: 363, s: 44 };
+  if (t >= S.trust + 8 && t < S.trust + 12) return evilMascot(t - S.trust - 8);
+  if (t >= S.end) return endMascot(t - S.end);
   if (!KF) KF = buildKF();
   let i = 0; while (i < KF.length - 1 && KF[i + 1].t <= t) i++;
   const a = kfPos(KF[i]); if (i === KF.length - 1) return a;
-  const nx = KF[i + 1]; const b = kfPos(nx);
-  const u = seg(t, KF[i].t, nx.t);
+  const nx = KF[i + 1]; const b = kfPos(nx); const u = seg(t, KF[i].t, nx.t);
   if (nx.m === 'jump' || nx.m === 'hold') return a;
   const e = nx.m === 'zip' ? eioExpo(u) : eio3(u);
   return { x: lerp(a.x, b.x, e), y: lerp(a.y, b.y, e), s: lerp(a.s, b.s, e) };
@@ -348,7 +389,8 @@ function drawMascotAt(t) {
   const SAo = SA; SA = 1;
   let asm = 1, a = 1;
   if (t < 9.4) { asm = seg(t, 6.8, 7.9); a = seg(t, 6.8, 7.2); }
-  // trail
+  if (t >= S.end) a = seg(t, S.end + .2, S.end + .8);
+  const evil = t >= S.trust + 8 && t < S.trust + 12;
   ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
   let prev = p;
   for (let j = 1; j <= 18; j++) {
@@ -356,52 +398,41 @@ function drawMascotAt(t) {
     if (d > 420) break;
     if (d > 3) {
       const f = 1 - j / 18;
-      ctx.globalAlpha = .55 * f; ctx.strokeStyle = j < 4 ? '#ffffff' : C.cyan; ctx.lineWidth = Math.max(1, p.s * .7 * f);
+      ctx.globalAlpha = .55 * f * a; ctx.strokeStyle = j < 4 ? '#ffffff' : evil ? C.red : C.cyan; ctx.lineWidth = Math.max(1, p.s * .7 * f);
       ctx.beginPath(); ctx.moveTo(prev.x, prev.y); ctx.lineTo(q.x, q.y); ctx.stroke();
-      ctx.globalAlpha = .25 * f; ctx.strokeStyle = C.violet; ctx.lineWidth = p.s * 1.4 * f; ctx.stroke();
+      ctx.globalAlpha = .25 * f * a; ctx.strokeStyle = evil ? '#8a0f2a' : C.violet; ctx.lineWidth = p.s * 1.4 * f; ctx.stroke();
     }
     prev = q;
   }
   ctx.restore();
-  const happy = (t > S.speed + 5.1 && t < S.speed + 12.8) || (t > S.loco + 2.9 && t < S.loco + 10.3) || (t > S.comp + 3.45 && t < S.comp + 11.9) || t > S.title + 1.2;
-  drawMascot(p.x, p.y, p.s, t, a, asm, happy);
+  const le = t - S.end;
+  const wink = t >= S.end ? bump(le, 11.0, 11.8) : 0;
+  const nod = t >= S.end ? bump(le, 11.0, 11.8) * 10 : 0;
+  const happy = (t > S.speed + 5.1 && t < S.speed + 11.6) || (le > 7.2 && wink < .01);
+  drawMascot(p.x, p.y + nod, p.s, t, a, asm, happy, { evil, wink });
   SA = SAo;
 }
 
-/* ---------- scene 1: hook ---------- */
-function bubble(x, y, s, o = {}) {
-  const size = o.size || 28; const w = measure(s, { size, w: 500 }) + 48, h = 62;
-  const xx = o.right ? x - w : x;
-  ctx.save(); A(o.a ?? 1); ctx.globalCompositeOperation = 'source-over';
-  ctx.beginPath(); ctx.roundRect(xx, y - h / 2, w, h, [22, 22, o.right ? 6 : 22, o.right ? 22 : 6]);
-  ctx.fillStyle = o.fill || (o.right ? 'rgba(143,107,255,0.28)' : 'rgba(62,232,255,0.10)'); ctx.fill();
-  ctx.lineWidth = o.bad ? 2.5 : 1.5; ctx.strokeStyle = o.stroke || (o.right ? 'rgba(175,150,255,0.6)' : 'rgba(62,232,255,0.35)');
-  if (o.glow) { ctx.shadowColor = o.glow; ctx.shadowBlur = 26; }
-  ctx.stroke(); ctx.restore();
-  txt(s, xx + 24, y + size * .35, { size, w: 500, a: o.a ?? 1, c: o.tc || C.text });
-  return { x: xx, w };
-}
+/* ---------- 1: hook ---------- */
 function sceneHook(lt) {
-  // chat panel drawn offscreen so it can glitch apart
   const keepCtx = ctx, keepSA = SA; ctx = offCtx; SA = 1;
   ctx.clearRect(0, 0, W, H);
   const px = 460, py = 150, pw = 1000, ph = 450;
   panel(px, py, pw, ph, 1, { r: 26 });
   ctx.save(); ctx.globalCompositeOperation = 'lighter'; dot(px + 52, py + 50, 30, C.violet, .9); dot(px + 52, py + 50, 12, '#ffffff', .8); ctx.restore();
   txt('Nova', px + 96, py + 48, { size: 28, w: 700 });
-  txt('AI companion · online', px + 96, py + 76, { size: 19, w: 500, c: C.dim });
+  txt('AI companion · online', px + 96, py + 76, { size: 20, w: 500, c: C.dim });
   line(px + 24, py + 104, px + pw - 24, py + 104, 'rgba(130,170,255,0.18)', 1, 1.5);
   const u = rv(lt, .5, .4);
   bubble(px + pw - 36, py + 175 + u.dy * .5, 'Do you remember my sister?', { right: true, a: u.a });
   if (lt > 1.4 && lt < 2.3) for (let i = 0; i < 3; i++) { const b = .3 + .7 * Math.abs(Math.sin(lt * 6 - i * .7)); ctx.save(); ctx.globalCompositeOperation = 'lighter'; dot(px + 70 + i * 26, py + 280, 12, C.cyan, b); ctx.restore(); }
   const ai = rv(lt, 2.3, .4); const bad = seg(lt, 3.0, 3.3);
-  const bb = bubble(px + 36, py + 280 + ai.dy * .5, 'Of course! Your brother Tom, the chef in Paris?', { a: ai.a, bad: bad > 0, stroke: bad > 0 ? hexA(C.red, .4 + .5 * bad) : undefined, glow: bad > 0 ? C.red : undefined });
+  bubble(px + 36, py + 280 + ai.dy * .5, 'Of course! Your brother Tom, the chef in Paris?', { a: ai.a, bad: bad > 0, stroke: bad > 0 ? hexA(C.red, .4 + .5 * bad) : undefined, glow: bad > 0 ? C.red : undefined });
   if (bad > 0) {
     pill(px + 36, py + 372, '✕  never happened', { c: C.red, a: bad, size: 20 });
     pill(px + 290, py + 372, '✕  forgot Anna', { c: C.red, a: seg(lt, 3.3, 3.6), size: 20 });
   }
   ctx = keepCtx; SA = keepSA;
-  // composite with glitch
   const gA = seg(lt, 5.9, 6.6);
   ctx.save(); ctx.globalCompositeOperation = 'source-over';
   if (gA <= 0) { A(1); ctx.drawImage(off, 0, 0); }
@@ -415,42 +446,33 @@ function sceneHook(lt) {
     }
   }
   ctx.restore();
-  // red flash when it invents history
   const fl = Math.max(0, 1 - Math.abs(lt - 3.05) / .25);
   if (fl > 0) { ctx.save(); A(.12 * fl); ctx.fillStyle = C.red; ctx.fillRect(0, 0, W, H); ctx.restore(); }
-  // captions
   const out = 1 - seg(lt, 5.8, 6.3);
   const c1 = rv(lt, 3.5), c2 = rv(lt, 4.5);
   txt('Your AI companion forgets you…', 960, 730, { size: 64, w: 750, al: 'center', a: c1.a * out, dy: c1.dy });
   txt('…or invents a history you never had.', 960, 815, { size: 64, w: 750, al: 'center', c: '#ff7d93', a: c2.a * out, dy: c2.dy, glow: hexA(C.red, .5) });
-  // particles converge into the mascot
   const pc = seg(lt, 6.0, 7.3);
   if (pc > 0 && pc < 1) {
     const r = rng(21); ctx.save(); ctx.globalCompositeOperation = 'lighter';
     for (let i = 0; i < 420; i++) {
       const sx = px + r() * pw, sy = py + r() * ph, ang = r() * 6.28, rad = 10 + r() * 60;
       const e = eio3(clamp(pc * 1.25 - r() * .25));
-      const x = lerp(sx, 960 + Math.cos(ang) * rad, e), y = lerp(sy, 420 + Math.sin(ang) * rad, e);
-      dot(x, y, 7, r() < .6 ? C.cyan : C.violet, (1 - Math.pow(e, 4)) * .9);
+      dot(lerp(sx, 960 + Math.cos(ang) * rad, e), lerp(sy, 420 + Math.sin(ang) * rad, e), 7, r() < .6 ? C.cyan : C.violet, (1 - Math.pow(e, 4)) * .9);
     }
     ctx.restore();
   }
-  const t1 = rv(lt, 7.1, .7), t2 = rv(lt, 7.7);
-  const ex = 1 - seg(lt, 8.9, 9.4);
+  const t1 = rv(lt, 7.1, .7), t2 = rv(lt, 7.7), ex = 1 - seg(lt, 8.9, 9.4);
   txt('Mneme fixes that.', 960, 640, { size: 104, w: 800, al: 'center', a: t1.a * ex, dy: t1.dy, glow: hexA(C.cyan, .55), gb: 40 });
-  txt('Local long-term memory for AI companions', 960, 712, { size: 34, w: 500, al: 'center', c: C.dim, a: t2.a * ex, dy: t2.dy });
+  txt('Long-term memory for AI companions, running on your PC', 960, 712, { size: 34, w: 500, al: 'center', c: C.dim, a: t2.a * ex, dy: t2.dy });
 }
 
-/* ---------- scene 2: speed ---------- */
+/* ---------- 2: speed ---------- */
 function sceneSpeed(lt) {
   const cam = camSpeed(lt);
-  const build = eo3(seg(lt, .2, 2.7));
-  const found = seg(lt, 5.0, 5.5);
+  const build = eo3(seg(lt, .2, 2.7)), found = seg(lt, 5.0, 5.5);
   drawField(lt, cam, { build, dim: found });
-  // index-layer labels
-  const labels = ['VECTOR SPACE', 'KEYWORD THREADS', 'TIME AXIS'];
-  labels.forEach((s, L) => { const p = proj([-1000, LY[L], 560], cam); txt(s, p[0] - 10, p[1] + 8, { size: 18, w: 700, ls: 4, c: LCOL[L], al: 'right', a: build * .9 }); });
-  // targets
+  ['VECTOR SPACE', 'KEYWORD THREADS', 'TIME AXIS'].forEach((s, L) => { const p = proj([-1000, LY[L], 560], cam); txt(s, p[0] - 10, p[1] + 8, { size: 18, w: 700, ls: 4, c: LCOL[L], al: 'right', a: build * .9 * (1 - found * .5) }); });
   const pT = [T0, T1, T2].map(p => proj(p, cam));
   const hits = [ZIP1, hitTime(1 / 3), hitTime(2 / 3)];
   ctx.save(); ctx.globalCompositeOperation = 'lighter';
@@ -472,389 +494,517 @@ function sceneSpeed(lt) {
     }
   });
   ctx.restore();
-  // vault counter
   const r0 = rv(lt, .1);
-  txt('MEMORY VAULT', 90, 105, { size: 19, w: 700, ls: 5, c: C.dim, a: r0.a });
-  rich([{ s: fmt(100000 * build), size: 66, w: 800 }, { s: '  memories', size: 30, w: 500, c: C.dim }], 90, 172, { left: true, a: r0.a });
-  // query
+  txt('YOUR COMPANION’S MEMORY', 90, 105, { size: 19, w: 700, ls: 5, c: C.dim, a: r0.a });
+  rich([{ s: fmt(100000 * build), size: 66, w: 800, mono: true }, { s: '  memories', size: 30, w: 500, c: C.dim }], 90, 172, { left: true, a: r0.a });
   const q = rv(lt, 1.8, .4), qs = 'Where does Sam’s sister live now?';
   const n = Math.floor(qs.length * seg(lt, 2.0, 3.1));
   panel(90, 205, 660, 70, q.a, { r: 14 });
-  txt('QUERY', 116, 248, { size: 16, w: 800, ls: 3, c: C.cyan, a: q.a });
-  txt(qs.slice(0, n) + (lt < 3.3 && Math.floor(lt * 3) % 2 ? '▍' : ''), 200, 250, { size: 26, w: 500, mono: true, a: q.a });
-  // found card
+  txt('ASKS', 116, 248, { size: 18, w: 800, ls: 3, c: C.cyan, a: q.a });
+  txt(qs.slice(0, n) + (lt < 3.3 && Math.floor(lt * 3) % 2 ? '▍' : ''), 196, 250, { size: 26, w: 500, mono: true, a: q.a });
   const cr = rv(lt, 5.3, .5);
   if (cr.a > 0) {
     const cx = 90, cy = 880 + cr.dy;
     line(cx + 560, cy + 40, pT[0][0] - 20, pT[0][1] + 10, hexA(C.cyan, .6), cr.a, 2);
     panel(cx, cy, 560, 128, cr.a, { glow: C.cyan, r: 16 });
     txt('Sam’s sister Anna moved to Oslo.', cx + 28, cy + 54, { size: 29, w: 700, a: cr.a });
-    txt('vector match  ·  keyword thread  ·  time axis', cx + 28, cy + 94, { size: 19, w: 600, c: C.cyan, a: cr.a * .9 });
+    txt('found by meaning · keywords · time', cx + 28, cy + 94, { size: 20, w: 600, c: C.cyan, a: cr.a * .9 });
   }
-  // stats
   const sp = rv(lt, 5.6, .5);
-  panel(1290, 300, 560, 560, sp.a, { r: 22 });
-  txt('SEARCH LATENCY', 1330, 360, { size: 19, w: 700, ls: 5, c: C.dim, a: sp.a });
+  panel(1270, 290, 590, 590, sp.a, { r: 22 });
+  txt('FINDS THE RIGHT MEMORY IN', 1310, 352, { size: 20, w: 700, ls: 4, c: C.dim, a: sp.a });
   const v = 3.6 * eoExpo(seg(lt, 5.8, 6.9));
-  ctx.save(); A(sp.a); ctx.font = `800 200px ${FONT}`; ctx.letterSpacing = '-4px';
-  const g = ctx.createLinearGradient(1330, 400, 1700, 580); g.addColorStop(0, '#ffffff'); g.addColorStop(.5, C.cyan); g.addColorStop(1, C.violet);
-  ctx.fillStyle = g; ctx.shadowColor = hexA(C.cyan, .6); ctx.shadowBlur = 40; ctx.fillText(v.toFixed(1), 1320, 560 + sp.dy);
+  ctx.save(); A(sp.a); ctx.font = `800 190px ${MONO}`; ctx.letterSpacing = '-6px';
+  const g = ctx.createLinearGradient(1310, 400, 1700, 580); g.addColorStop(0, '#ffffff'); g.addColorStop(.5, C.cyan); g.addColorStop(1, C.violet);
+  ctx.fillStyle = g; ctx.shadowColor = hexA(C.cyan, .6); ctx.shadowBlur = 40; ctx.fillText(v.toFixed(1), 1300, 545 + sp.dy);
   const vw = ctx.measureText('3.6').width; ctx.restore();
-  txt('ms', 1330 + vw + 10, 560, { size: 70, w: 700, c: C.cyan, a: sp.a });
-  txt('median search · 100,000 memories', 1330, 610, { size: 24, w: 500, c: C.dim, a: sp.a });
-  txt('on one CPU core', 1330, 642, { size: 24, w: 500, c: C.dim, a: sp.a });
-  line(1330, 680, 1810, 680, 'rgba(130,170,255,0.2)', sp.a, 1.5);
-  const s1 = rv(lt, 6.8), s2 = rv(lt, 7.3);
-  txt('4.8 ms', 1330, 765, { size: 60, w: 800, a: s1.a, dy: s1.dy });
-  txt('p95 search', 1330, 805, { size: 22, w: 500, c: C.dim, a: s1.a });
-  txt('0.85 ms', 1590, 765, { size: 60, w: 800, c: C.green, a: s2.a, dy: s2.dy });
-  txt('write (remember)', 1590, 805, { size: 22, w: 500, c: C.dim, a: s2.a });
+  txt('ms', 1310 + vw + 6, 545, { size: 70, w: 700, c: C.cyan, a: sp.a });
+  const s1 = rv(lt, 6.6);
+  txt('across 100,000 memories', 1310, 610, { size: 30, w: 600, a: s1.a, dy: s1.dy });
+  txt('≈ 25 searches in one blink of an eye', 1310, 655, { size: 28, w: 500, c: C.cyan, a: s1.a, dy: s1.dy });
+  // 25 searches lighting up within one "blink"
+  for (let i = 0; i < 25; i++) { const on = seg(lt, 7.0 + i * .03, 7.05 + i * .03); ctx.save(); A(s1.a * (.25 + .75 * on)); ctx.fillStyle = on > .5 ? C.cyan : C.faint; ctx.fillRect(1312 + i * 20, 690, 14, 26); ctx.restore(); }
+  txt('one blink ≈ 100 ms', 1312, 745, { size: 18, w: 500, c: C.foot, a: s1.a * seg(lt, 7.8, 8.2) });
+  txt('slowest 5%: 4.8 ms · saving a memory: 0.85 ms', 1310, 800, { size: 20, w: 500, c: C.foot, a: rv(lt, 7.4).a });
+  txt('one CPU core · no GPU', 1310, 832, { size: 20, w: 500, c: C.foot, a: rv(lt, 7.4).a });
 }
 
-/* ---------- scene 3: LoCoMo accuracy ---------- */
-function sceneLoco(lt) {
-  header(lt, 'LoCoMo public benchmark', '10 long multi-session chats · 300 sampled questions · LLM-judged answer accuracy · DeepSeek as reader');
-  const y0 = 880, sc = 5.4, bars = [
-    { v: 79.7, a: 'Mneme', b: 'transcript memory', c: C.cyan, x: 290 },
-    { v: 78.3, a: 'Full conversation', b: 'pasted into prompt', c: C.grey, x: 505 },
-    { v: 78.0, a: 'Mneme +', b: 'extracted facts', c: C.violet, x: 720 },
-    { v: 77.3, a: 'BM25', b: 'keyword baseline', c: '#5d6884', x: 935 }];
-  const ga = seg(lt, .4, 1);
-  for (const gv of [0, 25, 50, 75, 100]) {
-    const y = y0 - gv * sc; line(180, y, 1080, y, gv ? 'rgba(130,170,255,0.12)' : 'rgba(130,170,255,0.4)', ga, gv ? 1 : 2);
-    txt(gv + '%', 165, y + 8, { size: 20, w: 500, c: C.dim, al: 'right', a: ga });
-  }
-  bars.forEach((b, i) => {
-    const p = eoExpo(seg(lt, .6 + i * .25, 2.2 + i * .25)); const h = b.v * sc * p, bw = 160, x = b.x - bw / 2;
-    if (p > 0) {
-      ctx.save(); A(1);
-      const g = ctx.createLinearGradient(0, y0 - h, 0, y0); g.addColorStop(0, hexA(b.c, .95)); g.addColorStop(1, hexA(b.c, .12));
-      ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(x, y0 - h, bw, h, [10, 10, 0, 0]); ctx.fill();
-      if (i === 0) { // shimmer
-        const sx = x - 200 + ((lt * 260) % 700); const sg = ctx.createLinearGradient(sx, 0, sx + 120, 0);
-        sg.addColorStop(0, 'rgba(255,255,255,0)'); sg.addColorStop(.5, 'rgba(255,255,255,0.22)'); sg.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = sg; ctx.fill();
-      }
-      ctx.restore();
-      ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = .9 * SA; ctx.fillStyle = b.c; ctx.fillRect(x, y0 - h - 2, bw, 4); dot(b.x, y0 - h, 120, b.c, .25); ctx.restore();
-      txt((b.v * p).toFixed(1) + '%', b.x, y0 - h - 26, { size: 42, w: 800, al: 'center', c: i === 0 ? '#ffffff' : C.text, a: seg(p, 0, .2), glow: i === 0 ? hexA(C.cyan, .7) : undefined });
-    }
-    const lr = rv(lt, .5 + i * .2);
-    txt(b.a, b.x, y0 + 42, { size: 25, w: 700, al: 'center', a: lr.a, c: i === 0 ? C.cyan : C.text });
-    txt(b.b, b.x, y0 + 72, { size: 19, w: 500, al: 'center', a: lr.a, c: C.dim });
-  });
-  const h1 = rv(lt, 2.8), h2 = rv(lt, 3.4);
-  txt('Matches pasting the', 1180, 315, { size: 50, w: 750, a: h1.a, dy: h1.dy });
-  txt('whole conversation.', 1180, 375, { size: 50, w: 750, a: h1.a, dy: h1.dy, c: C.cyan });
-  txt('79.7% vs 78.3%: differences are small.', 1180, 420, { size: 24, w: 500, c: C.dim, a: h2.a, dy: h2.dy });
-  txt('With top 20 memories: 81.0% at 5,087 tokens.', 1180, 456, { size: 24, w: 600, c: C.text, a: h2.a, dy: h2.dy });
-  // retrieval panel
-  const rp = rv(lt, 4.4);
-  panel(1180, 500, 640, 400, rp.a, { r: 20 });
-  txt('RETRIEVAL · 1,536 QUESTIONS', 1214, 552, { size: 18, w: 700, ls: 4, c: C.dim, a: rp.a });
-  txt('Evidence turn in the top 10', 1214, 596, { size: 30, w: 700, a: rp.a });
-  [{ l: 'Mneme', v: 89.2, c: C.cyan, t: 4.8 }, { l: 'BM25 keyword baseline', v: 86.2, c: C.grey, t: 5.2 }].forEach((m, i) => {
-    const y = 650 + i * 82, p = eo3(seg(lt, m.t, m.t + 1.1)), mw = 430;
-    txt(m.l, 1214, y, { size: 22, w: 600, c: i ? C.dim : C.text, a: rp.a });
-    ctx.save(); A(rp.a); ctx.fillStyle = 'rgba(130,170,255,0.12)'; ctx.beginPath(); ctx.roundRect(1214, y + 14, mw, 18, 9); ctx.fill();
-    ctx.fillStyle = m.c; ctx.beginPath(); ctx.roundRect(1214, y + 14, mw * m.v / 100 * p, 18, 9); ctx.fill(); ctx.restore();
-    if (i === 0) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; dot(1214 + mw * m.v / 100 * p, y + 23, 34, C.cyan, .7 * rp.a); ctx.restore(); }
-    txt((m.v * p).toFixed(1) + '%', 1790, y + 32, { size: 34, w: 800, al: 'right', a: rp.a * seg(p, 0, .2), c: i ? C.text : '#ffffff' });
-  });
-  const ms = rv(lt, 5.9);
-  txt('0.18 ms', 1214, 862, { size: 56, w: 800, c: C.green, a: ms.a, dy: ms.dy });
-  txt('median search on these vaults', 1440, 856, { size: 22, w: 500, c: C.dim, a: ms.a });
-}
-
-/* ---------- scene 4: tokens ---------- */
-function sceneTok(lt) {
-  header(lt, 'Same accuracy. A fraction of the prompt.', 'Prompt size per question on LoCoMo, in tokens');
-  const ppt = TOK.maxW / 21183;
-  const rows = [
-    { n: 21183, l: 'Full conversation in the prompt', acc: '78.3%', c: C.amber },
-    { n: 2572, l: 'Mneme', acc: '79.7%', c: C.cyan, badge: '≈ 8× fewer' },
-    { n: 639, l: 'Mneme + extracted facts', acc: '78.0%', c: C.violet, badge: '≈ 33× fewer' }];
-  const grow = eo3(seg(lt, .6, 1.8));
-  const cut = lt < 1.9 ? 99999 : lt < 2.7 ? tokCut(lt) : -1;
-  const bh = 62, blk = 14;
-  rows.forEach((r, i) => {
-    const y = TOK.rows[i], lr = rv(lt, .4 + i * .2);
-    txt(r.l, TOK.x0, y - bh / 2 - 18, { size: 29, w: 700, a: lr.a, c: i === 1 ? C.cyan : C.text });
-    const full = TOK.maxW * grow, target = r.n * ppt;
-    let w = i === 0 ? full : (cut === -1 ? target : Math.max(target, Math.min(full, cut - TOK.x0)));
-    const nb = Math.ceil(w / blk);
-    ctx.save(); ctx.globalCompositeOperation = 'source-over';
-    for (let b = 0; b < nb; b++) {
-      const bx = TOK.x0 + b * blk, bw = Math.min(blk - 3, w - b * blk); if (bw <= 0) break;
-      A(.55 + .4 * Math.sin(lt * 3 + b * .7 + i) * .5 + .2); ctx.fillStyle = r.c; ctx.fillRect(bx, y - bh / 2, bw, bh);
-    }
-    ctx.restore();
-    ctx.save(); ctx.globalCompositeOperation = 'lighter'; dot(TOK.x0 + w, y, 70, r.c, .35 * lr.a); ctx.restore();
-    // debris from the cut blocks
-    if (i > 0 && lt >= 1.9 && lt < 4.5) {
-      ctx.save(); ctx.globalCompositeOperation = 'lighter';
-      const rr = rng(100 + i);
-      for (let b = Math.floor(target / blk); b < TOK.maxW / blk; b++) {
-        const bx = TOK.x0 + b * blk; const tc = 1.9 + .8 * (2250 - bx) / (2250 - TOK.x0 - 300);
-        const d = lt - tc; const vx = (rr() - .3) * 500, vy = (rr() - .5) * 420, sp = rr() * 2;
-        if (d <= 0 || d > 1.5) continue;
-        const x = bx + vx * d, yy = y + vy * d + 260 * d * d;
-        A((1 - d / 1.5) * .8); ctx.fillStyle = rr() < .5 ? r.c : '#ffffff'; ctx.fillRect(x, yy, blk - 4 - sp, blk - 4 - sp);
-      }
-      ctx.restore();
-    }
-    // count
-    const shown = i === 0 ? r.n * grow : Math.round(w / ppt) <= r.n + 1 ? r.n : Math.min(21183, w / ppt) ;
-    const tx = TOK.x0 + w + 26;
-    const cw = txt(fmt(shown), tx, y + 16, { size: 44, w: 800, a: seg(grow, 0, .3) });
-    txt('tokens', tx + cw + 10, y + 14, { size: 22, w: 500, c: C.dim, a: seg(grow, 0, .3) });
-    if (r.badge) { const bp = eoBack(seg(lt, 3.0 + i * .3, 3.5 + i * .3)); if (bp > 0) pill(tx + cw + 100, y + 2, r.badge, { c: C.green, size: 26 * clamp(bp, .01, 1.2), a: clamp(bp) }); }
-    // accuracy chip
-    const ac = rv(lt, 1.0 + i * .2);
-    txt('accuracy', 1800, y - 4, { size: 18, w: 600, ls: 2, c: C.dim, al: 'right', a: ac.a });
-    txt(r.acc, 1800, y + 32, { size: 36, w: 800, al: 'right', a: ac.a, c: i === 1 ? C.cyan : C.text });
-  });
-  const ft = rv(lt, 4.4);
-  rich([{ s: 'Less to send, less to pay, ', size: 30, w: 500, c: C.dim }, { s: 'same answers.', size: 30, w: 700, c: C.text }], 960, 950, { a: ft.a });
-}
-
-/* ---------- scene 5: live companion test ---------- */
-function ring(cx, cy, r, th, from, to, c, a) {
-  if (to <= from) return; ctx.save(); A(a); ctx.lineCap = 'round'; ctx.strokeStyle = c; ctx.lineWidth = th;
-  ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2 + from * Math.PI * 2, -Math.PI / 2 + to * Math.PI * 2); ctx.stroke(); ctx.restore();
-}
+/* ---------- 3: live companion test ---------- */
 function sceneLive(lt) {
-  header(lt, 'Live companion test', 'DeepSeek as the companion · 100 real labelled turns');
-  const L = { x: 600, y: 485 }, R = { x: 1320, y: 485 }, rad = 150, th = 26;
-  const lr = rv(lt, .5), rr = rv(lt, .8);
-  txt('Model searches on its own', L.x, 290, { size: 30, w: 700, al: 'center', a: lr.a, c: C.dim });
-  txt('With Mneme’s per-turn memory block', R.x, 290, { size: 30, w: 700, al: 'center', a: rr.a, c: C.cyan });
-  ring(L.x, L.y, rad, th, 0, 1, 'rgba(130,170,255,0.12)', lr.a); ring(R.x, R.y, rad, th, 0, 1, 'rgba(130,170,255,0.12)', rr.a);
-  const pl = eo3(seg(lt, .9, 2.3)), pr = eo3(seg(lt, 1.3, 2.9));
-  ring(L.x, L.y, rad, th, 0, .42 * pl, C.amber, lr.a);
-  ring(R.x, R.y, rad, th, 0, .75 * pr, C.cyan, rr.a);
-  ring(R.x, R.y, rad, th, .75, .75 + .05 * seg(pr, .85, 1), hexA(C.cyan, .45), rr.a);
-  ctx.save(); ctx.globalCompositeOperation = 'lighter'; const ang = -Math.PI / 2 + .8 * pr * Math.PI * 2; dot(R.x + Math.cos(ang) * rad, R.y + Math.sin(ang) * rad, 50, C.cyan, .7 * rr.a); dot(R.x, R.y, 260, C.cyan, .12 * rr.a); ctx.restore();
-  txt(Math.round(42 * pl) + '%', L.x, L.y + 26, { size: 80, w: 800, al: 'center', a: lr.a });
-  txt(Math.round(75 * pr) + '–' + Math.round(80 * pr) + '%', R.x, R.y + 24, { size: 70, w: 800, al: 'center', a: rr.a, glow: hexA(C.cyan, .6) });
-  txt('replies used the right memory', L.x, L.y + rad + 62, { size: 23, w: 500, al: 'center', c: C.dim, a: lr.a });
-  txt('replies used the right memory', R.x, R.y + rad + 62, { size: 23, w: 500, al: 'center', c: C.dim, a: rr.a });
-  txt('VS', 960, L.y + 12, { size: 30, w: 800, al: 'center', ls: 4, c: C.faint, a: lr.a });
-  // before / after
-  const ba = rv(lt, 3.4);
-  txt('User:  “Anna says hi!”', 960, 775, { size: 23, w: 600, al: 'center', c: C.dim, a: ba.a });
-  const b1 = rv(lt, 3.9), b2 = rv(lt, 4.4);
-  const w1 = measure('Who’s Anna?', { size: 28, w: 500 }) + 48; bubble(L.x - w1 / 2, 840 + b1.dy, 'Who’s Anna?', { a: b1.a, stroke: hexA(C.red, .7) });
-  pill(L.x + w1 / 2 + 20, 840 + b1.dy, '✕', { c: C.red, a: b1.a, size: 20 });
-  const s2 = 'Say hi back! Is she settling in well in Oslo?'; const w2 = measure(s2, { size: 28, w: 500 }) + 48;
-  bubble(R.x - w2 / 2, 840 + b2.dy, s2, { a: b2.a, stroke: hexA(C.green, .7), glow: hexA(C.green, .4) });
-  pill(R.x + w2 / 2 + 20, 840 + b2.dy, '✓', { c: C.green, a: b2.a, size: 20 });
-  const wm = rv(lt, 5.4);
-  rich([{ s: 'Wrong memory brought in on only ', size: 32, w: 500, c: C.dim }, { s: '2–7%', size: 40, w: 800, c: C.green }, { s: ' of turns', size: 32, w: 500, c: C.dim }], 960, 965, { a: wm.a });
+  header(lt, 'Does your companion remember at the right moment?', 'Live test · DeepSeek as the companion · 100 real labelled turns');
+  const aIn = rv(lt, .5), aOut = 1 - seg(lt, 4.3, 4.9);
+  if (aOut > 0 && aIn.a > 0) {
+    const a = aIn.a * aOut, px = 460 - seg(lt, 4.3, 4.9) * 300, py = 280 + aIn.dy, pw = 1000;
+    panel(px, py, pw, 380, a, { r: 20 });
+    txt('YOUR MODEL, SEARCHING ON ITS OWN', px + 36, py + 54, { size: 20, w: 700, ls: 4, c: C.grey, a });
+    const Q = [['sister', 'nothing useful', 0], ['Anna', 'an unrelated note', 0], ['Anna moved', 'found it', 1]];
+    Q.forEach((q, i) => {
+      const t0 = .9 + i * 1.05, y = py + 135 + i * 82; if (lt < t0) return;
+      const n = Math.floor(q[0].length * seg(lt, t0, t0 + .4));
+      txt('search("' + q[0].slice(0, n) + (n < q[0].length ? '▍' : '")'), px + 36, y, { size: 28, w: 500, mono: true, a });
+      const r = seg(lt, t0 + .55, t0 + .75);
+      if (r > 0) pill(px + pw - 36, y - 10, (q[2] ? '✓  ' : '✕  ') + q[1], { al: 'right', c: q[2] ? C.green : C.red, size: 22, a: a * r });
+    });
+  }
+  const bIn = eo3(seg(lt, 4.5, 5.2)), bOut = 1 - seg(lt, 7.0, 7.5);
+  if (bIn > 0 && bOut > 0) {
+    const a = bIn * bOut, px = lerp(1960, 460, bIn), py = 280, pw = 1000;
+    panel(px, py, pw, 380, a, { r: 20, glow: C.cyan });
+    txt('MNEME’S MEMORY BLOCK, ADDED BEFORE EVERY REPLY', px + 36, py + 54, { size: 20, w: 700, ls: 4, c: C.cyan, a });
+    ['Sam’s sister Anna moved to Oslo.', 'Anna started a new job in March.', 'Sam likes short, warm replies.'].forEach((s, i) => txt('•  ' + s, px + 36, py + 135 + i * 64, { size: 30, w: 600, a: a * seg(lt, 5.0 + i * .15, 5.3 + i * .15) }));
+    pill(px + 36, py + 330, 'ready before the model starts writing', { c: C.cyan, size: 22, a: a * seg(lt, 5.6, 6) });
+  }
+  const cA = seg(lt, 7.3, 7.8); if (cA <= 0) return;
+  const L = { x: 470, y: 480 }, R = { x: 1010, y: 480 }, rad = 140, th = 26;
+  txt('Model searching on its own', L.x, 290, { size: 30, w: 700, al: 'center', a: cA, c: C.grey });
+  txt('With Mneme’s memory block', R.x, 290, { size: 30, w: 700, al: 'center', a: cA, c: C.cyan });
+  const ring = (cx, cy, from, to, c, a) => { if (to <= from) return; ctx.save(); A(a); ctx.lineCap = 'round'; ctx.strokeStyle = c; ctx.lineWidth = th; ctx.beginPath(); ctx.arc(cx, cy, rad, -Math.PI / 2 + from * Math.PI * 2, -Math.PI / 2 + to * Math.PI * 2); ctx.stroke(); ctx.restore(); };
+  ring(L.x, L.y, 0, 1, 'rgba(130,170,255,0.12)', cA); ring(R.x, R.y, 0, 1, 'rgba(130,170,255,0.12)', cA);
+  const pl = eo3(seg(lt, 7.6, 8.8)), pr = eo3(seg(lt, 8.8, 10.0));
+  ring(L.x, L.y, 0, .42 * pl, C.grey, cA);
+  ring(R.x, R.y, 0, .75 * pr, C.cyan, cA); ring(R.x, R.y, .75, .75 + .05 * seg(pr, .85, 1), hexA(C.cyan, .45), cA);
+  if (pr > 0) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; const ang = -Math.PI / 2 + .8 * pr * Math.PI * 2; dot(R.x + Math.cos(ang) * rad, R.y + Math.sin(ang) * rad, 50, C.cyan, .7 * cA); dot(R.x, R.y, 240, C.cyan, .1 * pr); ctx.restore(); }
+  txt(Math.round(42 * pl) + '%', L.x, L.y + 26, { size: 76, w: 800, al: 'center', a: cA, mono: true });
+  txt(Math.round(75 * pr) + '–' + Math.round(80 * pr) + '%', R.x, R.y + 22, { size: 60, w: 800, al: 'center', a: cA * seg(pr, 0, .1), mono: true, glow: hexA(C.cyan, .6) });
+  txt('replies used the right memory', L.x, L.y + rad + 60, { size: 22, w: 500, al: 'center', c: C.dim, a: cA });
+  txt('replies used the right memory', R.x, R.y + rad + 60, { size: 22, w: 500, al: 'center', c: C.dim, a: cA * seg(pr, 0, .2) });
+  // 100 turns, 2–7 of them with a wrong memory
+  const gA = seg(lt, 10.2, 10.7), gx = 1340, gy = 330;
+  txt('Wrong memory brought in', gx, 290, { size: 30, w: 700, a: gA });
+  for (let i = 0; i < 100; i++) {
+    const cx = gx + (i % 10) * 40, cy = gy + Math.floor(i / 10) * 40, on = seg(lt, 10.3 + i * .004, 10.5 + i * .004);
+    const bad = i >= 93 ? (i >= 98 ? 2 : 1) : 0, br = seg(lt, 11.0, 11.4);
+    ctx.save(); A(gA * on * (bad === 1 ? lerp(1, .55, br) : 1));
+    ctx.fillStyle = bad && br > 0 ? (bad === 2 ? C.red : hexA(C.red, .55)) : hexA(C.cyan, .35);
+    ctx.beginPath(); ctx.roundRect(cx, cy, 30, 30, 6); ctx.fill(); ctx.restore();
+  }
+  rich([{ s: '2–7', size: 40, w: 800, c: C.text, mono: true }, { s: ' turns out of 100', size: 28, w: 500, c: C.dim }], gx, gy + 440, { left: true, a: seg(lt, 11.2, 11.6) });
+  const tk = rv(lt, 11.8);
+  txt('With Mneme, the right memory comes up almost twice as often.', 960, 965, { size: 36, w: 700, al: 'center', a: tk.a, dy: tk.dy });
 }
 
-/* ---------- gains: before -> after ---------- */
-const GAINS = [
-  { l: 'Applying an edit made outside the app', b: 135, a: 6, u: ' ms', d: 0, x: '22× faster', sub: 'e.g. in Obsidian · deleting a note: ~1 ms' },
-  { l: 'Re-opening a 50,000-note vault', b: 4.6, a: 1.6, u: ' s', d: 1, x: '2.9× faster', sub: 'via a saved index snapshot' },
-  { l: 'Turning text into a vector', b: 44, a: null, u: ' ms', d: 0, after: 'µs', x: 'static model', sub: 'transformer ~44 ms per passage → microseconds' },
-  { l: 'Filtered search, 50,000 memories', b: 6.1, a: 3.2, u: ' ms', d: 1, x: '1.9× faster', sub: 'search at 100,000: 4.2 ms → 3.4 ms' },
-  { l: 'False “similar memory” flags', b: 109, a: 36, u: '', d: 0, x: '3× fewer', sub: 'of 122 real notes, while corrections caught 90% → 95%' },
-  { l: 'Right memory in the candidate pool', b: 58, a: 78, u: '%', d: 0, x: '+20 pts', sub: 'at 50,000 memories' }];
-function sceneGains(lt) {
-  header(lt, 'Before → after', 'Measured gains from Mneme’s own development history');
-  GAINS.forEach((g, i) => {
-    const ti = gainIn(i), ct = lt - ti; const p = eo3(seg(ct, 0, .45)); if (p <= 0) return;
-    const [x, y0] = GT[i], y = y0 + (1 - p) * 40;
-    const hit = Math.max(0, 1 - Math.abs(ct - .5) / .45);
-    panel(x, y, GW, GH, p, { r: 20, glow: hit > 0 ? C.cyan : undefined });
-    txt(g.l, x + 28, y + 52, { size: 25, w: 700, a: p });
-    const cp = eoExpo(seg(ct, .45, 1.15)); // count from before to after
-    const strike = seg(ct, .45, .75);
-    const bs = g.b.toFixed(g.d) + g.u;
-    const bw = txt('BEFORE  ' + bs, x + 28, y + 100, { size: 24, w: 600, c: C.dim, a: p * (1 - strike * .35) });
-    line(x + 26 + measure('BEFORE  ', { size: 24, w: 600 }), y + 92, x + 26 + measure('BEFORE  ', { size: 24, w: 600 }) + (bw - measure('BEFORE  ', { size: 24, w: 600 }) + 4) * strike, y + 92, C.red, p, 3);
-    let big, col = cp > .02 ? C.cyan : C.text;
-    if (g.a === null) big = cp < .5 ? bs : g.after; else big = lerp(g.b, g.a, cp).toFixed(g.d) + g.u;
-    const sc = 1 + .12 * Math.max(0, 1 - Math.abs(ct - 1.15) / .25);
-    ctx.save(); ctx.translate(x + 28, y + 205); ctx.scale(sc, sc);
-    txt(big, 0, 0, { size: 92, w: 800, c: col, a: p, glow: cp > .9 ? hexA(C.cyan, .6) : undefined, gb: 30 }); ctx.restore();
-    const xp = eoBack(seg(ct, 1.1, 1.5));
-    if (xp > 0) pill(x + GW - 28, y + 172, g.x, { c: C.green, size: 26 * clamp(xp, .2, 1.2), al: 'right', a: clamp(xp) * p });
-    txt(g.sub, x + 28, y + 270, { size: 19, w: 500, c: C.dim, a: p * seg(ct, 1.2, 1.6) });
-    if (hit > 0) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; dot(x + GW - 36, y + 6, 120, C.cyan, hit * .35); ctx.restore(); }
-  });
-}
-
-/* ---------- competitors: search latency ---------- */
-function footnote(s, a, y = 1040) { txt(s, 960, y, { size: 17, w: 500, c: '#6c7894', al: 'center', a }); }
-function fmtMs(ms) { return ms >= 1000 ? (ms / 1000).toFixed(ms >= 10000 ? 2 : 3).replace(/0+$/, '').replace(/\.$/, '') + ' s' : ms + ' ms'; }
-function sceneComp(lt) {
-  header(lt, 'Next to the competitors: search latency', 'LoCoMo conversations · log scale · shorter is faster');
-  const rows = [
-    { l: 'LangMem', s: 'search p95 (p50 17.99 s)', v: 59820, txt: '59.82 s', c: C.red, p50: 17990 },
-    { l: 'Full context', s: 'whole chat in the prompt, total p95', v: 17100, txt: '17.1 s', c: '#9a6b7a' },
-    { l: 'Zep', s: 'search p95', v: 632, txt: '0.632 s', c: C.amber },
-    { l: 'Mem0', s: 'search p95', v: 200, txt: '~0.20 s', c: C.amber },
-    { l: 'Mneme', s: 'search p95 · p50 0.18 ms', v: .28, txt: '0.28 ms', c: C.cyan }];
-  const ga = seg(lt, .3, .9);
-  const decs = [[.1, '0.1 ms'], [1, '1 ms'], [10, '10 ms'], [100, '100 ms'], [1000, '1 s'], [10000, '10 s'], [100000, '100 s']];
-  decs.forEach(([v, l]) => { const x = CL.x0 + CL.px(v); line(x, 250, x, 800, 'rgba(130,170,255,0.10)', ga, 1); txt(l, x, 835, { size: 19, w: 500, c: C.dim, al: 'center', a: ga }); });
-  line(CL.x0, 250, CL.x0, 800, 'rgba(130,170,255,0.4)', ga, 2);
-  rows.forEach((r, i) => {
-    const y = CL.rows[i], me = i === 4, lr = rv(lt, .4 + i * .2);
-    txt(r.l, CL.x0 - 24, y + 2, { size: 30, w: 750, al: 'right', a: lr.a, c: me ? C.cyan : C.text });
-    txt(r.s, CL.x0 - 24, y + 30, { size: 17, w: 500, al: 'right', a: lr.a, c: C.dim });
-    // competitors grow slowly; Mneme appears in a blink when the mascot passes
-    const p = me ? (lt >= 3.45 ? 1 : lt >= 3.3 ? seg(lt, 3.3, 3.45) : 0) : eo3(seg(lt, .8 + (3 - i) * .25, 3.0 + (3 - i) * .25));
-    const w = CL.px(r.v) * p, bh = me ? 44 : 34;
-    if (w > 0) {
-      ctx.save(); A(1); const g = ctx.createLinearGradient(CL.x0, 0, CL.x0 + Math.max(w, 1), 0); g.addColorStop(0, hexA(r.c, .25)); g.addColorStop(1, hexA(r.c, .9));
-      ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(CL.x0, y - bh / 2 - 8, w, bh, [0, 8, 8, 0]); ctx.fill(); ctx.restore();
-      if (r.p50) { const px = CL.x0 + CL.px(r.p50); if (px < CL.x0 + w) line(px, y - bh / 2 - 12, px, y + bh / 2 - 4, '#ffffff', .7, 2); }
-      const tx = CL.x0 + w + (me ? 110 : 16);
-      txt(r.txt, tx, y + 4, { size: me ? 40 : 30, w: 800, a: seg(p, .6, 1), c: me ? '#ffffff' : C.text, glow: me ? hexA(C.cyan, .7) : undefined });
-      if (me) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; const fl = Math.exp(-Math.max(0, lt - 3.45) * 3); dot(CL.x0 + w, y - 8, 60 + 200 * fl, C.cyan, .4 + .6 * fl); ctx.restore(); }
-    }
-  });
-  const m1 = rv(lt, 4.4), m2 = rv(lt, 5.0), m3 = rv(lt, 5.6);
-  txt('4.8 ms p95 even at 100,000 memories', CL.x0 + 330, CL.rows[4] + 38, { size: 20, w: 600, c: C.dim, a: m3.a });
-  const w1 = measure('≈ 700× faster than Mem0', { size: 30, w: 800 }) + 36, w2 = measure('≈ 2,000× faster than Zep', { size: 30, w: 800 }) + 36;
-  pill(960 - (w1 + w2 + 30) / 2, 912 + m1.dy, '≈ 700× faster than Mem0', { c: C.green, size: 30, a: m1.a });
-  pill(960 - (w1 + w2 + 30) / 2 + w1 + 30, 912 + m2.dy, '≈ 2,000× faster than Zep', { c: C.green, size: 30, a: m2.a });
-  footnote('Competitor figures are hosted services as published (network + embedding API included): Mem0 paper, arXiv 2504.19413; Zep blog. Mneme runs in-process on a PC: that is the point.', seg(lt, 1, 1.6));
-}
-
-/* ---------- competitors: accuracy vs own baseline ---------- */
+/* ---------- 4: accuracy ---------- */
 function sceneAcc(lt) {
-  header(lt, 'Accuracy vs. each setup’s own full-conversation baseline', 'LoCoMo · points gained (+) or lost (−) compared with reading the whole conversation');
+  header(lt, 'Just as accurate, a fraction of the reading', 'LoCoMo public benchmark · 10 long chats · 300 questions · answers graded by an AI judge');
+  const y0 = 860, sc = 5.2, ga = seg(lt, .3, .8), X0 = 190, X1 = 1000;
+  for (const gv of [0, 25, 50, 75, 100]) { const y = y0 - gv * sc; line(X0, y, X1, y, gv ? 'rgba(130,170,255,0.12)' : 'rgba(130,170,255,0.4)', ga, gv ? 1 : 2); txt(gv + '%', X0 - 14, y + 8, { size: 20, w: 500, c: C.dim, al: 'right', a: ga }); }
+  const bars = [{ v: 78.3, x: 430, c: C.grey, l: 'Read the whole chat', s: 'every word, every time', t: .6 }, { v: 79.7, x: 770, c: C.cyan, l: 'Mneme', s: 'reads 8× less', t: 2.4 }];
+  const ref = eo3(seg(lt, 1.8, 2.3)), yRef = y0 - 78.3 * sc;
+  bars.forEach((b, i) => {
+    const p = eoExpo(seg(lt, b.t, b.t + 1.2)), h = b.v * sc * p, bw = 220, x = b.x - bw / 2;
+    if (p > 0) {
+      ctx.save(); A(1); const g = ctx.createLinearGradient(0, y0 - h, 0, y0); g.addColorStop(0, hexA(b.c, .95)); g.addColorStop(1, hexA(b.c, .12));
+      ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(x, y0 - h, bw, h, [10, 10, 0, 0]); ctx.fill(); ctx.restore();
+      if (i) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; dot(b.x, y0 - h, 140, C.cyan, .3); ctx.restore(); }
+      txt((b.v * p).toFixed(1) + '%', b.x, y0 - h - 24, { size: 44, w: 800, al: 'center', mono: true, c: i ? '#ffffff' : C.text, a: seg(p, 0, .2), glow: i ? hexA(C.cyan, .7) : undefined });
+    }
+    const lr = rv(lt, b.t);
+    txt(b.l, b.x, y0 + 44, { size: 30, w: 700, al: 'center', a: lr.a, c: i ? C.cyan : C.text });
+    txt(b.s, b.x, y0 + 76, { size: 21, w: 500, al: 'center', a: lr.a, c: C.dim });
+  });
+  if (ref > 0) { line(X0, yRef, X0 + (X1 - X0) * ref, yRef, C.grey, .9, 2, [10, 8]); txt('whole-chat level', X0 + 8, yRef - 12, { size: 20, w: 600, c: C.grey, a: ref }); }
+  const ch = eoBack(seg(lt, 3.7, 4.1)); if (ch > 0) pill(900, y0 - 79.7 * sc - 30, '+1.4 pts', { c: C.green, size: 22 * clamp(ch, .2, 1.2), a: clamp(ch) });
+  // right panel, two beats
+  const pa = seg(lt, 4.3, 4.8); panel(1110, 290, 720, 520, pa, { r: 22 });
+  const b1 = pa * (1 - seg(lt, 7.9, 8.2));
+  if (b1 > 0) {
+    txt('Finds the right part of the chat', 1150, 360, { size: 34, w: 750, a: b1 });
+    txt('right passage among the top 10 · 1,536 questions', 1150, 398, { size: 20, w: 500, c: C.dim, a: b1 });
+    [{ l: 'Keyword search', v: 86.2, c: C.grey, t: 4.8 }, { l: 'Mneme', v: 89.2, c: C.cyan, t: 5.9 }].forEach((m, i) => {
+      const y = 480 + i * 120, p = eo3(seg(lt, m.t, m.t + 1.1)), mw = 470;
+      txt(m.l, 1150, y, { size: 29, w: 700, c: i ? C.cyan : C.text, a: b1 });
+      ctx.save(); A(b1); ctx.fillStyle = 'rgba(130,170,255,0.12)'; ctx.beginPath(); ctx.roundRect(1150, y + 18, mw, 22, 11); ctx.fill();
+      ctx.fillStyle = m.c; ctx.beginPath(); ctx.roundRect(1150, y + 18, mw * m.v / 100 * p, 22, 11); ctx.fill(); ctx.restore();
+      if (i) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; dot(1150 + mw * m.v / 100 * p, y + 29, 34, C.cyan, .7 * b1 * seg(p, 0, .1)); ctx.restore(); }
+      txt((m.v * p).toFixed(1) + '%', 1795, y + 40, { size: 38, w: 800, al: 'right', mono: true, a: b1 * seg(p, 0, .2), c: i ? '#ffffff' : C.text });
+    });
+    const c3 = eoBack(seg(lt, 7.1, 7.5)); if (c3 > 0) pill(1150, 752, '+3 pts', { c: C.green, size: 24 * clamp(c3, .2, 1.2), a: b1 * clamp(c3) });
+  }
+  const b2 = pa * seg(lt, 8.2, 8.7);
+  if (b2 > 0) {
+    txt('…and it finds it in', 1470, 440, { size: 34, w: 600, c: C.dim, al: 'center', a: b2 });
+    txt('0.18 ms', 1470, 600, { size: 140, w: 800, al: 'center', mono: true, c: C.cyan, a: b2, glow: hexA(C.cyan, .6), gb: 40 });
+    txt('per search, on a normal PC', 1470, 670, { size: 26, w: 500, c: C.dim, al: 'center', a: b2 });
+  }
+}
+
+/* ---------- 5: tokens (reading per question) ---------- */
+const TOKROWS = [
+  { l: 'Read the whole chat', n: 21183, acc: '78.3%', c: C.grey },
+  { l: 'Mneme', n: 2572, acc: '79.7%', c: C.cyan, me: 1, badge: '≈ 8× less' },
+  { l: 'Mneme + saved facts', n: 639, acc: '78.0%', c: C.violet, me: 1, badge: '≈ 33× less' },
+  { l: 'Full context', n: 26031, acc: '72.90%', comp: 1 },
+  { l: 'OpenAI memory', n: 4437, acc: '52.90%', comp: 1 },
+  { l: 'Zep', n: 3911, acc: '65.99%', comp: 1 },
+  { l: 'Mem0 graph', n: 3616, acc: '68.44%', comp: 1 },
+  { l: 'A-Mem', n: 2520, acc: '48.38%', comp: 1 },
+  { l: 'Mem0', n: 1764, acc: '66.88%', comp: 1 },
+  { l: 'LangMem', n: 127, acc: '58.10%', comp: 1 }];
+function sceneTok(lt) {
+  header(lt, 'Same answers, a fraction of the reading', 'Words of reading* per question · LoCoMo · each bar with how often its answers were right');
+  const ppt = TK.maxW / 26031, cut = lt < 3.4 ? 99999 : lt < 4.2 ? tokCut(lt) : -1;
+  const dv = rv(lt, 1.2);
+  txt('PUBLISHED FIGURES · MEM0 PAPER, DIFFERENT JUDGE MODEL', TK.x0, TK.comp0 - 52, { size: 18, w: 700, ls: 3, c: hexA(C.amber, .8), a: dv.a });
+  line(TK.x0, TK.comp0 - 42, TK.x0 + TK.maxW, TK.comp0 - 42, hexA(C.amber, .25), dv.a, 1);
+  TOKROWS.forEach((r, i) => {
+    const y = i < 3 ? TK.rows[i] : TK.comp0 + (i - 3) * TK.compDy, bh = r.comp ? 26 : 32;
+    const col = r.comp ? AMB[(i - 3) % AMB.length] : r.c;
+    const t0 = r.comp ? 1.4 + (i - 3) * .12 : r.me ? 2.0 : .6;
+    const grow = eo3(seg(lt, t0, t0 + 1.0)), lr = rv(lt, t0 - .1);
+    txt(r.l, TK.x0 - 20, y + 10, { size: 29, w: 700, al: 'right', a: lr.a, c: r.me ? (i === 1 ? C.cyan : '#b9a4ff') : r.comp ? '#f1dcc4' : C.text });
+    const full = (r.me ? 21183 : r.n) * ppt * grow, target = r.n * ppt;
+    const w = r.me ? (cut === -1 ? target : Math.max(target, Math.min(full, cut - TK.x0))) : full;
+    ctx.save(); ctx.globalCompositeOperation = 'source-over';
+    if (r.comp) { A(.85 * lr.a); const g = ctx.createLinearGradient(TK.x0, 0, TK.x0 + Math.max(w, 1), 0); g.addColorStop(0, hexA(col, .15)); g.addColorStop(1, hexA(col, .75)); ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(TK.x0, y - bh / 2, Math.max(w, 2), bh, 6); ctx.fill(); }
+    else { const blk = 12, nb = Math.ceil(w / blk); for (let b = 0; b < nb; b++) { const bw = Math.min(blk - 3, w - b * blk); if (bw <= 0) break; A((.6 + .3 * Math.sin(lt * 3 + b * .7 + i)) * lr.a); ctx.fillStyle = col; ctx.fillRect(TK.x0 + b * blk, y - bh / 2, bw, bh); } }
+    ctx.restore();
+    if (r.me && lt >= 3.4 && lt < 5.6) {
+      ctx.save(); ctx.globalCompositeOperation = 'lighter'; const rr = rng(100 + i);
+      for (let b = Math.floor(target / 12); b < 21183 * ppt / 12; b++) {
+        const bx = TK.x0 + b * 12, tc = 3.4 + .8 * (2250 - bx) / (2250 - TK.x0 - 150), d = lt - tc;
+        const vx = (rr() - .3) * 500, vy = (rr() - .5) * 420, sp = rr() * 2;
+        if (d <= 0 || d > 1.5) continue;
+        A((1 - d / 1.5) * .8); ctx.fillStyle = rr() < .5 ? col : '#ffffff'; ctx.fillRect(bx + vx * d, y + vy * d + 260 * d * d, 8 - sp, 8 - sp);
+      }
+      ctx.restore();
+    }
+    const shown = r.me ? Math.min(21183, w / ppt) : r.n * grow;
+    const tx = TK.x0 + w + 16, va = seg(grow, 0, .3) * lr.a;
+    const cw = txt(fmt(r.me && cut === -1 ? r.n : shown), tx, y + 12, { size: 34, w: 700, mono: true, a: va, c: r.comp ? '#f1dcc4' : '#ffffff' });
+    let ax = tx + cw + 16;
+    const accA = r.me ? seg(lt, 4.3, 4.7) : seg(grow, .6, 1);
+    ax += pill(ax, y + 1, r.acc + ' right', { c: r.comp ? C.amber : r.me ? (i === 1 ? C.cyan : C.violet) : C.grey, tc: r.comp ? '#f6d9b6' : undefined, size: 20, a: accA * lr.a, bgA: .1 }) + 12;
+    if (r.badge) { const bp = eoBack(seg(lt, 4.6 + (i - 1) * .25, 5.1 + (i - 1) * .25)); if (bp > 0) pill(ax, y + 1, r.badge, { c: C.green, size: 22 * clamp(bp, .2, 1.2), a: clamp(bp) }); }
+  });
+  const tk = rv(lt, 6.0);
+  rich([{ s: 'Reading less is easy. ', size: 32, w: 500, c: C.dim }, { s: 'Reading less and staying right is the trick.', size: 32, w: 750 }], 960, 975, { a: tk.a, dy: tk.dy });
+  footnote('*words = tokens, the word pieces an AI reads. Competitor rows as published in the Mem0 paper (arXiv 2504.19413, Table 2), judged by GPT-4o-mini; Zep as measured by Mem0.', seg(lt, 1.6, 2.2), 1040);
+}
+
+/* ---------- 6: latency vs competitors ---------- */
+function niceStep(x) { const p = Math.pow(10, Math.floor(Math.log10(x))), m = x / p; return (m < 1.5 ? 1 : m < 3 ? 2 : m < 7 ? 5 : 10) * p; }
+function fmtTick(v, step) { if (v === 0) return '0'; if (v >= 1 && step >= 1) return Math.round(v) + ' ms'; const d = step < .1 ? 2 : 1; return v.toFixed(d) + ' ms'; }
+function sceneLat(lt) {
+  header(lt, 'No internet round trip. Under a millisecond.', 'Search time · hosted memory services vs. Mneme on your PC');
+  const z = eio3(seg(lt, 4.6, 6.4)), axisMax = 700 * Math.pow(1 / 700, z), px = ms => LAT.w * ms / axisMax;
+  const ga = seg(lt, .3, .8), ay = 790, X0 = LAT.x0;
+  // speed lines during the dive
+  const dive = Math.sin(Math.PI * z);
+  if (dive > .01) { const r = rng(9); ctx.save(); ctx.globalCompositeOperation = 'lighter'; for (let i = 0; i < 90; i++) { const ang = r() * 6.28, r0 = 80 + r() * 900, len = 80 + r() * 300 * dive; A(dive * .35 * r()); ctx.strokeStyle = r() < .5 ? C.cyan : '#ffffff'; ctx.lineWidth = 1 + r() * 2; ctx.beginPath(); ctx.moveTo(X0 + Math.cos(ang) * r0, LAT.rows.me + Math.sin(ang) * r0); ctx.lineTo(X0 + Math.cos(ang) * (r0 + len), LAT.rows.me + Math.sin(ang) * (r0 + len)); ctx.stroke(); } ctx.restore();
+    txt('zooming in ×700', 960, 880, { size: 34, w: 700, al: 'center', c: C.cyan, a: dive }); }
+  const step = niceStep(axisMax / 7);
+  for (let v = 0; v <= axisMax * 1.0001; v += step) { const x = X0 + px(v); line(x, 260, x, ay - 20, v ? 'rgba(130,170,255,0.10)' : 'rgba(234,242,255,0.6)', ga, v ? 1 : 2.5); txt(fmtTick(v, step), x, ay + 14, { size: 20, w: 500, c: C.dim, al: 'center', a: ga }); }
+  const row = (y, label, sub, lc, a) => { txt(label, X0 - 24, y + 4, { size: 30, w: 750, al: 'right', a, c: lc }); txt(sub, X0 - 24, y + 32, { size: 20, w: 500, al: 'right', a, c: C.dim }); };
+  const bar = (y, ms, col, p, valTxt, big) => {
+    const real = px(ms) * p, off = real > LAT.w + 40, w = Math.min(real, LAT.w + 40);
+    if (w <= .2) return;
+    ctx.save(); A(1); const g = ctx.createLinearGradient(X0, 0, X0 + Math.max(w, 1), 0); g.addColorStop(0, hexA(col, .2)); g.addColorStop(1, hexA(col, .85));
+    ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(X0, y - 18, w, big ? 40 : 32, [0, 8, 8, 0]); ctx.fill();
+    if (off) { ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(X0 + w, y - 28); ctx.lineTo(X0 + w + 30, y - 2); ctx.lineTo(X0 + w, y + 24); ctx.fill(); }
+    ctx.restore();
+    txt(valTxt, off ? X0 + w + 44 : X0 + w + 16, y + 12, { size: big ? 44 : 36, w: 800, mono: true, a: seg(p, .5, 1), c: big ? '#ffffff' : '#f1dcc4', glow: big ? hexA(C.cyan, .7) : undefined });
+  };
+  const la = rv(lt, .8).a; row(LAT.rows.lang, 'LangMem', 'hosted · network included', '#f1dcc4', la);
+  if (la > 0) { ctx.save(); A(la); ctx.fillStyle = hexA(AMB[5], .35); ctx.fillRect(X0, LAT.rows.lang - 14, LAT.w + 40, 26); ctx.fillStyle = AMB[5]; ctx.beginPath(); ctx.moveTo(X0 + LAT.w + 40, LAT.rows.lang - 24); ctx.lineTo(X0 + LAT.w + 70, LAT.rows.lang - 1); ctx.lineTo(X0 + LAT.w + 40, LAT.rows.lang + 22); ctx.fill(); ctx.restore();
+    txt('59.8 s · a full minute →', X0 + LAT.w + 30, LAT.rows.lang - 26, { size: 26, w: 700, al: 'right', c: '#f1dcc4', a: la }); }
+  row(LAT.rows.zep, 'Zep', 'hosted · network included', '#f1dcc4', rv(lt, 1.1).a); bar(LAT.rows.zep, 632, AMB[1], eo3(seg(lt, 1.2, 2.4)), '632 ms');
+  row(LAT.rows.mem0, 'Mem0', 'hosted · network included', '#f1dcc4', rv(lt, 1.5).a); bar(LAT.rows.mem0, 200, AMB[0], eo3(seg(lt, 1.6, 2.8)), '200 ms');
+  const here = seg(lt, 3.1, 3.5) * (1 - seg(lt, 4.6, 5.0));
+  row(LAT.rows.me, here > .5 ? 'Mneme is here →' : 'Mneme', 'on your PC · no network', C.cyan, Math.max(here, seg(lt, 5.0, 5.4), rv(lt, 3.1).a * 0));
+  if (here > 0) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; dot(X0, LAT.rows.me, 30 + 10 * Math.sin(lt * 8), C.cyan, here); ctx.restore(); }
+  bar(LAT.rows.me, .28, C.cyan, eo3(seg(lt, 6.5, 7.3)), '0.28 ms', true);
+  if (lt > 6.5) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; const fl = Math.exp(-(lt - 6.5) * 2); dot(X0 + px(.28) * eo3(seg(lt, 6.5, 7.3)), LAT.rows.me, 60 + 160 * fl, C.cyan, .35 + .5 * fl); ctx.restore(); }
+  stamp(1460, LAT.rows.me + 2, 'UNDER 1 ms', C.green, seg(lt, 7.6, 7.9));
+  const f8 = rv(lt, 8.4);
+  rich([{ s: 'Still ', size: 29, w: 500, c: C.dim }, { s: '4.8 ms', size: 29, w: 800, c: C.cyan, mono: true }, { s: ' at 100,000 memories', size: 29, w: 500, c: C.dim }], X0 + 14, LAT.rows.me + 80, { left: true, a: f8.a });
+  const tk = rv(lt, 9.2), n = Math.round(700 * eo3(seg(lt, 9.4, 10.6)));
+  rich([{ s: 'In the time a hosted memory answers once (Mem0, 200 ms), Mneme answers ≈ ', size: 30, w: 500, c: C.dim }, { s: String(n).padStart(3, ' '), size: 36, w: 800, c: C.cyan, mono: true }, { s: ' times.', size: 30, w: 500, c: C.dim }], 960, 905, { a: tk.a, dy: tk.dy });
+  footnote('Search p95 as published: Mem0 paper (arXiv 2504.19413), Zep blog (Zep’s own figure). Hosted services include the network and embedding API; Mneme runs inside your app on a PC.', seg(lt, 1, 1.6));
+}
+
+/* ---------- 7: competitor accuracy vs own baseline ---------- */
+function sceneCacc(lt) {
+  header(lt, 'Others lose accuracy when they shrink the chat. Mneme doesn’t.', 'Points gained (+) or lost (−) vs. reading the whole chat, each against its own baseline', { size: 50 });
   const rows = [
-    { l: 'Mneme (top 20)', s: '81.0% vs 78.3% · DeepSeek reader + judge · 300 questions', v: 2.7, me: true },
-    { l: 'Mneme (top 10)', s: '79.7% vs 78.3% · DeepSeek reader + judge · 300 questions', v: 1.4, me: true },
+    { l: 'Mneme (top 10)', s: '79.7% vs 78.3% · DeepSeek reader and judge', v: 1.4, me: 1 },
+    { l: 'Mneme (top 20)', s: '81.0% vs 78.3% · reads 5,087 words*', v: 2.7, me: 1 },
     { l: 'Zep', s: '75.14% vs 72.90% · GPT-4o-mini · Zep’s own figure', v: 2.2 },
     { l: 'Mem0 graph', s: '68.44% vs 72.90% · Mem0 paper', v: -4.5 },
     { l: 'Mem0', s: '66.88% vs 72.90% · Mem0 paper', v: -6.0 }];
-  const ga = seg(lt, .3, .9);
-  for (let v = -6; v <= 3; v++) { const x = CA.z + v * CA.sc; line(x, 250, x, 745, v ? 'rgba(130,170,255,0.08)' : 'rgba(234,242,255,0.6)', ga, v ? 1 : 2.5); if (v % 2 === 0 || v === 3) txt((v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v), x, 775, { size: 18, w: 500, c: C.dim, al: 'center', a: ga }); }
-  txt('full-conversation baseline', CA.z, 240, { size: 18, w: 600, ls: 2, c: C.dim, al: 'center', a: ga });
+  const ga = seg(lt, .3, .9), bandA = seg(lt, .6, 1.1);
+  ctx.save(); A(bandA * .7); ctx.fillStyle = 'rgba(234,242,255,0.06)'; ctx.fillRect(CA.z - 4.6 * CA.sc, 250, 9.2 * CA.sc, 500);
+  ctx.setLineDash([6, 6]); ctx.strokeStyle = 'rgba(234,242,255,0.25)'; ctx.strokeRect(CA.z - 4.6 * CA.sc, 250, 9.2 * CA.sc, 500); ctx.restore();
+  txt('within measurement noise (±4.6 pts)', CA.z, 240, { size: 20, w: 600, c: C.dim, al: 'center', a: bandA });
+  for (let v = -6; v <= 3; v++) { const x = CA.z + v * CA.sc; line(x, 250, x, 750, v ? 'rgba(130,170,255,0.06)' : 'rgba(234,242,255,0.7)', ga, v ? 1 : 2.5); if (v % 2 === 0) txt((v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v), x, 782, { size: 20, w: 500, c: C.dim, al: 'center', a: ga }); }
+  txt('whole-chat baseline', CA.z + 10, 782, { size: 20, w: 600, c: C.text, a: ga * 0 });
   rows.forEach((r, i) => {
-    const y = CA.rows[i], lr = rv(lt, .4 + i * .18);
-    txt(r.l, 130, y + 2, { size: 29, w: 750, a: lr.a, c: r.me ? C.cyan : C.text });
-    txt(r.s, 130, y + 30, { size: 16, w: 500, a: lr.a, c: C.dim });
-    const p = eoExpo(seg(lt, .9 + i * .2, 2.2 + i * .2)), w = r.v * CA.sc * p;
-    const c = r.me ? C.cyan : r.v > 0 ? C.grey : C.red;
-    ctx.save(); A(.9); ctx.fillStyle = c; ctx.beginPath();
-    if (w >= 0) ctx.roundRect(CA.z, y - 22, w, 36, [0, 8, 8, 0]); else ctx.roundRect(CA.z + w, y - 22, -w, 36, [8, 0, 0, 8]);
+    const y = CA.rows[i], t0 = r.me ? 2.4 + i * .3 : 1.0 + (i - 2) * .3, lr = rv(lt, t0 - .2);
+    txt(r.l, 130, y + 2, { size: 30, w: 750, a: lr.a, c: r.me ? C.cyan : '#f1dcc4' });
+    txt(r.s, 130, y + 32, { size: 20, w: 500, a: lr.a, c: C.dim });
+    const p = eoExpo(seg(lt, t0, t0 + 1.0)), w = r.v * CA.sc * p, col = r.me ? C.cyan : AMB[i % AMB.length];
+    ctx.save(); A(r.me ? .95 : .8); ctx.fillStyle = col; ctx.beginPath();
+    if (w >= 0) ctx.roundRect(CA.z, y - 22, Math.max(w, .1), 36, [0, 8, 8, 0]); else ctx.roundRect(CA.z + w, y - 22, -w, 36, [8, 0, 0, 8]);
     ctx.fill(); ctx.restore();
     if (r.me) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; dot(CA.z + w, y - 4, 50, C.cyan, .5 * p); ctx.restore(); }
     const vs = (r.v > 0 ? '+' : '−') + Math.abs(r.v * p).toFixed(1) + ' pts';
-    txt(vs, r.v > 0 ? CA.z + w + 16 : CA.z + 16, y + 9, { size: 28, w: 800, a: seg(p, 0, .3), c: r.me ? '#ffffff' : C.text });
+    txt(vs, r.v > 0 ? CA.z + w + 16 : CA.z + 16, y + 10, { size: 34, w: 800, mono: true, a: seg(p, 0, .3), c: r.me ? '#ffffff' : '#f1dcc4' });
   });
-  const m = rv(lt, 3.6);
-  txt('Mneme matches reading the whole conversation,', 960, 860, { size: 40, w: 700, al: 'center', a: m.a, dy: m.dy });
-  txt('without reading the whole conversation.', 960, 912, { size: 40, w: 700, al: 'center', c: C.cyan, a: m.a, dy: m.dy });
-  footnote('Different reader/judge models; LoCoMo scores are not directly comparable across papers, so each is shown against its own full-context baseline. Sources: Mem0 paper (arXiv 2504.19413), Zep blog.', seg(lt, 1, 1.6));
+  pill(1830, 300, 'not directly comparable across papers', { al: 'right', c: C.grey, tc: '#cfd8ea', size: 20, a: seg(lt, 3.6, 4.0), bgA: .08 });
+  const m = rv(lt, 4.3);
+  txt('Mneme keeps whole-chat accuracy while reading a fraction of it.', 960, 880, { size: 38, w: 700, al: 'center', a: m.a, dy: m.dy });
+  footnote('Different reader/judge models, so each setup is compared with its own whole-chat baseline. *words = tokens. Sources: Mem0 paper (arXiv 2504.19413), Zep blog.', seg(lt, 1, 1.6));
 }
 
-/* ---------- competitors: footprint ---------- */
-function sceneFoot(lt) {
-  header(lt, 'Footprint', 'What it takes to run');
-  const ca = rv(lt, .3), cb = rv(lt, .6);
-  panel(130, 240, 790, 560, ca.a, { r: 22, glow: C.cyan });
-  panel(1000, 240, 790, 560, cb.a, { r: 22 });
-  txt('Mneme', 170, 310, { size: 44, w: 800, c: C.cyan, a: ca.a });
-  txt('Mem0 / Zep', 1040, 310, { size: 44, w: 800, c: C.text, a: cb.a });
-  const mine = ['Runs locally, in-process', 'CPU only', 'No server', 'No database', 'No API key', 'Memories are Markdown files'];
-  mine.forEach((s, i) => {
-    const r = rv(lt, 1.0 + i * .3, .4);
-    pill(170, 380 + i * 66 + r.dy, '✓', { c: C.green, size: 20, a: r.a });
-    txt(s, 225, 390 + i * 66 + r.dy, { size: 29, w: 600, a: r.a });
-  });
-  const theirs = ['Hosted service', 'or self-host with a database', 'LLM calls to build memory'];
-  theirs.forEach((s, i) => {
-    const r = rv(lt, 1.3 + i * .35, .4);
-    pill(1040, 380 + i * 66 + r.dy, '•', { c: C.grey, size: 20, a: r.a });
-    txt(s, 1095, 390 + i * 66 + r.dy, { size: 29, w: 600, c: C.text, a: r.a });
-  });
-  const tk = rv(lt, 3.6);
-  txt('TOKENS PER QUESTION', 960, 870, { size: 18, w: 700, ls: 4, c: C.dim, al: 'center', a: tk.a });
-  rich([{ s: 'Full conversation: ', size: 28, w: 500, c: C.dim }, { s: '~26,000', size: 34, w: 800, c: C.amber }, { s: ' (Mem0 paper avg) / ', size: 22, w: 500, c: C.dim }, { s: '21,183', size: 34, w: 800, c: C.amber }, { s: ' (our measure)', size: 22, w: 500, c: C.dim }], 960, 925, { a: tk.a });
-  const tk2 = rv(lt, 4.3);
-  rich([{ s: 'Mneme: ', size: 28, w: 500, c: C.dim }, { s: '2,572', size: 40, w: 800, c: C.cyan }, { s: ', or ', size: 28, w: 500, c: C.dim }, { s: '639', size: 40, w: 800, c: C.violet }, { s: ' with extracted facts', size: 28, w: 500, c: C.dim }], 960, 985, { a: tk2.a });
-}
-
-/* ---------- scene 6: trust ---------- */
-function card(i, lt, title, body) {
-  const ct = lt - cardIn(i); const p = eo3(seg(ct, 0, .5)); if (p <= 0) return;
-  const [x, y0] = CARDS[i]; const y = y0 + (1 - p) * 40;
-  const hl = Math.max(0, 1 - Math.abs(ct - .55) / .5);
-  panel(x, y, CW, CH, p, { r: 20, glow: hl > 0 ? C.cyan : undefined });
-  ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = SA * p; ctx.fillStyle = C.cyan; ctx.fillRect(x + 28, y + 26, 34, 4); ctx.restore();
-  txt(title, x + 28, y + 70, { size: 28, w: 750, a: p });
-  body(x, y, ct, p);
-}
-function sceneTrust(lt) {
-  header(lt, 'Built to be trusted', 'It knows what it knows, and it lets go when you ask.');
-  card(0, lt, 'Says “none” when nothing matches', (x, y, ct, a) => {
-    const q = 'search("Sam’s favourite band?")'; const n = Math.floor(q.length * seg(ct, .4, 1.2));
-    txt(q.slice(0, n), x + 28, y + 128, { size: 22, w: 500, mono: true, a, c: C.dim });
-    const r = eoBack(seg(ct, 1.4, 1.8));
-    if (r > 0) { txt('→', x + 28, y + 195, { size: 32, w: 700, a: a * clamp(r), c: C.dim }); pill(x + 74, y + 184, 'none', { c: C.green, size: 28 * clamp(r, .1, 1.2), mono: true, a: a * clamp(r) }); }
-    txt('No match, so nothing gets made up.', x + 28, y + 262, { size: 21, w: 500, c: C.dim, a: a * seg(ct, 1.8, 2.2) });
-  });
-  card(1, lt, 'Corrections supersede old facts', (x, y, ct, a) => {
-    const st = seg(ct, .8, 1.2);
-    const ww = txt('Anna lives in Bergen', x + 28, y + 128, { size: 26, w: 500, a: a * (1 - st * .55) });
-    line(x + 26, y + 119, x + 26 + (ww + 6) * st, y + 119, C.red, a, 3);
-    const n = rv(ct, 1.2, .4);
-    const w2 = txt('Anna moved to Oslo', x + 28, y + 180, { size: 26, w: 700, c: C.green, a: a * n.a });
-    pill(x + 44 + w2, y + 171, 'supersedes', { c: C.green, size: 17, a: a * n.a });
-    const s = rv(ct, 1.7, .4);
-    rich([{ s: '95%', size: 44, w: 800, c: C.cyan }, { s: '  of corrections caught automatically', size: 20, w: 500, c: C.dim }], x + 28, y + 262, { left: true, a: a * s.a });
-  });
-  card(2, lt, 'forget scrubs everything', (x, y, ct, a) => {
-    txt('forget(memory)', x + 28, y + 122, { size: 22, w: 500, mono: true, c: C.dim, a });
-    ctx.save(); ctx.globalCompositeOperation = 'source-over';
-    for (let k = 0; k < 10; k++) {
-      const wipe = seg(ct, 1.0 + k * .06, 1.2 + k * .06); const bx = x + 28 + k * 46, by = y + 145, sz = 36 * (1 - wipe * .7);
-      A(a * (1 - wipe * .85)); ctx.fillStyle = k < 3 ? C.cyan : k < 5 ? C.violet : k < 8 ? C.mag : C.amber;
-      ctx.beginPath(); ctx.roundRect(bx + (36 - sz) / 2, by + (36 - sz) / 2, sz, sz, 6); ctx.fill();
-      if (wipe > 0 && wipe < 1) { ctx.globalCompositeOperation = 'lighter'; dot(bx + 18, by + 18, 40, '#ffffff', a * (1 - wipe)); ctx.globalCompositeOperation = 'source-over'; }
-    }
+/* ---------- 8: faster every release ---------- */
+const NOTEWALL = (() => { const r = rng(77); const a = []; for (let row = 0; row < 64; row++) for (let col = 0; col < 160; col++) a.push([160 + col * 10, 300 + row * 9, r()]); return a; })();
+const DUP = (() => { const r = rng(55); const idx = Array.from({ length: 122 }, (_, i) => i); for (let i = 121; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [idx[i], idx[j]] = [idx[j], idx[i]]; } const rank = []; idx.forEach((v, k) => rank[v] = k); return rank; })();
+function sceneRel(lt) {
+  header(lt, 'Faster every release', 'Our own before → after measurements');
+  // competitors' graph, faint, on a tilted back plane
+  ctx.save(); ctx.setTransform(.55, -.08, .3, .32, 1300, 1010); A(.07 * seg(lt, .3, 1));
+  [['Mem0', 200], ['Zep', 632], ['Mem0 graph', 657]].forEach(([n, v], i) => { ctx.fillStyle = AMB[i]; ctx.fillRect(i * 260, -v * .9, 160, v * .9); ctx.font = `600 34px ${FONT}`; ctx.fillText(n + ' · ' + v + ' ms', i * 260, 40); });
+  ctx.font = `700 30px ${FONT}`; ctx.fillStyle = AMB[0]; ctx.fillText('hosted competitors · search p95', 0, 90); ctx.restore();
+  const beats = [[.8, 4.0, 'Reading text'], [4.0, 7.3, 'Opening the memory'], [7.3, 10.3, 'Edits from other apps'], [10.3, 13.6, 'Growing memory'], [13.6, 17.0, 'Double-checks']];
+  let bx = 130; beats.forEach(([a, b, n], i) => { const on = lt >= a && lt < b; bx += pill(bx, 228, (i + 1) + '  ' + n, { c: on ? C.cyan : C.grey, tc: on ? C.cyan : '#9aa6c4', size: 20, a: seg(lt, .5, 1), bgA: on ? .18 : .04 }) + 10; });
+  const fa = (a, b) => seg(lt, a, a + .35) * (1 - seg(lt, b - .3, b));
+  // a) text -> vector
+  let a = fa(.8, 4.0);
+  if (a > 0) {
+    const u = lt - .8;
+    const cam = { yaw: .3 + lt * .05, pitch: .45, dist: 3600, f: 1100, cx: 1340, cy: 640 };
+    drawField(lt, cam, { a: .8 * a, noPlanes: true });
+    txt('Turning text into searchable vectors', 160, 340, { size: 34, w: 750, a });
+    txt('BEFORE', 160, 420, { size: 20, w: 700, ls: 4, c: C.grey, a });
+    txt('44 ms per text', 160, 470, { size: 44, w: 800, mono: true, c: C.grey, a });
+    txt('transformer model', 160, 504, { size: 22, w: 500, c: C.dim, a });
+    const now = seg(u, 1.5, 1.8);
+    txt('NOW', 160, 590, { size: 20, w: 700, ls: 4, c: C.cyan, a: a * now });
+    txt('microseconds', 160, 640, { size: 44, w: 800, mono: true, c: C.cyan, a: a * now, glow: hexA(C.cyan, .5) });
+    txt('static model', 160, 674, { size: 22, w: 500, c: C.dim, a: a * now });
+    txt('44 ms → µs', 160, 800, { size: 64, w: 800, a: a * seg(u, 2.0, 2.4) });
+    const chip = (p, c, k) => { const x = lerp(560, 1340, p), y = lerp(560 + k * 7 % 90 - 45, 640, p), s = 1 - p * .8; ctx.save(); A(a * (1 - seg(p, .85, 1))); ctx.fillStyle = hexA(c, .2); ctx.strokeStyle = c; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.roundRect(x - 45 * s, y - 17 * s, 90 * s, 34 * s, 6 * s); ctx.fill(); ctx.stroke(); ctx.fillStyle = c; ctx.fillRect(x - 33 * s, y - 7 * s, 60 * s, 4 * s); ctx.fillRect(x - 33 * s, y + 3 * s, 40 * s, 4 * s); ctx.restore(); if (p > .85) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; dot(x, y, 30, c, a * (1 - seg(p, .85, 1))); ctx.restore(); } };
+    if (u < 1.6) chip(seg(u, .2, 1.6), C.grey, 0);
+    for (let k = 0; k < 44; k++) { const t0 = 1.6 + k * .03; if (u > t0 && u < t0 + .4) chip(seg(u, t0, t0 + .35), C.cyan, k * 13); }
+  }
+  // b) reopening 50,000 notes
+  a = fa(4.0, 7.3);
+  if (a > 0) {
+    const u = lt - 4.0, cond = eio3(seg(u, 1.6, 2.3));
+    txt('Opening a memory of 50,000 notes', 160, 300, { size: 34, w: 750, a: a * (1 - cond) });
+    ctx.save(); A(a);
+    for (const [x, y, r] of NOTEWALL) { const on = seg(u, .05 + (x - 160) / 1600 * .6, .2 + (x - 160) / 1600 * .6); if (on <= 0) continue; const xx = lerp(x, 960 + (r - .5) * 40, cond), yy = lerp(y + 40, 600 + (r - .5) * 30, cond); ctx.globalAlpha = SA * a * on * (1 - cond * .9) * (.35 + .4 * r); ctx.fillStyle = r < .1 ? C.cyan : '#9fb0d6'; ctx.fillRect(xx, yy, 8 * (1 - cond * .5), 6 * (1 - cond * .5)); }
     ctx.restore();
-    txt('notes · index · logs · caches', x + 28, y + 212, { size: 19, w: 500, c: C.dim, a });
-    const s = rv(ct, 1.8, .4);
-    rich([{ s: '10 places', size: 34, w: 800, c: C.text }, { s: '  in about ', size: 22, w: 500, c: C.dim }, { s: '2 ms', size: 34, w: 800, c: C.cyan }], x + 28, y + 268, { left: true, a: a * s.a });
-  });
-  card(3, lt, 'Plain Markdown files', (x, y, ct, a) => {
-    panel(x + 28, y + 95, CW - 56, 130, a, { r: 10, fill: 'rgba(4,8,18,0.9)', fill2: 'rgba(4,8,18,0.9)' });
-    txt('anna.md', x + 46, y + 125, { size: 18, w: 600, mono: true, c: C.dim, a });
-    const l2 = 'Sam’s sister Anna moved to Oslo.'; const n = Math.floor(l2.length * seg(ct, .5, 1.3));
-    txt('# Anna', x + 46, y + 165, { size: 21, w: 700, mono: true, c: C.violet, a });
-    txt(l2.slice(0, n), x + 46, y + 200, { size: 21, w: 500, mono: true, a });
-    txt('Read them, edit them, back them up.', x + 28, y + 268, { size: 21, w: 500, c: C.dim, a: a * seg(ct, 1.4, 1.8) });
-  });
-  card(4, lt, 'Runs 100% local', (x, y, ct, a) => {
-    let cx = x + 28;
-    ['GPU', 'server', 'database'].forEach((s, k) => {
-      const w = pill(cx, y + 140, s, { c: C.grey, size: 22, a });
-      const st = seg(ct, .8 + k * .25, 1.0 + k * .25); line(cx + 6, y + 140, cx + 6 + (w - 12) * st, y + 140, C.red, a, 3);
-      cx += w + 16;
+    const cnt = Math.round(50000 * seg(u, .05, .65));
+    txt(fmt(cnt) + ' notes', 1760, 300, { size: 34, w: 700, mono: true, al: 'right', a: a * (1 - cond) });
+    const bb = seg(u, .7, 1.6) * (1 - cond);
+    if (bb > 0) { panel(560, 870, 800, 64, a * bb, { r: 12 }); txt('BEFORE: 4.6 s to open', 590, 912, { size: 26, w: 700, c: C.grey, a: a * bb }); ctx.save(); A(a * bb); ctx.fillStyle = C.grey; ctx.fillRect(900, 892, 420 * seg(u, .7, 1.6) * .35, 20); ctx.restore(); }
+    const cd = rv(u, 2.1, .45);
+    if (cd.a > 0) {
+      panel(610, 450, 700, 280, a * cd.a, { r: 22, glow: C.cyan });
+      txt('Ready in', 960, 530, { size: 34, w: 600, al: 'center', c: C.dim, a: a * cd.a });
+      txt('1.6 s', 960, 640, { size: 110, w: 800, al: 'center', mono: true, c: C.cyan, a: a * cd.a, glow: hexA(C.cyan, .6) });
+      const ww = txt('was 4.6 s', 860, 700, { size: 24, w: 600, c: C.grey, a: a * cd.a }); line(856, 692, 860 + ww + 4, 692, C.red, a * cd.a, 2.5);
+      pill(1010, 692, '≈ 2.9× faster', { c: C.green, size: 22, a: a * seg(u, 2.4, 2.7) });
+      txt('First-time indexing: about 22 s for 50,000 notes, once. After that, 1.6 s every start.', 960, 800, { size: 22, w: 500, c: C.dim, al: 'center', a: a * seg(u, 2.5, 2.9) });
+    }
+  }
+  // c) edits made in another app
+  a = fa(7.3, 10.3);
+  if (a > 0) {
+    const u = lt - 7.3, sc = 9.6, x0 = 160;
+    txt('Applying an edit made in another app (e.g. Obsidian)', x0, 330, { size: 34, w: 750, a });
+    txt('If 135 ms were this long…', x0, 390, { size: 26, w: 500, c: C.dim, a });
+    const l1 = eo3(seg(u, .3, 1.3)); line(x0, 480, x0 + 135 * sc * l1, 480, C.grey, a, 16);
+    txt('BEFORE · 135 ms', x0, 450, { size: 24, w: 700, c: C.grey, a: a * l1 });
+    const l2 = eo3(seg(u, 1.5, 1.7)); line(x0, 610, x0 + 6 * sc * l2, 610, C.cyan, a, 16);
+    if (l2 > 0) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; dot(x0 + 6 * sc * l2, 610, 40, C.cyan, a); ctx.restore(); }
+    txt('NOW · 6 ms', x0, 580, { size: 24, w: 700, c: C.cyan, a: a * l2 });
+    const bp = eoBack(seg(u, 1.9, 2.3)); if (bp > 0) pill(x0 + 6 * sc + 30, 610, '≈ 22× faster', { c: C.green, size: 26 * clamp(bp, .2, 1.2), a: a * clamp(bp) });
+    const l3 = seg(u, 2.1, 2.3); line(x0, 730, x0 + sc * l3, 730, C.green, a, 16);
+    txt('deleting a note · about 1 ms', x0 + 30, 740, { size: 26, w: 600, c: C.green, a: a * l3 });
+  }
+  // d) search time as memory grows
+  a = fa(10.3, 13.6);
+  if (a > 0) {
+    const u = lt - 10.3, X0 = 300, base = 860, py = 40;
+    txt('Search time as the memory grows', 160, 330, { size: 34, w: 750, a });
+    txt('typical search, one CPU core', 160, 370, { size: 22, w: 500, c: C.dim, a });
+    for (let v = 0; v <= 10; v += 2) { const y = base - v * py; line(X0, y, 1290, y, v ? 'rgba(130,170,255,0.1)' : 'rgba(130,170,255,0.4)', a, v ? 1 : 2); txt(v + ' ms', X0 - 12, y + 7, { size: 20, w: 500, c: C.dim, al: 'right', a }); }
+    const ca = seg(u, .3, .7);
+    line(X0, base - 10 * py - 14, 1290, base - 10 * py - 14, hexA(C.amber, .7), a * ca, 2, [8, 8]);
+    [['Mem0', '200 ms'], ['Zep', '632 ms (Zep’s own figure)'], ['Mem0 graph', '657 ms']].forEach(([n, v], i) => rich([{ s: '↑ ', size: 28, w: 800, c: C.amber }, { s: n + ' ', size: 26, w: 700, c: '#f1dcc4' }, { s: v, size: 26, w: 500, c: '#f1dcc4', mono: true }], 1330, 470 + i * 50, { left: true, a: a * seg(u, .4 + i * .1, .7 + i * .1) }));
+    txt('published search p95, memory size not stated', 1330, 630, { size: 20, w: 500, c: C.dim, a: a * ca });
+    [['10,000', .66, '0.66 ms'], ['25,000', .96, '0.96 ms'], ['50,000', 1.68, '1.7 ms'], ['100,000', 3.6, '3.6 ms']].forEach(([lab, v, vs], i) => {
+      const x = 410 + i * 240, p = eo3(seg(u, .9 + i * .25, 1.5 + i * .25)), h = v * py * p;
+      ctx.save(); A(a); const g = ctx.createLinearGradient(0, base - h, 0, base); g.addColorStop(0, C.cyan); g.addColorStop(1, hexA(C.cyan, .15)); ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(x - 60, base - h, 120, Math.max(h, .1), [8, 8, 0, 0]); ctx.fill(); ctx.restore();
+      txt(vs, x, base - h - 16, { size: 34, w: 800, mono: true, al: 'center', a: a * seg(p, .3, 1) });
+      txt(lab, x, base + 40, { size: 29, w: 700, al: 'center', a });
+      if (i === 3 && p > .9) { line(x - 70, base - 4.8 * py, x + 70, base - 4.8 * py, C.text, a * .7, 2, [4, 4]); txt('slowest 5%: 4.8 ms', x + 76, base - 4.8 * py + 7, { size: 20, w: 600, c: C.dim, a }); }
     });
-    txt('none needed', x + 28, y + 200, { size: 20, w: 600, c: C.dim, a: a * seg(ct, 1.5, 1.8) });
-    const s = rv(ct, 1.8, .4);
-    txt('Everything stays on your PC.', x + 28, y + 262, { size: 28, w: 750, c: C.green, a: a * s.a });
-  });
-  card(5, lt, 'Reopens fast. Well tested.', (x, y, ct, a) => {
-    const s1 = rv(ct, .6, .4), s2 = rv(ct, 1.2, .4);
-    const v = 1.6 * eo3(seg(ct, .6, 1.4));
-    rich([{ s: v.toFixed(1) + ' s', size: 46, w: 800, c: C.cyan }, { s: '   to reopen a 50,000-note vault', size: 21, w: 500, c: C.dim }], x + 28, y + 150, { left: true, a: a * s1.a });
-    rich([{ s: String(Math.round(62 * eo3(seg(ct, 1.2, 2.0)))), size: 46, w: 800, c: C.violet }, { s: '   automated tests', size: 21, w: 500, c: C.dim }], x + 28, y + 222, { left: true, a: a * s2.a });
-    txt('55 Rust · 7 Python', x + 28, y + 266, { size: 21, w: 600, c: C.text, a: a * s2.a });
-  });
+    txt('memories', 1290, base + 76, { size: 20, w: 500, c: C.dim, al: 'right', a });
+    const tk = rv(u, 2.3, .4); txt('Still under 5 ms at 100,000 memories.', 960, 1000, { size: 32, w: 750, al: 'center', a: a * tk.a });
+  }
+  // e) fewer needless double-checks
+  a = fa(13.6, 17.0);
+  if (a > 0) {
+    const u = lt - 13.6, after = eio3(seg(u, 1.4, 1.9)), count = Math.round(lerp(109, 36, after));
+    txt('Fewer needless double-checks', 160, 330, { size: 34, w: 750, a });
+    txt('“Is this a duplicate?” prompts on a real memory of 122 notes', 160, 372, { size: 22, w: 500, c: C.dim, a });
+    for (let i = 0; i < 122; i++) {
+      const cx = 200 + (i % 14) * 46, cy = 450 + Math.floor(i / 14) * 46, rk = DUP[i];
+      const litB = rk < 109 ? seg(u, .2 + rk * .004, .35 + rk * .004) : 0, litA = rk < 36;
+      const lit = litA ? litB : litB * (1 - after);
+      ctx.save(); ctx.globalCompositeOperation = 'source-over'; A(a);
+      ctx.fillStyle = 'rgba(130,170,255,0.12)'; ctx.beginPath(); ctx.arc(cx, cy, 14, 0, 7); ctx.fill();
+      if (lit > 0) { A(a * lit); ctx.fillStyle = after > .5 && litA ? C.cyan : '#d7deee'; ctx.beginPath(); ctx.arc(cx, cy, 14, 0, 7); ctx.fill(); }
+      ctx.restore();
+    }
+    txt(after < .5 ? 'BEFORE' : 'NOW', 1000, 500, { size: 20, w: 700, ls: 4, c: after < .5 ? C.grey : C.cyan, a: a * seg(u, .3, .6) });
+    rich([{ s: String(count), size: 96, w: 800, mono: true, c: after < .5 ? '#d7deee' : C.cyan }, { s: ' of 122 notes flagged', size: 26, w: 500, c: C.dim }], 1000, 600, { left: true, a: a * seg(u, .3, .6) });
+    const bp = eoBack(seg(u, 1.9, 2.3)); if (bp > 0) pill(1000, 650, '≈ 3× fewer', { c: C.green, size: 26 * clamp(bp, .2, 1.2), a: a * clamp(bp) });
+    const rc = rv(u, 2.2, .4);
+    rich([{ s: 'Real corrections still caught: ', size: 28, w: 500, c: C.dim }, { s: '90% → ', size: 32, w: 700, mono: true, c: C.grey }, { s: '95%', size: 36, w: 800, mono: true, c: C.green }], 1000, 760, { left: true, a: a * rc.a });
+  }
 }
 
-/* ---------- scene 7: code ---------- */
+/* ---------- 9: trust, five single-idea frames ---------- */
+const WEB = (() => { const r = rng(91); const n = []; for (let i = 0; i < 1400; i++) n.push([960 + gauss(r) * 520, 590 + gauss(r) * 250, r()]); n[0] = [1100, 560, 1]; const e = []; for (let i = 0; i < 2300; i++) { const a = Math.floor(r() * n.length), b = Math.floor(r() * n.length); if (Math.hypot(n[a][0] - n[b][0], n[a][1] - n[b][1]) < 260) e.push([a, b]); } return { n, e }; })();
+function frameTitle(s, a) { txt(s, 960, 160, { size: 60, w: 800, al: 'center', a, glow: hexA(C.cyan, .25) }); }
+function sceneTrust(lt) {
+  const fr = (a, b) => [lt - a, seg(lt, a, a + .35) * (1 - seg(lt, b - .35, b))];
+  // 1. says "none"
+  let [u, a] = fr(0, 4);
+  if (a > 0) {
+    const cam = { yaw: -.4 + lt * .04, pitch: .42, dist: 2400, f: 1150, cx: 960, cy: 620 };
+    drawField(lt, cam, { a: .7 * a, dim: .25 });
+    frameTitle('When nothing matches, it says so.', a);
+    pill(160, 290, 'asks: “What’s Sam’s favourite band?”', { c: C.cyan, tc: C.text, size: 24, a, w: 600, bgA: .1 });
+    const sw = seg(u, .6, 2.0);
+    if (sw > 0 && sw < 1) { ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      for (let k = 0; k < 8; k++) { const th = lerp(-2.6, .5, clamp(sw - k * .02)), x = 960 + 650 * Math.cos(th), y = 640 + 200 * Math.sin(th); A(a * (k ? .15 : .7)); ctx.strokeStyle = C.cyan; ctx.lineWidth = k ? 6 : 3; ctx.beginPath(); ctx.moveTo(560, 310); ctx.lineTo(x, y); ctx.stroke(); if (!k) dot(x, y, 50, C.cyan, a); }
+      ctx.restore(); }
+    const np = eoBack(seg(u, 2.1, 2.5));
+    if (np > 0) { pill(960, 600, 'none', { c: C.green, size: 90 * clamp(np, .2, 1.2), mono: true, al: 'center', a: a * clamp(np), bgA: .2 }); txt('no memory matched', 960, 720, { size: 28, w: 500, c: C.dim, al: 'center', a: a * clamp(np) }); }
+    const tk = rv(u, 2.6, .4); txt('Nothing found → nothing invented.', 960, 950, { size: 40, w: 750, al: 'center', a: a * tk.a, dy: tk.dy });
+  }
+  // 2. corrections
+  [u, a] = fr(4, 8);
+  if (a > 0) {
+    frameTitle('Corrections replace old facts.', a);
+    const fall = eo3(seg(u, 1.8, 2.6)) , crack = seg(u, 1.5, 1.7);
+    ctx.save(); ctx.translate(960, 400 + fall * fall * 500); ctx.rotate(fall * .35);
+    panel(-320, -60, 640, 120, a * (1 - fall), { r: 16, stroke: crack > 0 ? hexA(C.red, .7) : undefined });
+    txt('Anna lives in Bergen', 0, 14, { size: 36, w: 700, al: 'center', a: a * (1 - fall), c: crack > 0 ? '#ffb3c0' : C.text });
+    if (crack > 0) { ctx.save(); A(a * (1 - fall)); ctx.strokeStyle = C.red; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(-40, -60); ctx.lineTo(-10, -20 * crack); ctx.lineTo(-50, 10 * crack); ctx.lineTo(-5, 60 * crack); ctx.stroke(); ctx.restore(); }
+    ctx.restore();
+    const ub = rv(u, .8, .4); txt('USER', 1700, 560, { size: 18, w: 700, ls: 3, c: C.dim, al: 'right', a: a * ub.a }); bubble(1700, 610 + ub.dy * .5, 'Nope, that’s old: she moved to Oslo.', { right: true, a: a * ub.a, size: 30 });
+    const nc = eo3(seg(u, 2.2, 2.7));
+    if (nc > 0) { const x = lerp(-400, 960, nc); panel(x - 320, 340, 640, 120, a * nc, { r: 16, glow: C.cyan }); txt('Anna moved to Oslo', x, 414, { size: 36, w: 800, al: 'center', c: C.cyan, a: a * nc }); }
+    stamp(1330, 360, 'VERIFIED', C.green, a * seg(u, 2.75, 3.0), -.18, 30);
+    const st = rv(u, 3.0, .4); rich([{ s: '95%', size: 56, w: 800, c: C.cyan, mono: true }, { s: '  of corrections caught automatically', size: 34, w: 500, c: C.dim }], 960, 860, { a: a * st.a, dy: st.dy });
+  }
+  // 3. forget, with a villainous mascot
+  [u, a] = fr(8, 12);
+  if (a > 0) {
+    frameTitle('Forget means forgotten.', a);
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.strokeStyle = C.cyan; ctx.lineWidth = 1;
+    for (let gx = 0; gx <= 32; gx++) { A(a * .07); ctx.beginPath(); ctx.moveTo(120 + gx * 52, 300); ctx.lineTo(120 + gx * 52 + Math.sin(gx) * 40, 860); ctx.stroke(); }
+    for (let gy = 0; gy <= 11; gy++) { A(a * .07); ctx.beginPath(); ctx.moveTo(120, 300 + gy * 51); ctx.lineTo(1800, 300 + gy * 51 + Math.cos(gy) * 30); ctx.stroke(); }
+    ctx.restore();
+    CELLS.forEach(([x, y], i) => {
+      const ti = 1.2 + i / 9 * 1.4, d = u - ti, imp = seg(d, 0, .3);
+      ctx.save(); ctx.globalCompositeOperation = 'source-over';
+      A(a); ctx.strokeStyle = d > 0 ? 'rgba(255,77,109,0.35)' : hexA(C.cyan, .7); ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(x - 45, y - 45, 90, 90, 12); ctx.stroke();
+      const s = 36 * (1 - imp); if (s > .5) { A(a); ctx.fillStyle = d > 0 ? (imp < .5 ? C.red : '#30060f') : hexA(C.cyan, .3); ctx.beginPath(); ctx.roundRect(x - s, y - s, 2 * s, 2 * s, 8); ctx.fill(); }
+      if (d < 0) { A(a); ctx.fillStyle = C.cyan; for (let k = 0; k < 3; k++) ctx.fillRect(x - 22, y - 14 + k * 12, 44 - k * 10, 5); }
+      ctx.restore();
+      if (d > 0 && d < .4) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; dot(x, y, 70 * (1 - d / .4), C.red, a); ctx.restore(); }
+    });
+    txt('notes · index · logs · caches', 960, 790, { size: 24, w: 500, c: C.dim, al: 'center', a });
+    const bub = seg(u, .4, .6) * (1 - seg(u, 1.2, 1.4));
+    if (bub > 0) { bubble(240, 360, 'hehe… purge!', { a: a * bub, size: 28, stroke: hexA(C.red, .7), fill: 'rgba(255,77,109,0.14)' }); }
+    const tk = rv(u, 2.7, .4); rich([{ s: '10 places', size: 44, w: 800, c: C.text }, { s: '  wiped in about  ', size: 34, w: 500, c: C.dim }, { s: '2 ms', size: 44, w: 800, mono: true, c: C.cyan }], 960, 950, { a: a * tk.a, dy: tk.dy });
+  }
+  // 4. plain markdown
+  [u, a] = fr(12, 16);
+  if (a > 0) {
+    frameTitle('Your memories are plain text files.', a);
+    const zp = eio3(seg(u, .5, 2.0)), scl = Math.pow(80, zp), F = WEB.n[0], cxy = [lerp(F[0], 960, zp), lerp(F[1], 560, zp)];
+    const P = q => [cxy[0] + (q[0] - F[0]) * scl, cxy[1] + (q[1] - F[1]) * scl];
+    const webA = a * (1 - seg(u, 1.6, 2.1));
+    if (webA > 0) {
+      ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.strokeStyle = C.violet; ctx.lineWidth = 1; A(webA * .18); ctx.beginPath();
+      for (const [i, j] of WEB.e) { const p = P(WEB.n[i]), q = P(WEB.n[j]); if ((p[0] < -50 && q[0] < -50) || (p[0] > W + 50 && q[0] > W + 50)) continue; ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); }
+      ctx.stroke();
+      for (const q of WEB.n) { const p = P(q); if (p[0] < -20 || p[0] > W + 20 || p[1] < -20 || p[1] > H + 20) continue; dot(p[0], p[1], 5 + 3 * q[2], q[2] < .5 ? C.cyan : C.violet, webA * .7); }
+      ctx.restore();
+      const fp = P(F), fs = Math.min(8 * scl, 300); ctx.save(); A(webA); ctx.fillStyle = hexA(C.cyan, .25); ctx.strokeStyle = C.cyan; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(fp[0] - fs, fp[1] - fs * .7, 2 * fs, 1.4 * fs, 6); ctx.fill(); ctx.stroke(); ctx.restore();
+    }
+    const ed = seg(u, 1.8, 2.1);
+    if (ed > 0) {
+      panel(560, 380, 800, 330, a * ed, { r: 18, fill: 'rgba(6,10,22,0.95)', fill2: 'rgba(6,10,22,0.95)', glow: C.cyan });
+      txt('anna.md', 600, 430, { size: 22, w: 600, mono: true, c: C.dim, a: a * ed });
+      const L2 = 'Sam’s sister. Moved to Oslo.', L3 = 'Started a new job in March.', n = seg(u, 2.1, 3.0);
+      txt('# Anna', 600, 510, { size: 34, w: 700, mono: true, c: '#b9a4ff', a: a * ed });
+      txt(L2.slice(0, Math.floor(L2.length * clamp(n * 2))), 600, 580, { size: 30, w: 500, mono: true, a: a * ed });
+      txt(L3.slice(0, Math.floor(L3.length * clamp(n * 2 - 1))), 600, 640, { size: 30, w: 500, mono: true, a: a * ed });
+    }
+    const tk = rv(u, 3.0, .4); txt('Open them, read them, edit them, back them up.', 960, 950, { size: 40, w: 750, al: 'center', a: a * tk.a, dy: tk.dy });
+  }
+  // 5. local
+  [u, a] = fr(16, 20);
+  if (a > 0) {
+    frameTitle('It all runs on your PC.', a);
+    const la = seg(u, .1, .6);
+    ctx.save(); A(a * la); ctx.strokeStyle = '#cfd8ea'; ctx.lineWidth = 4; ctx.beginPath(); ctx.roundRect(560, 300, 800, 480, 18); ctx.stroke();
+    ctx.fillStyle = 'rgba(6,10,22,0.9)'; ctx.fill(); ctx.beginPath(); ctx.moveTo(500, 800); ctx.lineTo(1420, 800); ctx.lineTo(1480, 840); ctx.lineTo(440, 840); ctx.closePath(); ctx.stroke(); ctx.restore();
+    const wa = a * seg(u, .5, .9), wx = 1640, wy = 470;
+    ctx.save(); A(wa); ctx.strokeStyle = C.grey; ctx.lineWidth = 6; ctx.lineCap = 'round';
+    for (let k = 1; k <= 3; k++) { ctx.beginPath(); ctx.arc(wx, wy + 40, k * 28, Math.PI * 1.25, Math.PI * 1.75); ctx.stroke(); }
+    ctx.fillStyle = C.grey; ctx.beginPath(); ctx.arc(wx, wy + 40, 7, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#eaf2ff'; ctx.lineWidth = 7; ctx.beginPath(); ctx.moveTo(wx - 70, wy - 50); ctx.lineTo(wx + 70, wy + 70); ctx.stroke(); ctx.restore();
+    txt('no network needed', wx, wy + 130, { size: 26, w: 600, c: C.dim, al: 'center', a: wa });
+    const lp = seg(u, 1.0, 2.6), ready = seg(u, 2.6, 2.8);
+    txt('Loading 50,000 notes…', 960, 430, { size: 30, w: 500, mono: true, c: C.dim, al: 'center', a: a * seg(u, .9, 1.1) * (1 - ready) });
+    txt(fmt(50000 * lp), 960, 540, { size: 72, w: 800, mono: true, al: 'center', a: a * seg(u, .9, 1.1) * (1 - ready) });
+    ctx.save(); A(a * seg(u, .9, 1.1)); ctx.fillStyle = 'rgba(130,170,255,0.15)'; ctx.fillRect(660, 600, 600, 18); ctx.fillStyle = C.cyan; ctx.fillRect(660, 600, 600 * lp, 18); ctx.restore();
+    if (ready > 0) { txt('READY', 960, 530, { size: 110, w: 800, ls: 10, al: 'center', c: C.cyan, a: a * ready, glow: hexA(C.cyan, .7), gb: 40 }); txt('in 1.6 s', 960, 690, { size: 34, w: 700, mono: true, al: 'center', a: a * ready }); }
+    const tk = rv(u, 2.9, .4); txt('No GPU · no server · no database', 960, 950, { size: 40, w: 750, al: 'center', a: a * tk.a, dy: tk.dy });
+    footnote('First-time indexing: about 22 s for 50,000 notes, once.', a * seg(u, 2.9, 3.2), 1030);
+  }
+}
+
+/* ---------- 10: footprint ---------- */
+function sceneFoot(lt) {
+  header(lt, 'What it takes to run', 'A typical hosted memory setup vs. Mneme');
+  const L = 560, R = 1360, base = 860;
+  txt('Typical hosted memory', L, 290, { size: 34, w: 750, al: 'center', c: '#f1dcc4', a: rv(lt, .3).a });
+  txt('Mneme', R, 290, { size: 34, w: 750, al: 'center', c: C.cyan, a: rv(lt, .3).a });
+  const items = ['Network round trips', 'LLM calls to build memory', 'API key', 'Database', 'Server'];
+  const col = seg(lt, 4.2, 5.2), ce = eio3(col);
+  let shake = 0;
+  items.forEach((s, i) => {
+    const t0 = .6 + i * .35, d = lt - t0; if (d < 0) return;
+    const fallP = clamp(d / .35), land = base - (i + 1) * 80;
+    let y = fallP < 1 ? lerp(-100, land, fallP * fallP) : land - Math.abs(Math.sin((d - .35) * 18)) * 14 * Math.exp(-(d - .35) * 8);
+    if (fallP >= 1 && d < .55) shake = Math.max(shake, (1 - (d - .35) / .2) * 6);
+    const bw = lerp(380, 220, ce), bh = lerp(68, 68 / items.length, ce), yy = lerp(y, base - 70 + i * (68 / items.length), ce);
+    ctx.save(); A(1 - ce * .85); ctx.fillStyle = hexA(AMB[i], .14); ctx.strokeStyle = hexA(AMB[i], .8); ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(L - bw / 2, yy, bw, bh, 10); ctx.fill(); ctx.stroke(); ctx.restore();
+    if (ce < .5) txt(s, L, yy + 44, { size: 29, w: 700, al: 'center', c: '#f1dcc4', a: 1 - ce * 2 });
+    if (fallP >= 1 && d < .7) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; const r = rng(i + 5); for (let k = 0; k < 14; k++) dot(L + (r() - .5) * 420 * (d - .35) * 4, land + 68 + (r() - .5) * 20 - (d - .35) * 60 * r(), 5, AMB[i], (1 - (d - .35) / .35) * .6); ctx.restore(); }
+  });
+  const mb = rv(lt, 2.6, .5);
+  if (mb.a > 0) {
+    panel(R - 110, base - 70 + mb.dy, 220, 68, mb.a, { r: 10, glow: C.cyan, stroke: hexA(C.cyan, .7) });
+    txt('1 package', R, base - 26 + mb.dy, { size: 29, w: 750, al: 'center', c: C.cyan, a: mb.a });
+    pill(R + 130, base - 36 + mb.dy, '✓', { c: C.green, size: 22, a: mb.a });
+    txt('Python · runs inside your app', R, base + 40, { size: 22, w: 500, c: C.dim, al: 'center', a: mb.a });
+  }
+  if (ce > .9) txt('the same job', L, base + 40, { size: 22, w: 500, c: C.dim, al: 'center', a: seg(lt, 5.1, 5.5) });
+  const tk = rv(lt, 5.4); txt('Everything they need, in one small package.', 960, 975, { size: 38, w: 750, al: 'center', a: tk.a, dy: tk.dy });
+}
+
+/* ---------- 11: code ---------- */
 const CODE = [
   'from mneme import Memory',
   'mem = Memory("my-vault", user_name="Sam", assistant_name="Nova")',
@@ -874,94 +1024,95 @@ function tokens(s) {
   return out;
 }
 function sceneCode(lt) {
-  header(lt, 'Two calls per turn.', 'Python package · local HTTP + MCP servers · Rust core');
-  const ex = 330, ey = 250, ew = 1260, eh = 560;
-  const ep = rv(lt, .3, .5);
+  header(lt, 'Two lines. That’s the integration.', 'Python package · local HTTP + MCP servers · Rust core');
+  const ex = 330, ey = 250, ew = 1260, eh = 560, ep = rv(lt, .3, .5);
   panel(ex, ey + ep.dy, ew, eh, ep.a, { r: 18 });
   ['#ff5f6d', '#ffc35a', '#46ffb0'].forEach((c, i) => { ctx.save(); A(ep.a * .8); ctx.fillStyle = c; ctx.beginPath(); ctx.arc(ex + 30 + i * 24, ey + 30 + ep.dy, 7, 0, 7); ctx.fill(); ctx.restore(); });
-  txt('companion.py', ex + ew / 2, ey + 38 + ep.dy, { size: 18, w: 500, mono: true, c: C.dim, al: 'center', a: ep.a });
+  txt('companion.py', ex + ew / 2, ey + 38 + ep.dy, { size: 20, w: 500, mono: true, c: C.dim, al: 'center', a: ep.a });
   const total = CODE.reduce((a, l) => a + l.length, 0);
-  let left = Math.floor(total * seg(lt, .7, 3.6));
-  const lh = 50, x0 = ex + 48, y0 = ey + 110;
-  const hl = [[5, 4.1, '1', 'before the reply'], [7, 5.5, '2', 'after the reply']];
-  hl.forEach(([li, t0, n, lab]) => {
+  let left = Math.floor(total * seg(lt, .5, 2.6));
+  const lh = 50, x0 = ex + 48, y0 = ey + 110, dim = seg(lt, 3.0, 3.5);
+  const KEY = [5, 7];
+  [[5, 3.4, '1  before the reply'], [7, 3.9, '2  after the reply']].forEach(([li, t0, lab]) => {
     const p = eo3(seg(lt, t0, t0 + .4)); if (p <= 0) return; const y = y0 + li * lh;
     ctx.save(); A(p * .9); const g = ctx.createLinearGradient(ex, 0, ex + ew, 0); g.addColorStop(0, hexA(C.cyan, .22)); g.addColorStop(1, hexA(C.cyan, .02));
     ctx.fillStyle = g; ctx.fillRect(ex + 6, y - 34, (ew - 12) * p, 46); ctx.fillStyle = C.cyan; ctx.fillRect(ex + 6, y - 34, 4, 46); ctx.restore();
-    pill(ex + ew + 30, y - 10, n + '  ' + lab, { c: C.cyan, size: 22, a: p });
+    pill(ex + ew + 24, y - 10, lab, { c: C.cyan, size: 22, a: p });
   });
   let lastX = x0, lastY = y0;
   CODE.forEach((l, li) => {
-    if (left <= 0) return; const y = y0 + li * lh; let x = x0;
-    for (const [s, c] of tokens(l)) {
-      if (left <= 0) break; const part = s.slice(0, left); left -= part.length;
-      x += txt(part, x, y, { size: 27, w: 450, mono: true, c, a: ep.a });
-    }
-    if (l.length === 0) left -= 0;
+    if (left <= 0) return; const y = y0 + li * lh; let x = x0; const la = KEY.includes(li) ? 1 : 1 - dim * .75;
+    for (const [s, c] of tokens(l)) { if (left <= 0) break; const part = s.slice(0, left); left -= part.length; x += txt(part, x, y, { size: 27, w: 450, mono: true, c, a: ep.a * la }); }
     lastX = x; lastY = y;
   });
-  if (Math.floor(lt * 2.5) % 2 === 0 || lt < 3.6) { ctx.save(); A(ep.a); ctx.fillStyle = C.cyan; ctx.fillRect(lastX + 3, lastY - 26, 3, 34); ctx.restore(); }
-  const f = rv(lt, 6.4);
-  rich([{ s: 'Search before the reply, save after it. ', size: 30, w: 500, c: C.dim }, { s: 'That’s the whole integration.', size: 30, w: 700 }], 960, 900, { a: f.a });
+  if (lt < 2.8 && Math.floor(lt * 2.5) % 2 === 0) { ctx.save(); A(ep.a); ctx.fillStyle = C.cyan; ctx.fillRect(lastX + 3, lastY - 26, 3, 34); ctx.restore(); }
+  const f = rv(lt, 4.5);
+  rich([{ s: 'Search before the reply, save after it. ', size: 30, w: 500, c: C.dim }, { s: 'Everything else stays the same.', size: 30, w: 700 }], 960, 900, { a: f.a });
 }
 
-/* ---------- scene 8: title ---------- */
-let TITLE_PTS = null;
+/* ---------- 12: galaxy ending ---------- */
 const TITLE_FONT = `800 250px ${FONT}`;
-function titlePts() {
-  const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d');
-  g.font = TITLE_FONT; g.letterSpacing = '6px'; g.textAlign = 'center'; g.fillStyle = '#fff'; g.fillText('Mneme', 960, 640);
-  const d = g.getImageData(0, 0, W, H).data; const pts = [];
-  for (let y = 0; y < H; y += 7) for (let x = 0; x < W; x += 7) if (d[(y * W + x) * 4 + 3] > 140) pts.push([x, y]);
-  const r = rng(5); for (let i = pts.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [pts[i], pts[j]] = [pts[j], pts[i]]; }
-  return pts.slice(0, 1600).map(p => ({ tx: p[0], ty: p[1], sx: r() * W, sy: r() * H, d: r() * .35, c: r() < .6 ? C.cyan : r() < .7 ? C.violet : C.mag }));
+function drawTitle(x, y, sc, a, lt) {
+  if (a <= 0) return;
+  ctx.save(); A(a); ctx.translate(x, y); ctx.scale(sc, sc); ctx.font = TITLE_FONT; ctx.letterSpacing = '6px'; ctx.textAlign = 'center';
+  const g = ctx.createLinearGradient(-320, 0, 320, 0); g.addColorStop(0, '#9ff6ff'); g.addColorStop(.45, C.cyan); g.addColorStop(.8, C.violet); g.addColorStop(1, C.mag);
+  ctx.shadowColor = hexA(C.cyan, .55); ctx.shadowBlur = 60; ctx.fillStyle = g; ctx.fillText('Mneme', 0, 0);
+  ctx.shadowBlur = 0; ctx.globalCompositeOperation = 'lighter';
+  const sx = -560 + ((lt * 520) % 1700); const sg = ctx.createLinearGradient(sx, 0, sx + 220, 0);
+  sg.addColorStop(0, 'rgba(255,255,255,0)'); sg.addColorStop(.5, 'rgba(255,255,255,0.5)'); sg.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sg; ctx.fillText('Mneme', 0, 0); ctx.restore();
 }
-function sceneTitle(lt) {
-  const cam = { yaw: .2 + lt * .04, pitch: .5, dist: 2600, f: 1100, cx: 960, cy: 560 };
-  drawField(lt, cam, { build: 1, dim: .4, a: .45 * seg(lt, 0, 1.2) });
-  if (!TITLE_PTS) TITLE_PTS = titlePts();
-  const solid = eo3(seg(lt, 1.9, 2.8));
+function sceneEnd(lt) {
+  const cam = endCam(Math.min(lt, 6) + Math.max(0, lt - 6) * .3), far = seg(lt, 2.0, 4.0), fly = seg(lt, 6.0, 7.2);
+  const gA = 1 - fly * .65;
+  drawField(lt, cam, { a: (1 - far * .4) * gA, minR: lerp(0, 1.1, far), noPlanes: far > .6 });
   ctx.save(); ctx.globalCompositeOperation = 'lighter';
-  for (const p of TITLE_PTS) {
-    const e = eio3(seg(lt, .1 + p.d, 1.7 + p.d));
-    const x = lerp(p.sx, p.tx, e), y = lerp(p.sy, p.ty, e) + Math.sin(lt * 3 + p.sx) * 2 * (1 - solid);
-    dot(x, y, 6, p.c, (.25 + .75 * e) * (1 - solid * .85));
-  }
+  const ga = seg(lt, 1.0, 2.8) * gA;
+  if (ga > 0) for (const p of GAL.pts) { const q = proj(p, cam); if (q[0] < -20 || q[0] > W + 20 || q[1] < -20 || q[1] > H + 20) continue; dot(q[0], q[1], clamp((p[3] === 3 ? 160 : 300) * q[2], 1.1, 7), GCOL[p[3]], ga * (p[3] === 3 ? .35 : .75) * (.6 + .4 * p[4])); }
   ctx.restore();
-  // ripple from the mascot at landing
-  const rp = seg(lt, 1.0, 3.0);
-  if (rp > 0 && rp < 1) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; A((1 - rp) * .6); ctx.strokeStyle = C.cyan; ctx.lineWidth = 3; ctx.beginPath(); ctx.ellipse(960, 330, rp * 1100, rp * 500, 0, 0, 7); ctx.stroke(); ctx.restore(); }
-  if (solid > 0) {
-    ctx.save(); A(solid); ctx.font = TITLE_FONT; ctx.letterSpacing = '6px'; ctx.textAlign = 'center';
-    const g = ctx.createLinearGradient(640, 0, 1280, 0); g.addColorStop(0, '#9ff6ff'); g.addColorStop(.45, C.cyan); g.addColorStop(.8, C.violet); g.addColorStop(1, C.mag);
-    ctx.shadowColor = hexA(C.cyan, .55); ctx.shadowBlur = 60; ctx.fillStyle = g; ctx.fillText('Mneme', 960, 640);
-    ctx.shadowBlur = 0; ctx.globalCompositeOperation = 'lighter';
-    const sx = 400 + ((lt - 2) * 520) % 1700; const sg = ctx.createLinearGradient(sx, 0, sx + 220, 0);
-    sg.addColorStop(0, 'rgba(255,255,255,0)'); sg.addColorStop(.5, 'rgba(255,255,255,0.5)'); sg.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = sg; ctx.fillText('Mneme', 960, 640); ctx.restore();
+  const an = endAnchor(lt);
+  // the title sits in the cluster like a memory
+  const la = seg(lt, .3, .9) * (1 - seg(lt, 2.2, 3.0));
+  if (la > 0) { panel(an[0] + 50, an[1] - 30, 190, 56, la, { r: 10, glow: C.cyan }); txt('Mneme', an[0] + 145, an[1] + 10, { size: 30, w: 800, al: 'center', c: C.cyan, a: la }); }
+  // user asks
+  const ub = rv(lt, 4.2, .5), ubOut = 1 - seg(lt, 8.0, 8.6);
+  if (ub.a > 0) { txt('YOU', END_BUBBLE[0] + 160, END_BUBBLE[1] - 50, { size: 18, w: 700, ls: 3, c: C.dim, al: 'right', a: ub.a * ubOut }); bubble(END_BUBBLE[0] + 160, END_BUBBLE[1] + ub.dy * .5, 'What was that memory thing called?', { right: true, a: ub.a * ubOut, size: 28 }); }
+  // the path out of the cluster lights up, fast
+  const pth = eio3(seg(lt, 5.2, 5.6)), pa = seg(lt, 5.2, 5.3) * (1 - seg(lt, 7.6, 8.4));
+  if (pa > 0) {
+    const A0 = [an[0], an[1]], Cc = [END_BUBBLE[0] - 120, END_BUBBLE[1] - 260], B = END_LAND;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
+    for (const [lw, al] of [[14, .15], [4, .8]]) { A(pa * al); ctx.strokeStyle = C.cyan; ctx.lineWidth = lw; ctx.beginPath(); for (let i = 0; i <= 60; i++) { const p = qb(A0, Cc, B, pth * i / 60); i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); } ctx.stroke(); }
+    const hp = qb(A0, Cc, B, pth); dot(hp[0], hp[1], 40, '#ffffff', pa * (1 - seg(lt, 5.6, 6.0)));
+    ctx.restore();
   }
-  const t1 = rv(lt, 2.7, .7), t2 = rv(lt, 3.5, .7);
+  // the title flies along with the mascot and lands in front of the user
+  if (fly > 0) {
+    const u = eio3(fly), p = qb([an[0] + 145, an[1]], [END_BUBBLE[0] - 120, END_BUBBLE[1] - 200], [960, 640], u);
+    drawTitle(p[0], p[1], lerp(.12, 1, u), Math.min(1, fly * 3), lt);
+  }
+  const t1 = rv(lt, 8.0, .7), t2 = rv(lt, 8.8, .7);
   txt('Memory your companion can trust. Local. Instant.', 960, 745, { size: 44, w: 500, al: 'center', a: t1.a, dy: t1.dy });
-  txt('Rust core  ·  Python package  ·  local HTTP + MCP servers', 960, 815, { size: 24, w: 600, ls: 2, al: 'center', c: C.dim, a: t2.a, dy: t2.dy });
-  footnote('Sources for competitor figures: Mem0 paper, arxiv.org/abs/2504.19413 · Zep blog, “Is Mem0 Really SOTA in Agent Memory?” (blog.getzep.com). Mneme figures: own measurements.', seg(lt, 4.2, 4.8), 1045);
+  txt(CTA_LINE, 960, 815, { size: 28, w: 600, ls: 2, al: 'center', c: C.cyan, a: t2.a, dy: t2.dy });
+  footnote('Competitor figures: Mem0 paper (arxiv.org/abs/2504.19413) · Zep blog, “Is Mem0 Really SOTA in Agent Memory?” (blog.getzep.com). Mneme figures: own measurements.', seg(lt, 9.4, 10), 1045);
 }
 
 /* ---------- timeline ---------- */
 const SCENES = [
-  { a: S.hook, b: 9.5, f: sceneHook },
-  { a: S.speed, b: 22.4, f: sceneSpeed },
-  { a: S.loco, b: S.tok + .5, f: sceneLoco },
-  { a: S.tok, b: S.gains + .5, f: sceneTok },
-  { a: S.gains, b: S.live + .5, f: sceneGains },
-  { a: S.live, b: S.comp + .5, f: sceneLive },
-  { a: S.comp, b: S.acc + .5, f: sceneComp },
-  { a: S.acc, b: S.foot + .5, f: sceneAcc },
-  { a: S.foot, b: S.trust + .5, f: sceneFoot },
-  { a: S.trust, b: S.code + .5, f: sceneTrust },
-  { a: S.code, b: S.title + .5, f: sceneCode },
-  { a: S.title, b: DUR + 1, f: sceneTitle }];
+  { a: S.hook, b: S.speed + .5, f: sceneHook },
+  { a: S.speed, b: S.live + .5, f: sceneSpeed },
+  { a: S.live, b: S.acc + .5, f: sceneLive },
+  { a: S.acc, b: S.tok + .5, f: sceneAcc },
+  { a: S.tok, b: S.lat + .5, f: sceneTok },
+  { a: S.lat, b: S.cacc + .5, f: sceneLat },
+  { a: S.cacc, b: S.rel + .5, f: sceneCacc },
+  { a: S.rel, b: S.trust + .5, f: sceneRel },
+  { a: S.trust, b: S.foot + .5, f: sceneTrust },
+  { a: S.foot, b: S.code + .5, f: sceneFoot },
+  { a: S.code, b: S.end + .5, f: sceneCode },
+  { a: S.end, b: DUR + 1, f: sceneEnd }];
 function renderFrame(t) {
-  ctx = cv.getContext('2d');
+  ctx = cv.getContext('2d'); ctx.setTransform(1, 0, 0, 1, 0, 0);
   drawBg(t);
   for (const s of SCENES) {
     if (t < s.a || t > s.b) continue;
@@ -976,13 +1127,13 @@ function renderFrame(t) {
 }
 window.renderFrame = renderFrame;
 
-/* ---------- scene index (used by review mode) ---------- */
+/* ---------- scene index (review mode) ---------- */
 const REVIEW_SCENES = [
-  ['Hook: the companion forgets', S.hook], ['Speed: 100,000 memories, 3.6 ms', S.speed], ['LoCoMo accuracy + retrieval', S.loco],
-  ['Token efficiency', S.tok], ['Before → after gains', S.gains], ['Live companion test', S.live],
-  ['Competitors: search latency', S.comp], ['Competitors: accuracy vs own baseline', S.acc], ['Footprint vs Mem0 / Zep', S.foot],
-  ['Built to be trusted', S.trust], ['Two calls per turn', S.code], ['Title card', S.title]];
-const sceneEnd = i => i + 1 < REVIEW_SCENES.length ? REVIEW_SCENES[i + 1][1] : DUR;
+  ['Hook: the companion forgets', S.hook], ['Speed: right memory in 3.6 ms', S.speed], ['Live companion test', S.live],
+  ['Accuracy: just as accurate', S.acc], ['Reading per question vs competitors', S.tok], ['Search latency vs competitors', S.lat],
+  ['Accuracy vs own baseline (competitors)', S.cacc], ['Faster every release', S.rel], ['Trust: five frames', S.trust],
+  ['Footprint', S.foot], ['Two lines of code', S.code], ['Galaxy ending + title', S.end]];
+const sceneEndT = i => i + 1 < REVIEW_SCENES.length ? REVIEW_SCENES[i + 1][1] : DUR;
 const sceneAt = t => { let i = 0; while (i + 1 < REVIEW_SCENES.length && REVIEW_SCENES[i + 1][1] <= t + 1e-6) i++; return i; };
 const mmss = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + (s < 10 ? '0' : '') + s.toFixed(1); };
 
@@ -1004,7 +1155,7 @@ function startReview() {
     #rv .box{background:rgba(6,10,22,.82);border:1px solid rgba(130,170,255,.25);border-radius:10px;backdrop-filter:blur(6px);pointer-events:auto}
     #rvLabel{position:absolute;left:14px;top:12px;padding:8px 14px;font-size:16px;font-weight:600}
     #rvLabel small{display:block;font-weight:400;color:#8391ad;font-size:13px}
-    #rvList{position:absolute;right:14px;top:12px;width:300px;max-height:calc(100vh - 140px);overflow:auto;padding:6px}
+    #rvList{position:absolute;right:14px;top:12px;width:310px;max-height:calc(100vh - 140px);overflow:auto;padding:6px}
     #rvList button{display:flex;width:100%;gap:8px;align-items:baseline;text-align:left;background:none;border:0;color:#cfd8ea;padding:6px 8px;border-radius:6px;cursor:pointer;font:inherit}
     #rvList button:hover{background:rgba(62,232,255,.10)}
     #rvList button.on{background:rgba(62,232,255,.18);color:#fff}
@@ -1040,13 +1191,13 @@ function startReview() {
   const track = $('#rvTrack');
   REVIEW_SCENES.forEach(([name, a], i) => {
     const mk = document.createElement('div'); mk.className = 'mk'; mk.style.left = (a / DUR * 100) + '%'; mk.innerHTML = `<i>${i + 1}</i>`; track.appendChild(mk);
-    const b = document.createElement('button'); b.innerHTML = `<b>${i + 1}</b><span>${name}</span><span class="tm">${mmss(a)}–${mmss(sceneEnd(i))}</span>`;
+    const b = document.createElement('button'); b.innerHTML = `<b>${i + 1}</b><span>${name}</span><span class="tm">${mmss(a)}–${mmss(sceneEndT(i))}</span>`;
     b.onclick = () => { st.t = a; st.playing = true; }; $('#rvList').appendChild(b);
   });
   const go = i => { i = Math.max(0, Math.min(REVIEW_SCENES.length - 1, i)); st.t = REVIEW_SCENES[i][1]; st.playing = true; };
   const act = (a, v) => {
     const i = sceneAt(st.t);
-    if (a === 'play') { if (!st.playing && st.t >= sceneEnd(i) - .02 && i + 1 < REVIEW_SCENES.length) go(i + 1); else if (!st.playing && st.t >= DUR - .02) go(0); else st.playing = !st.playing; }
+    if (a === 'play') { if (!st.playing && st.t >= sceneEndT(i) - .02 && i + 1 < REVIEW_SCENES.length) go(i + 1); else if (!st.playing && st.t >= DUR - .02) go(0); else st.playing = !st.playing; }
     if (a === 'next') go(i + 1);
     if (a === 'prev') go(st.t - REVIEW_SCENES[i][1] > 1 ? i : i - 1);
     if (a === 'home') go(0);
@@ -1068,7 +1219,7 @@ function startReview() {
   const tick = now => {
     const dt = Math.min(.1, (now - st.last) / 1000) * st.speed; st.last = now;
     if (st.playing && !drag) {
-      const i = sceneAt(st.t), end = sceneEnd(i); let nt = st.t + dt;
+      const i = sceneAt(st.t), end = sceneEndT(i); let nt = st.t + dt;
       if (st.loop && nt >= end) nt = REVIEW_SCENES[i][1];
       else if (st.stopAtEnd && nt >= end) { nt = end - .001; st.playing = false; }
       if (nt >= DUR) { nt = DUR - .001; st.playing = false; }
@@ -1076,7 +1227,7 @@ function startReview() {
     }
     renderFrame(st.t);
     const i = sceneAt(st.t);
-    $('#rvLabel').innerHTML = `Scene ${i + 1} / ${REVIEW_SCENES.length}: ${REVIEW_SCENES[i][0]} (${mmss(REVIEW_SCENES[i][1])}–${mmss(sceneEnd(i))})<small>${st.playing ? 'playing' : (st.t >= sceneEnd(i) - .02 ? 'held at scene end, press → for next' : 'paused')} · ${st.speed}× · t = ${st.t.toFixed(2)} s</small>`;
+    $('#rvLabel').innerHTML = `Scene ${i + 1} / ${REVIEW_SCENES.length}: ${REVIEW_SCENES[i][0]} (${mmss(REVIEW_SCENES[i][1])}–${mmss(sceneEndT(i))})<small>${st.playing ? 'playing' : (st.t >= sceneEndT(i) - .02 ? 'held at scene end, press → for next' : 'paused')} · ${st.speed}× · t = ${st.t.toFixed(2)} s</small>`;
     $('#rvTime').textContent = mmss(st.t) + ' / ' + mmss(DUR);
     const pct = (st.t / DUR * 100) + '%'; $('#rvTrack .fill').style.width = pct; $('#rvTrack .head').style.left = pct;
     root.querySelectorAll('#rvList button').forEach((b, j) => b.classList.toggle('on', j === i));
