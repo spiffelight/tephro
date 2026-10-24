@@ -120,7 +120,16 @@ pub struct Note {
     pub body: String,
     /// Where the note lives in the vault, when it has a file.
     pub path: Option<PathBuf>,
+    /// Frontmatter keys Mneme doesn't use (Obsidian's `cssclasses`, `publish`, a user's
+    /// own fields), kept so rewriting a note never drops them.
+    pub extra: Mapping,
 }
+
+/// Frontmatter keys Mneme reads itself; everything else goes to `Note::extra`.
+const KNOWN_KEYS: [&str; 19] = [
+    "id", "title", "type", "source", "confidence", "entities", "aliases", "slot", "event_time", "created", "valid_from",
+    "valid_to", "supersedes", "superseded_by", "contradicts", "op_id", "about_turn", "tags", "path",
+];
 
 impl Note {
     pub fn new(id: impl Into<String>, title: impl Into<String>, body: impl Into<String>) -> Self {
@@ -145,6 +154,7 @@ impl Note {
             tags: Vec::new(),
             body: body.into(),
             path: None,
+            extra: Mapping::new(),
         }
     }
 
@@ -209,7 +219,12 @@ impl Note {
         if !self.tags.is_empty() {
             put("tags", list(&self.tags));
         }
-        let fm = serde_yaml::to_string(&Value::Mapping(m))?;
+        for (k, v) in &self.extra {
+            if !m.contains_key(k) {
+                m.insert(k.clone(), v.clone());
+            }
+        }
+        let fm =serde_yaml::to_string(&Value::Mapping(m))?;
         Ok(format!("---\n{}---\n{}\n", fm, self.body.trim_end()))
     }
 
@@ -339,6 +354,7 @@ pub fn parse_note(text: &str, path: Option<&Path>, fallback_id: &str) -> Note {
     note.op_id = get_str(&m, "op_id");
     note.about_turn = get_str(&m, "about_turn");
     note.path = path.map(Path::to_path_buf);
+    note.extra = m.into_iter().filter(|(k, _)| !k.as_str().is_some_and(|k| KNOWN_KEYS.contains(&k))).collect();
     note
 }
 

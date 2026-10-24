@@ -192,6 +192,42 @@ Memory*, [arXiv:2504.19413](https://arxiv.org/abs/2504.19413) (GPT-4o-mini reade
 - **Caveats:** the reader and the judge are the same model family, and absolute LoCoMo
   scores are not comparable across papers that use different readers and judges.
 
+## Obsidian
+
+Point Mneme at your Obsidian vault and it works. When the folder contains `.obsidian/`,
+Mneme switches to Obsidian mode by itself (force it with `Config.obsidian`). In that mode:
+
+- **Your notes are never rewritten.**
+  - When a memory replaces one of your notes, the "superseded" mark is kept in
+    `.mneme/marks.json`, not in your file.
+  - Unknown frontmatter keys are always preserved, in any vault.
+- **Mneme's own notes go in one folder,** `Mneme/` (chat transcripts, saved facts), so your
+  folders stay as they were. It's configurable as `Config.mneme_folder`.
+- **Links and embeds become plain words for search:** `[[Note|shown text]]` becomes the
+  shown text, and `![[photo.png]]` becomes "(image: photo)".
+- **Results show what a note connects to:** `links` (linked notes with ids, to `get`) and
+  `attachments` (vault paths of embedded images or PDFs, for a model that can open them).
+  Mneme finds attachments; it doesn't try to read them.
+- **`forget` on one of your notes moves it to Obsidian's `.trash`,** where you can restore
+  it. Mneme's own notes are deleted for real.
+- **Edits you make in Obsidian** are picked up in milliseconds through the file watcher.
+- **Aliases and tags:** `aliases:` frontmatter is matched as alternative names, and tags
+  are searchable.
+
+Tested on Obsidian's own help vault (179 notes, 1,687 links, 350 embeds), with 80 casual
+questions written by DeepSeek:
+
+| | Right note first | In top 5 | In top 10 | Search |
+|---|---|---|---|---|
+| Plain Markdown mode | 47.5% | 77.5% | 83.8% | 0.25 ms |
+| Obsidian mode | 48.7% | 78.7% | 86.3% | 0.44 ms |
+
+- **Ranking:** about the same in both modes; the difference is within noise for 80
+  questions.
+- **What results carry:** in Obsidian mode, every top result comes with its linked notes,
+  and 45% come with attachment paths.
+- **Load:** the vault opens in under 0.5 s the first time.
+
 ## How memory is stored
 
 A vault is a folder:

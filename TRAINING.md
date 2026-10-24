@@ -672,6 +672,35 @@ turns. `mneme export-pick` / `mneme score-pick`.
     should pass `k=16..20`.
 - **Not yet tried:** mixing facts and transcript in fixed shares.
 
+### Obsidian mode (2026-10-24)
+
+**Built:**
+
+- **Detection:** auto-detected by `.obsidian/`.
+- **Indexed text:** cleaned of Obsidian syntax (`[[a|b]]` becomes b, embeds become
+  "(image: name)"), with aliases and tags added. The index records are keyed `+obsidian`.
+- **Results:** carry `links` (resolved by file name or title) and `attachments` (resolved
+  by file name anywhere in the vault).
+- **Writes:** Mneme's own notes go under `Mneme/`. Marks on the user's notes go to
+  `.mneme/marks.json`, and `forget` moves the user's notes to `.trash`.
+- **Frontmatter:** unknown keys are preserved on every rewrite, in all modes.
+
+**Test:** `eval/obsidian_eval.py` on the Obsidian Help vault (English, 179 notes, 1,687
+wikilinks, 350 embeds), with 80 DeepSeek-written casual questions, each answered by one
+note.
+
+| Mode | R@1 | R@5 | R@10 | MRR |
+|---|---|---|---|---|
+| Plain | 0.475 | 0.775 | 0.838 | 0.602 |
+| Obsidian | 0.487 | 0.787 | 0.863 | 0.621 |
+
+- **Ranking:** equal within noise. Search p50 is 0.25 vs 0.44 ms (links and attachments
+  are resolved per result), and the first open takes under 0.5 s.
+- **Results:** 100% of top results carry linked notes, and 42–45% carry attachments.
+- **Tried and dropped:** anchor text, meaning the words other notes use when they link to a
+  note, added to its indexed text. R@1 went 0.487 → 0.463 (noise to slightly worse), and
+  hub notes such as Settings collect many unrelated anchors. Removed.
+
 ---
 
 ## 9. Open decisions

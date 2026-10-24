@@ -19,3 +19,4 @@ python/target/
 __pycache__/
 *.pyc
 .venv/
+datasets/obsidian-help/

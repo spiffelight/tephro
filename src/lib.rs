@@ -15,6 +15,7 @@ pub mod index;
 pub mod juliette;
 pub mod memory;
 pub mod note;
+pub mod obsidian;
 pub mod reclog;
 pub mod store;
 pub mod text;
