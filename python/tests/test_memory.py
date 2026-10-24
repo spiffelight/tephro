@@ -1,0 +1,82 @@
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from mneme import Memory, MnemeError
+
+MODEL = Path(__file__).resolve().parents[2] / "models" / "potion-base-8M"
+
+
+@pytest.fixture
+def mem(tmp_path):
+    m = Memory(tmp_path / "vault", model=MODEL if MODEL.exists() else None, user_name="Sam", assistant_name="Nova")
+    yield m
+    m.close()
+
+
+def fake_llm(answer):
+    calls = []
+
+    def llm(prompt):
+        calls.append(prompt)
+        return answer
+
+    llm.calls = calls
+    return llm
+
+
+def test_remember_then_context_finds_it(mem):
+    r = mem.remember("Dog", "Sam's dog is a beagle called Pixel.", type="fact")
+    ctx = mem.context("c1", [{"role": "user", "content": "Pixel chewed my shoe again"}])
+    assert r["id"] in ctx.block
+    assert ctx.items and ctx.items[0]["id"] == r["id"]
+
+
+def test_after_turn_logs_and_extracts(mem):
+    llm = fake_llm(json.dumps({"memories": [{"title": "Sister", "body": "Sam's sister Anna lives in Oslo.", "type": "fact"}]}))
+    out = mem.after_turn("c1", "My sister Anna lives in Oslo", "Oh nice, Oslo is lovely!", llm=llm)
+    assert out["stored"][0]["result"]["relation"] == "new"
+    assert "Anna lives in Oslo" in llm.calls[0]
+    hits = mem.recall("where does Anna live")["items"]
+    assert any("Oslo" in h["text"] for h in hits)
+
+
+def test_bad_llm_answer_is_skipped(mem):
+    out = mem.after_turn("c1", "hi", "hello", llm=fake_llm("I can't do JSON today"))
+    assert out["stored"] == []
+
+
+def test_tool_calls_round_trip(mem):
+    tools = mem.tools()
+    assert {t["function"]["name"] for t in tools} >= {"recall", "remember", "forget", "get", "feedback"}
+    saved = json.loads(mem.handle_tool_call("remember", '{"title": "Tea", "body": "Sam drinks rooibos."}'))
+    found = json.loads(mem.handle_tool_call("recall", {"query": "what tea"}, conv="c1"))
+    assert found["items"][0]["id"] == saved["id"]
+    assert "error" in json.loads(mem.handle_tool_call("forget", {"id": "no-such-id"}))
+
+
+def test_chat_log_survives_reopen(tmp_path):
+    vault = tmp_path / "v"
+    model = MODEL if MODEL.exists() else None
+    with Memory(vault, model=model, user_name="Sam") as m:
+        m.log("c1", [("user", "We adopted a hedgehog named Spike today!"), ("assistant", "Spike! Tell me everything.")])
+    with Memory(vault, model=model) as m:
+        hits = m.recall("hedgehog Spike")["items"]
+        assert hits and hits[0]["source"] == "transcript"
+        assert "Sam: We adopted" in m.get(hits[0]["id"])[0]["text"]
+
+
+def test_vault_opens_once(tmp_path):
+    model = MODEL if MODEL.exists() else None
+    with Memory(tmp_path / "v", model=model):
+        with pytest.raises(RuntimeError):
+            Memory(tmp_path / "v", model=model)
+
+
+def test_closed_memory_refuses(tmp_path):
+    m = Memory(tmp_path / "v", model=MODEL if MODEL.exists() else None)
+    m.close()
+    with pytest.raises(MnemeError):
+        m.stats()
