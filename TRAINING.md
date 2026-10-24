@@ -617,6 +617,54 @@ turns. `mneme export-pick` / `mneme score-pick`.
     model sometimes read full notes with `get`, so "invented" is overcounted.
   - One run per design, so differences of a few points are noise.
 
+### Companion layer and public benchmark (2026-10-24)
+
+**Built:**
+
+- **Chat-log memory:** `log_turn` buffers turns and writes about 800-character transcript
+  notes (`source: transcript`, dated by their turns, under `chat/`). The buffer survives a
+  crash in `.mneme/log-buffer.json`.
+- **Shared `api` module:** `context` builds the per-turn prompt block and leaves out the
+  live conversation's own transcript. `extract_prompt` and `apply_extraction` let the
+  host's LLM save durable facts; writes are deduplicated by op_id, and a made-up
+  `supersedes` id falls back to a new memory.
+- **Front ends:** the local HTTP server, a PyO3 Python package (`Memory.context` /
+  `after_turn` / `tools` / `handle_tool_call`), and an example companion.
+
+**LoCoMo** (`eval/locomo.py`, all 10 conversations):
+
+- **Setup:** 5,882 turns logged through the Python package with session dates, then 300
+  stratified category 1–4 questions. The reader is DeepSeek; a separate DeepSeek call
+  judged each answer.
+
+| Reader context | Accuracy | Cat 1 multi-hop | Cat 2 temporal | Cat 3 open | Cat 4 single-hop | Tokens |
+|---|---|---|---|---|---|---|
+| Mneme, top 10 transcript | **0.797** | 0.564 | 0.778 | 0.500 | 0.915 | 2,572 |
+| Mneme, transcript + extracted facts | 0.780 | 0.600 | 0.794 | 0.500 | 0.866 | **639** |
+| Full conversation | 0.783 | 0.655 | 0.635 | 0.500 | 0.915 | 21,183 |
+| BM25, top 10 (dated chunks) | 0.773 | 0.582 | 0.746 | 0.333 | 0.896 | 2,322 |
+
+- **Retrieval** of the evidence turns (all 1,536 questions), Mneme vs BM25:
+  - top 1: 0.520 vs 0.539
+  - top 5: 0.827 vs 0.795
+  - top 10: 0.892 vs 0.862
+- **Recall latency:** 0.18 / 0.28 ms (p50 / p95). About 106 chunks per conversation.
+- **Extraction** stored facts from both speakers, one call per side per session.
+
+**Reading:**
+
+- **Accuracy:** the four accuracy rows are within sampling noise of each other (±4.6
+  points at n=300).
+- **Tokens:** Mneme matches the full conversation at 8× fewer prompt tokens, or 33× with
+  extracted facts.
+- **Time questions:** it is clearly better than the full conversation on temporal
+  questions (0.78 vs 0.64), because dated memories beat one long undated-feeling context.
+- **Multi-hop** is the weak spot: top-10 chunks miss one of several evidence turns.
+- **Fairness fix:** the first BM25 run had undated chunks (0.683). After giving it the same
+  date prefix it scores 0.773, and that is the number reported.
+- **Not yet tried:** more chunks for multi-hop questions (k=20) and mixing facts and
+  transcript in fixed shares.
+
 ---
 
 ## 9. Open decisions

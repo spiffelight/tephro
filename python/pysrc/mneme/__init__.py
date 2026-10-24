@@ -88,6 +88,11 @@ class Context:
         return self.block
 
 
+def _now() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
 def _turns(messages: Iterable[Any]) -> list:
     """Accept OpenAI-style dicts, {"role", "text"} dicts, or (role, text) pairs; keep user/assistant turns."""
     out = []
@@ -117,6 +122,8 @@ class Memory:
                  user_name: str = "User", assistant_name: str = "Assistant", watch: bool = True):
         self._core = Core(str(vault), str(ensure_model(model)), user_name, assistant_name, watch)
         self.vault = Path(vault)
+        self.user_name, self.assistant_name = user_name, assistant_name
+        self._conv_start: dict = {}
         self._since_extract: dict = {}
 
     # -- plumbing -------------------------------------------------------------
@@ -141,13 +148,20 @@ class Memory:
     def context(self, conv: str, messages: Iterable[Any], k: int = 8, as_of: Optional[str] = None,
                 context_since: Optional[str] = None) -> Context:
         """Search memory for the latest user message (with the turns before it as context).
-        Returns a `Context` whose `.block` goes in the system prompt for this turn."""
+        Returns a `Context` whose `.block` goes in the system prompt for this turn.
+        `context_since` (ISO time) is when the turns the model still sees began; by default
+        the first time this process saw `conv`. Transcript from after it is left out."""
+        if context_since is None and as_of is None:
+            context_since = self._conv_start.setdefault(conv, _now())
         r = self.call("context", conv=conv, turns=_turns(messages)[-3:], k=k, as_of=as_of, context_since=context_since)
         return Context(r["block"], r["turn_id"], r["status"], r["none_p"], r["items"])
 
     def log(self, conv: str, messages: Iterable[Any]) -> list:
         """Add chat turns to the conversation's transcript memory. Returns ids of notes written."""
-        return self.call("log", conv=conv, turns=_turns(messages))["written"]
+        turns = _turns(messages)
+        if turns:
+            self._conv_start.setdefault(conv, turns[0].get("at") or _now())
+        return self.call("log", conv=conv, turns=turns)["written"]
 
     def after_turn(self, conv: str, user: str, assistant: str, llm: Optional[Callable[[str], str]] = None,
                    extract_every: int = 1, window: int = 6, at: Optional[str] = None) -> dict:
@@ -167,10 +181,11 @@ class Memory:
     def extract(self, messages: Iterable[Any], llm: Callable[[str], str], max: int = 5, as_of: Optional[str] = None) -> list:
         """Have `llm` pick memories worth keeping from `messages` and store them
         (deduplicated; updates supersede the old version). Returns what was stored."""
-        prompt = self.call("extract_prompt", turns=_turns(messages), max=max, as_of=as_of)["prompt"]
+        prompt = self.call("extract_prompt", turns=_turns(messages), max=max, as_of=as_of,
+                           user_name=self.user_name, assistant_name=self.assistant_name)["prompt"]
         answer = llm(prompt)
         try:
-            return self.call("apply_extraction", answer=answer)["stored"]
+            return self.call("apply_extraction", answer=answer, as_of=as_of)["stored"]
         except MnemeError:
             return []  # the LLM did not answer with JSON; skip this turn
 

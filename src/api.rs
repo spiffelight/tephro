@@ -257,7 +257,9 @@ fn resolve_opts(a: &Value) -> QueryOpts {
 /// used the right memory 75–80% of the time instead of 42%).
 fn context(m: &mut Mneme, a: &Value) -> Result<Value> {
     let conv = a["conv"].as_str().context("conv is required")?;
-    let r = m.resolve(conv, &turns(a)?, &resolve_opts(a));
+    let mut r = m.resolve(conv, &turns(a)?, &resolve_opts(a));
+    // Transcript of the live conversation is already in the model's history.
+    r.items.retain(|it| !(it.in_context && it.source == Source::Transcript.as_str()));
     let mut block = format!(
         "# Memory for this turn\nMneme searched long-term memory for this message (turn_id {}, status {}, none_p {:.2}). \
 These are candidates, not facts about this turn: use one only if it is clearly what the user means; \
@@ -292,7 +294,7 @@ const EXTRACT: &str = r#"You maintain the long-term memory of an AI companion. R
 
 Save only durable things the user would expect a close friend to remember: facts about the user and the people, pets and places in their life; plans and dates; preferences and dislikes; important events and how they felt about them; things the user asked the companion to remember. Do not save small talk, the companion's own lines, things only true for this moment, or anything already in the existing memories below (unless it changed).
 
-If a turn corrects or updates an existing memory, write the new version and set "supersedes" to that memory's id. Write each memory in plain third person ("The user's sister Anna ..."), keep names exactly as the user wrote them, and include dates when known (today is {today}). At most {max} memories; return an empty list if nothing qualifies.
+The user is {user}; the companion is {assistant}. If a turn corrects or updates an existing memory, write the new version and set "supersedes" to that memory's id. Write each memory in plain third person using names ("{user}'s sister Anna ..."), keep names exactly as written, and turn relative dates into absolute ones (the conversation happened on {today}: "yesterday" becomes the day before). At most {max} memories; return an empty list if nothing qualifies.
 
 Existing memories that may be related:
 {existing}
@@ -301,14 +303,15 @@ Latest turns:
 {turns}
 
 Answer with JSON only:
-{"memories": [{"title": "short title", "body": "one to three sentences", "type": "fact | preference | episode | entity", "source": "user_stated | inferred", "supersedes": "id or empty", "aliases": []}]}"#;
+{"memories": [{"title": "short title", "body": "one to three sentences", "type": "fact | preference | episode | entity", "source": "user_stated | inferred", "when": "YYYY-MM-DD if it is about a dated event, else empty", "supersedes": "id or empty", "aliases": []}]}"#;
 
 /// Host operation: the prompt that asks the host's LLM which memories to save from the
 /// last turns, with possibly related existing memories so it can mark updates.
 fn extract_prompt(m: &mut Mneme, a: &Value) -> Result<Value> {
     let ts = turns(a)?;
     let query: String = ts.iter().filter(|t| t.role == Role::User).map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n");
-    let opts = QueryOpts { k: 6, now: at(a, "as_of"), as_of: at(a, "as_of"), ..Default::default() };
+    // Search all current memory (not `as_of`): facts saved during a replay are dated now.
+    let opts = QueryOpts { k: 6, ..Default::default() };
     let r = m.recall(&query, &opts);
     let existing: Vec<String> = r
         .items
@@ -316,10 +319,14 @@ fn extract_prompt(m: &mut Mneme, a: &Value) -> Result<Value> {
         .filter(|it| it.source != Source::Transcript.as_str())
         .map(|it| format!("- {}: {}: {}", it.id, it.title, text::snippet(&it.text, 220)))
         .collect();
-    let name = |r: Role| if r == Role::User { "User" } else { "Companion" };
+    let user = a["user_name"].as_str().unwrap_or("the user");
+    let assistant = a["assistant_name"].as_str().unwrap_or("the companion");
+    let name = |r: Role| if r == Role::User { a["user_name"].as_str().unwrap_or("User") } else { a["assistant_name"].as_str().unwrap_or("Companion") };
     let turns_text = ts.iter().map(|t| format!("{}: {}", name(t.role), t.text)).collect::<Vec<_>>().join("\n\n");
     let today = at(a, "as_of").unwrap_or_else(Utc::now).format("%Y-%m-%d").to_string();
     let prompt = EXTRACT
+        .replace("{user}", user)
+        .replace("{assistant}", assistant)
         .replace("{today}", &today)
         .replace("{max}", &a["max"].as_u64().unwrap_or(5).to_string())
         .replace("{existing}", &if existing.is_empty() { "(none)".to_string() } else { existing.join("\n") })
@@ -345,6 +352,13 @@ fn apply_extraction(m: &mut Mneme, a: &Value) -> Result<Value> {
         args["op_id"] = json!(format!("x-{:016x}", crate::embed::fnv1a(format!("{title}\n{body}").as_bytes())));
         if let Some(t) = a["about_turn"].as_str() {
             args["about_turn"] = json!(t);
+        }
+        // Replayed history: the fact became true when it was said, not now.
+        if let (Some(t), true) = (a["as_of"].as_str(), args["valid_from"].is_null()) {
+            args["valid_from"] = json!(t);
+        }
+        if args["when"].as_str().is_some_and(|w| w.trim().is_empty()) {
+            args["when"] = Value::Null;
         }
         if args["type"].as_str().is_some_and(|t| note_type(t).is_err()) {
             args["type"] = json!("fact");
