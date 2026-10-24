@@ -662,8 +662,15 @@ turns. `mneme export-pick` / `mneme score-pick`.
 - **Multi-hop** is the weak spot: top-10 chunks miss one of several evidence turns.
 - **Fairness fix:** the first BM25 run had undated chunks (0.683). After giving it the same
   date prefix it scores 0.773, and that is the number reported.
-- **Not yet tried:** more chunks for multi-hop questions (k=20) and mixing facts and
-  transcript in fixed shares.
+- **k=20 follow-up** (same 300 questions):
+  - Mneme transcript: 0.810, with multi-hop 0.564 → 0.636, at 5,087 tokens.
+  - Mneme + facts: 0.793, with multi-hop 0.655, at 1,137 tokens.
+  - Evidence in the top 20: all 0.781, any 0.907.
+  - More context helps multi-hop, and both modes stay above the full conversation at 4–19×
+    fewer tokens.
+  - The `context` default stays k=8 to keep prompts small; companions that can afford it
+    should pass `k=16..20`.
+- **Not yet tried:** mixing facts and transcript in fixed shares.
 
 ---
 
