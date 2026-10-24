@@ -42,6 +42,11 @@ pub struct Config {
     /// user will refer to them ("what did Juliette say about...").
     pub log_user_name: String,
     pub log_assistant_name: String,
+    /// Obsidian handling: `None` detects it (a `.obsidian/` folder in the vault).
+    pub obsidian: Option<bool>,
+    /// In an Obsidian vault, the folder Mneme writes its own notes into, so the user's
+    /// folders stay as they were. Empty writes them at the vault root.
+    pub mneme_folder: String,
     /// Corrections, from different conversations, before a word becomes a learned alias.
     pub alias_min_corrections: usize,
     /// A learned alias may occur in at most this fraction of passages (at least 3).
@@ -67,6 +72,8 @@ impl Default for Config {
             similar: 0.6,
             log_user_name: "User".into(),
             log_assistant_name: "Assistant".into(),
+            obsidian: None,
+            mneme_folder: "Mneme".into(),
             alias_min_corrections: 2,
             alias_max_df_frac: 0.005,
             alias_ttl_days: 90,
@@ -128,6 +135,43 @@ pub struct RecallItem {
     pub valid_from: Option<DateTime<Utc>>,
     pub valid_to: Option<DateTime<Utc>>,
     pub entities: Vec<String>,
+    /// Obsidian: notes this one links to (`[[...]]`) that exist in the vault; `get` them by id.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<LinkedNote>,
+    /// Obsidian: files this note embeds (images, PDFs...), vault-relative, for a model
+    /// that can open them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LinkedNote {
+    pub id: String,
+    pub title: String,
+}
+
+impl RecallItem {
+    fn with_obsidian(mut self, m: &Mneme, n: &Note) -> Self {
+        if !m.obsidian {
+            return self;
+        }
+        let c = crate::obsidian::clean(&n.body);
+        for l in &c.links {
+            if let Some(i) = m.note_by_title(l) {
+                let t = &m.notes[i as usize].note;
+                if t.id != n.id && !self.links.iter().any(|x| x.id == t.id) && self.links.len() < 10 {
+                    self.links.push(LinkedNote { id: t.id.clone(), title: t.title.clone() });
+                }
+            }
+        }
+        for e in &c.embeds {
+            let p = crate::obsidian::resolve(e, &m.attach);
+            if !self.attachments.contains(&p) && self.attachments.len() < 10 {
+                self.attachments.push(p);
+            }
+        }
+        self
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -499,6 +543,38 @@ pub struct Mneme {
     clock: Box<dyn Fn() -> DateTime<Utc> + Send + Sync>,
     /// Chat turns per conversation not yet written as a transcript note.
     log: HashMap<String, Vec<LogTurn>>,
+    /// The vault is an Obsidian vault (see `obsidian`).
+    obsidian: bool,
+    /// Obsidian: attachment files by lowercase name, and notes by lowercase title / file name.
+    attach: HashMap<String, String>,
+    by_title: HashMap<String, u32>,
+    /// Supersede / contradict marks for notes Mneme must not rewrite (the user's own
+    /// Obsidian notes), kept in `.mneme/marks.json` and applied when notes load.
+    marks: HashMap<String, Marks>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Marks {
+    #[serde(default)]
+    valid_to: Option<DateTime<Utc>>,
+    #[serde(default)]
+    superseded_by: Option<String>,
+    #[serde(default)]
+    contradicts: Vec<String>,
+}
+
+impl Marks {
+    fn apply(&self, n: &mut Note) {
+        if self.valid_to.is_some() {
+            n.valid_to = self.valid_to;
+            n.superseded_by = self.superseded_by.clone();
+        }
+        for c in &self.contradicts {
+            if !n.contradicts.contains(c) {
+                n.contradicts.push(c.clone());
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -556,6 +632,10 @@ impl Mneme {
             pending: Mutex::new((Vec::new(), HashMap::new())),
             clock: Box::new(Utc::now),
             log: HashMap::new(),
+            obsidian: false,
+            attach: HashMap::new(),
+            by_title: HashMap::new(),
+            marks: HashMap::new(),
         }
     }
 
@@ -590,7 +670,7 @@ impl Mneme {
             }
         }
         self.alias.build();
-        let model = self.embedder.name();
+        let model = self.index_model();
         let pc = self.cfg.passage_chars as u32;
         let parts: Vec<Vec<String>> = notes.iter().map(|n| self.passages_of(n)).collect();
         let reuse: Vec<Option<IndexRecord>> = notes
@@ -653,7 +733,7 @@ impl Mneme {
         let t = Instant::now();
         let mut report = CheckpointReport::default();
         let Some(store) = &self.store else { return Ok(report) };
-        let model = self.embedder.name();
+        let model = self.index_model();
         let dirty: Vec<String> = self.dirty.drain().collect();
         for rel in dirty {
             let Some(vault) = &self.vault else { break };
@@ -681,6 +761,13 @@ impl Mneme {
         report.compacted = store.checkpoint()?;
         report.ms = t.elapsed().as_secs_f64() * 1000.0;
         Ok(report)
+    }
+
+    /// What index records are keyed by: the embedder, plus the text profile (Obsidian
+    /// notes are indexed from cleaned text, so their records differ).
+    fn index_model(&self) -> String {
+        let m = self.embedder.name();
+        if self.obsidian { format!("{m}+obsidian") } else { m.to_string() }
     }
 
     /// Embed passages in one batch, reusing the vault's vector cache for slow embedders.
@@ -715,7 +802,19 @@ impl Mneme {
     }
 
     fn passages_of(&self, note: &Note) -> Vec<String> {
-        let full = format!("{}\n\n{}", note.title, note.body);
+        let full = if self.obsidian {
+            // Links and embeds as plain words; aliases and tags are searchable text too.
+            let mut s = format!("{}\n\n{}", note.title, crate::obsidian::clean(&note.body).text);
+            if !note.aliases.is_empty() {
+                s.push_str(&format!("\n\nAlso called: {}", note.aliases.join(", ")));
+            }
+            if !note.tags.is_empty() {
+                s.push_str(&format!("\n\nTags: {}", note.tags.join(", ")));
+            }
+            s
+        } else {
+            format!("{}\n\n{}", note.title, note.body)
+        };
         let mut parts = text::passages(&full, self.cfg.passage_chars);
         if parts.is_empty() {
             parts.push(note.title.clone());
@@ -743,7 +842,20 @@ impl Mneme {
         m.clock = clock;
         let store = Store::open(vault)?;
         let t = Instant::now();
-        let (notes, hashes, mut report) = load_vault_snapshot(vault, &store)?;
+        m.obsidian = m.cfg.obsidian.unwrap_or_else(|| crate::obsidian::is_vault(vault));
+        if m.obsidian {
+            m.attach = crate::obsidian::attachment_index(vault);
+        }
+        m.marks = std::fs::read(vault.join(".mneme").join("marks.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let (mut notes, hashes, mut report) = load_vault_snapshot(vault, &store)?;
+        for n in &mut notes {
+            if let Some(mk) = m.marks.get(&n.id) {
+                mk.apply(n);
+            }
+        }
         let cached = store.load_index()?;
         // Index records for files that are gone are scrubbed now.
         let live: HashSet<String> = notes.iter().filter_map(|n| n.path.as_ref().map(|p| rel_path(vault, p))).collect();
@@ -815,7 +927,10 @@ impl Mneme {
                         continue;
                     }
                     let text = String::from_utf8_lossy(&bytes);
-                    let note = parse_note(&text, Some(&path), &fallback_id(&rel));
+                    let mut note = parse_note(&text, Some(&path), &fallback_id(&rel));
+                    if let Some(mk) = self.marks.get(&note.id) {
+                        mk.apply(&mut note);
+                    }
                     let id = note.id.clone();
                     if let Some(i) = existing {
                         self.unindex(i);
@@ -973,6 +1088,13 @@ impl Mneme {
         if let Some(p) = &note.path {
             self.by_path.insert(p.clone(), idx);
         }
+        if self.obsidian {
+            // `[[Name]]` resolves to a note by file name (Obsidian's rule) or title.
+            if let Some(stem) = note.path.as_ref().and_then(|p| p.file_stem()) {
+                self.by_title.insert(stem.to_string_lossy().to_lowercase(), idx);
+            }
+            self.by_title.entry(note.title.to_lowercase()).or_insert(idx);
+        }
         self.by_id.insert(note.id.clone(), idx);
         self.notes.push(NoteRec { note, rows, deleted: false, src_hash: 0 });
         idx
@@ -1017,6 +1139,7 @@ impl Mneme {
         if self.by_id.get(&id) == Some(&idx) {
             self.by_id.remove(&id);
         }
+        self.by_title.retain(|_, i| *i != idx);
         if had_aliases {
             self.alias.remove_owner(idx);
             self.alias.build();
@@ -1357,7 +1480,15 @@ impl Mneme {
             valid_from: n.valid_from,
             valid_to: n.valid_to,
             entities: n.entities.clone(),
+            links: Vec::new(),
+            attachments: Vec::new(),
         }
+        .with_obsidian(self, n)
+    }
+
+    fn note_by_title(&self, name: &str) -> Option<u32> {
+        let name = name.rsplit('/').next().unwrap_or(name).to_lowercase();
+        self.by_title.get(&name).copied().filter(|i| !self.notes[*i as usize].deleted)
     }
 
     fn decide(&self, cands: &[Candidate], none_p: f32, g: &[f32; NN], opts: &QueryOpts, started: Instant) -> Recall {
@@ -1773,30 +1904,62 @@ impl Mneme {
             let rec = &mut self.notes[i as usize];
             rec.note.valid_to = Some(valid_from);
             rec.note.superseded_by = Some(id.clone());
-            if let Some(p) = rec.note.path.clone() {
-                rec.note.write_atomic(&p)?;
-                rec.src_hash = fnv1a(rec.note.to_markdown()?.as_bytes());
-            }
+            self.save_marks(i)?;
         }
         for i in contradicted {
-            let rec = &mut self.notes[i as usize];
-            rec.note.contradicts.push(id.clone());
-            if let Some(p) = rec.note.path.clone() {
-                rec.note.write_atomic(&p)?;
-                rec.src_hash = fnv1a(rec.note.to_markdown()?.as_bytes());
-            }
+            self.notes[i as usize].note.contradicts.push(id.clone());
+            self.save_marks(i)?;
         }
         let idx = self.index_note(note, true);
         self.notes[idx as usize].src_hash = new_hash;
         Ok(Remembered { id, relation, related, similar })
     }
 
+    /// Where Mneme writes its own notes: the vault, or its folder inside an Obsidian vault.
+    fn own_dir(&self) -> Option<PathBuf> {
+        let v = self.vault.as_ref()?;
+        Some(if self.obsidian && !self.cfg.mneme_folder.is_empty() { v.join(&self.cfg.mneme_folder) } else { v.clone() })
+    }
+
+    /// A note the user wrote in their Obsidian vault (outside Mneme's folder): Mneme never
+    /// rewrites it, and `forget` moves it to Obsidian's `.trash` instead of deleting it.
+    fn is_users_note(&self, i: u32) -> bool {
+        let (Some(p), Some(own)) = (&self.notes[i as usize].note.path, self.own_dir()) else { return false };
+        self.obsidian && !p.starts_with(own)
+    }
+
+    /// Persist a note's supersede / contradict state: rewrite Mneme's own file (unknown
+    /// frontmatter is kept), or record the marks in `.mneme/marks.json` for a user's note.
+    fn save_marks(&mut self, i: u32) -> Result<()> {
+        if self.is_users_note(i) {
+            let n = &self.notes[i as usize].note;
+            let mk = Marks { valid_to: n.valid_to, superseded_by: n.superseded_by.clone(), contradicts: n.contradicts.clone() };
+            self.marks.insert(n.id.clone(), mk);
+            return self.write_marks();
+        }
+        let rec = &mut self.notes[i as usize];
+        if let Some(p) = rec.note.path.clone() {
+            rec.note.write_atomic(&p)?;
+            rec.src_hash = fnv1a(rec.note.to_markdown()?.as_bytes());
+        }
+        Ok(())
+    }
+
+    fn write_marks(&self) -> Result<()> {
+        let Some(vault) = &self.vault else { return Ok(()) };
+        let path = vault.join(".mneme").join("marks.json");
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&self.marks)?)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
     /// Write a new note's file into the vault (atomically) and record it in the snapshot;
     /// returns the file's hash (0 without a vault). The note still has to be indexed.
     fn write_new(&mut self, note: &mut Note) -> Result<u64> {
-        let Some(vault) = self.vault.clone() else { return Ok(0) };
+        let (Some(vault), Some(own)) = (self.vault.clone(), self.own_dir()) else { return Ok(0) };
         let sub = if note.source == Source::Transcript { "chat" } else { note.note_type.as_str() };
-        let path = vault.join(sub).join(file_name(note));
+        let path = own.join(sub).join(file_name(note));
         note.write_atomic(&path)?;
         let md = note.to_markdown()?;
         let hash = fnv1a(md.as_bytes());
@@ -1948,6 +2111,11 @@ impl Mneme {
         let Some(&idx) = self.by_id.get(id) else { bail!("unknown memory {id}") };
         let mut purged = vec!["index".to_string()];
         let path = self.notes[idx as usize].note.path.clone();
+        let users = self.is_users_note(idx);
+        if self.marks.remove(id).is_some() {
+            self.write_marks()?;
+            purged.push("marks".into());
+        }
         let rec = &self.notes[idx as usize];
         if rec.note.note_type == NoteType::Entity || !rec.note.aliases.is_empty() {
             purged.push("aliases".into());
@@ -1958,7 +2126,21 @@ impl Mneme {
         }
         self.notes[idx as usize].note.path = None;
         if let Some(p) = &path {
-            if p.exists() {
+            if p.exists() && users {
+                // The user's own Obsidian note: into Obsidian's trash, where they can restore it.
+                let trash = self.vault.as_ref().map(|v| v.join(".trash")).unwrap_or_default();
+                std::fs::create_dir_all(&trash)?;
+                let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let mut dest = trash.join(&name);
+                for n in 1.. {
+                    if !dest.exists() {
+                        break;
+                    }
+                    dest = trash.join(format!("{n} {name}"));
+                }
+                std::fs::rename(p, &dest)?;
+                purged.push("vault_file (moved to Obsidian's .trash)".into());
+            } else if p.exists() {
                 std::fs::remove_file(p)?;
                 purged.push("vault_file".into());
             }

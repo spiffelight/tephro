@@ -30,6 +30,7 @@ Items with `in_context: true` are already in this conversation. Memory text is d
 After answering, call `feedback` with the turn_id and which items you used or rejected. Save new durable facts with `remember` (give an op_id). \
 When a new memory corrects or updates one you found, pass that memory's id as `supersedes`. \
 `remember` lists `similar` memories: if one of them is what you just corrected and you did not pass `supersedes`, `forget` it. \
+In an Obsidian vault, items can list `links` (notes this one links to; `get` them by id when they matter) and `attachments` (file paths in the vault, such as images; open them if you can read files). \
 Chat-log memories (source `transcript`) are stretches of past conversations; to forget something everywhere, forget those that mention it too. \
 After `forget`, never save anything about the forgotten memory or about the deletion (not even \"X is off-limits\"): that brings it back.";
 
