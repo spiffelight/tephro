@@ -1,3 +1,5 @@
+// The embedding cache only wraps transformer embedders.
+#![cfg_attr(not(feature = "transformer"), allow(dead_code, unused_variables))]
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -240,6 +242,11 @@ fn embedder(model: &Path, cache_dir: &Path) -> Box<dyn Embedder> {
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v["model_type"].as_str().map(str::to_string))
         .unwrap_or_default();
+    #[cfg(not(feature = "transformer"))]
+    if kind == "bert" {
+        eprintln!("embedder: {} is a transformer; rebuild with the `transformer` feature", model.display());
+    }
+    #[cfg(feature = "transformer")]
     if kind == "bert" {
         match mneme::bert::TransformerEmbedder::load_auto(model) {
             Ok(e) => {
