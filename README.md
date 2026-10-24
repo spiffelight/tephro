@@ -143,6 +143,11 @@ categories 1–4 were sampled, stratified by category.
 | Mneme: transcript plus LLM-extracted facts | 78.0% | **639** |
 | The full conversation | 78.3% | 21,183 |
 | BM25 keyword search, top 10 of the same chunks | 77.3% | 2,322 |
+| Mneme: top 20 transcript memories | **81.0%** | 5,087 |
+| Mneme: transcript plus facts, top 20 | 79.3% | 1,137 |
+
+Twenty memories help multi-hop questions most (0.56 → 0.64). `context` defaults to `k=8`;
+pass `k=16` to `k=20` if your model's context window allows it.
 
 Retrieval on all 1,536 category 1–4 questions:
 
@@ -152,6 +157,31 @@ Retrieval on all 1,536 category 1–4 questions:
 | BM25 | 53.9% | 79.5% | 86.2% |
 
 Search on these vaults takes 0.18 ms (median).
+
+### Next to other memory systems
+
+Published LoCoMo numbers use different readers and judges, so raw percentages from
+different papers are not comparable. The fairest comparison is each system against the
+full-conversation baseline in its own setup, and on latency.
+
+| System | vs its own full-context baseline | Search latency p95 | Runs |
+|---|---|---|---|
+| **Mneme** | **+1.4 pts** with the top 10 (79.7 vs 78.3), **+2.7 pts** with the top 20 (81.0); DeepSeek reader and judge, 300 questions | **0.28 ms** (4.8 ms at 100k memories) | In-process, local CPU |
+| Zep | +2.2 pts (75.14 vs 72.90), Zep's own figure [2] | 0.632 s [2] | Hosted service |
+| Mem0 (graph) | −4.5 pts (68.44 vs 72.90) [1] | — | Hosted or self-hosted |
+| Mem0 | −6.0 pts (66.88 vs 72.90) [1] | ≈0.20 s [1] | Hosted or self-hosted |
+| LangMem | — | 59.82 s (p50 17.99 s) [1] | Library plus an LLM |
+| Full context | 0 | none; answering takes 17.1 s at p95 [1] | About 26k tokens per question [1] |
+
+- **Latency:** the competitor latencies are as published, for hosted services, so they
+  include the network and embedding API calls. Mneme searches in-process. That difference
+  is the point of a local memory, but it isn't a like-for-like engine benchmark.
+- **The −4.5 and −6.0 rows:** Zep disputes those Mem0-paper figures, and the Mem0 paper's
+  own Zep figure (65.99) is lower than Zep's.
+
+[1] Chhikara et al., *Mem0: Building Production-Ready AI Agents with Scalable Long-Term
+Memory*, [arXiv:2504.19413](https://arxiv.org/abs/2504.19413) (GPT-4o-mini reader and judge).
+[2] Zep, [*Is Mem0 Really SOTA in Agent Memory?*](https://blog.getzep.com/lies-damn-lies-statistics-is-mem0-really-sota-in-agent-memory/)
 
 - **Accuracy:** with a 300-question sample, the four accuracy rows are within noise of each
   other (about ±4.6 points).
