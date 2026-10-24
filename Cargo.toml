@@ -1,0 +1,38 @@
+[package]
+name = "mneme"
+version = "0.1.0"
+edition = "2021"
+description = "Local memory layer that returns the memory the user means, or says it doesn't know"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+aho-corasick = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+clap = { version = "4", features = ["derive"] }
+notify = "8"
+tiny_http = "0.12"
+rand = "0.8"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+ulid = "1"
+unicode-normalization = "0.1"
+unicode-segmentation = "1"
+candle-core = { version = "0.11", optional = true }
+candle-nn = { version = "0.11", optional = true }
+candle-transformers = { version = "0.11", optional = true }
+
+[features]
+default = ["transformer"]
+# Small transformer embedders (bge-small, MiniLM) on CPU, pure Rust via candle.
+transformer = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers"]
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = 1

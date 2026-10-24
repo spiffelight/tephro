@@ -1,0 +1,18 @@
+# Personal data copied from Juliette: never commit or publish
+datasets/juliette/
+
+# Public benchmark data (downloaded by eval scripts)
+datasets/locomo/
+
+# API keys
+.secrets/
+
+# Downloaded models and build output
+models/
+target/
+target-alt/
+python/target/
+*.whl
+__pycache__/
+*.pyc
+.venv/
