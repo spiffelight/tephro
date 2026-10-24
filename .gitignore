@@ -13,6 +13,9 @@ target/
 target-alt/
 python/target/
 *.whl
+*.pyd
+*.pdb
+*.so
 __pycache__/
 *.pyc
 .venv/
