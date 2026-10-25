@@ -158,6 +158,34 @@ Retrieval on all 1,536 category 1–4 questions:
 
 Search on these vaults takes 0.18 ms (median).
 
+### Head-to-head with Mem0, same setup
+
+We ran [Mem0](https://github.com/mem0ai/mem0) open source (v2.2.1) ourselves:
+- **Same questions, model and grader:** the same 300 LoCoMo questions, the same DeepSeek
+  reader, and the same grader.
+- **Mem0's configuration:** Mem0 used the same DeepSeek model and a local
+  BAAI/bge-small-en-v1.5 embedder, which is stronger than Mneme's default. It also had its
+  optional NLP extras enabled.
+- **Mem0's method:** Mem0's own LoCoMo method, with one memory per speaker and messages
+  added two at a time with the session date.
+- **Script:** [eval/mem0_locomo.py](eval/mem0_locomo.py).
+
+| | Mem0 | Mneme (top 10) | Mneme (top 20) | Mneme + extracted facts |
+|---|---|---|---|---|
+| Answers right | **83.0%** | 79.7% | 81.0% | 78.0% |
+| Reading per question (tokens) | 2,093 | 2,572 | 5,087 | **639** |
+| Search, median / p95 | 156 / 288 ms | **0.18 / 0.28 ms** | | |
+| Cost to store the 10 conversations | 6,022 LLM-driven saves, 4.8 s each (≈8 h of LLM work) | milliseconds per turn, no LLM | | 2 LLM calls per session |
+
+- **Accuracy:** Mem0 is about 2–3 points more accurate, which is within the ±4.6-point
+  noise of 300 questions. Its lead is clearest on multi-hop questions (67% vs 56–64%).
+- **Cost of that lead:** Mem0 spends an LLM call and several seconds on every message it
+  stores.
+- **Mneme's side:** it needs no LLM to store or search, searches about 870× faster, and
+  with extracted facts reads 3× less per question at 78%.
+- **The trade-off:** a few points of accuracy against hours of LLM calls, an API key and
+  150 ms per search.
+
 ### Next to other memory systems
 
 Published LoCoMo numbers use different readers and judges, so raw percentages from
@@ -178,6 +206,9 @@ full-conversation baseline in its own setup, and on latency.
   is the point of a local memory, but it isn't a like-for-like engine benchmark.
 - **The −4.5 and −6.0 rows:** Zep disputes those Mem0-paper figures, and the Mem0 paper's
   own Zep figure (65.99) is lower than Zep's.
+- **Our own same-setup run** (above) put Mem0 at 83.0%, above its whole-chat baseline
+  (78.3%). So the published Mem0 rows here understate Mem0 under our setup. Use the
+  head-to-head table for Mem0.
 
 [1] Chhikara et al., *Mem0: Building Production-Ready AI Agents with Scalable Long-Term
 Memory*, [arXiv:2504.19413](https://arxiv.org/abs/2504.19413) (GPT-4o-mini reader and judge).

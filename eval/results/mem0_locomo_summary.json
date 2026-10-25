@@ -1,0 +1,67 @@
+{
+ "n": 300,
+ "accuracy": 0.83,
+ "by_category": {
+  "1": 0.673,
+  "2": 0.873,
+  "3": 0.389,
+  "4": 0.915
+ },
+ "avg_prompt_tokens": 2093,
+ "search_ms_p50_p95": [
+  156.4,
+  287.5
+ ],
+ "ingest": {
+  "conv-26": {
+   "ingest_s": 1990,
+   "adds": 428,
+   "errors": 0
+  },
+  "conv-30": {
+   "ingest_s": 1628,
+   "adds": 376,
+   "errors": 0
+  },
+  "conv-41": {
+   "ingest_s": 3352,
+   "adds": 680,
+   "errors": 0
+  },
+  "conv-42": {
+   "ingest_s": 3058,
+   "adds": 646,
+   "errors": 0
+  },
+  "conv-43": {
+   "ingest_s": 3334,
+   "adds": 698,
+   "errors": 0
+  },
+  "conv-44": {
+   "ingest_s": 3304,
+   "adds": 686,
+   "errors": 0
+  },
+  "conv-47": {
+   "ingest_s": 3628,
+   "adds": 710,
+   "errors": 0
+  },
+  "conv-48": {
+   "ingest_s": 3461,
+   "adds": 694,
+   "errors": 0
+  },
+  "conv-49": {
+   "ingest_s": 2497,
+   "adds": 520,
+   "errors": 0
+  },
+  "conv-50": {
+   "ingest_s": 2712,
+   "adds": 584,
+   "errors": 0
+  }
+ }
+}
