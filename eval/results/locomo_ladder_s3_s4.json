@@ -1,0 +1,25 @@
+{
+ "s3": {
+  "accuracy": 0.863,
+  "by_category": {
+   "1": 0.691,
+   "2": 0.889,
+   "3": 0.556,
+   "4": 0.945
+  },
+  "evidence_in_context": 0.936,
+  "avg_prompt_tokens": 4992
+ },
+ "s4": {
+  "accuracy": 0.857,
+  "by_category": {
+   "1": 0.691,
+   "2": 0.889,
+   "3": 0.5,
+   "4": 0.939
+  },
+  "evidence_in_context": 0.946,
+  "avg_prompt_tokens": 5109,
+  "rerank_ms_p50": 599.2
+ }
+}
