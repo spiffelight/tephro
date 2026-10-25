@@ -23,12 +23,13 @@ const W = 1920, H = 1080;
 /* Each scene is authored on its own internal clock (DS seconds) and played F times slower,
    so everything in it (entrances, holds, camera moves) stretches together. Tune pacing here. */
 const ORDER = ['hook', 'speed', 'live', 'acc', 'lat', 'cacc', 'rel', 'trust', 'foot', 'code', 'end'];
-const DS = { hook: 9, speed: 15, live: 14, acc: 15, lat: 19, cacc: 11, rel: 66.9, trust: 22.5, foot: 12, code: 7, end: 15 };
+const DS = { hook: 9, speed: 15, live: 14, acc: 15, lat: 19, cacc: 11, rel: 74.4, trust: 22.5, foot: 12, code: 7, end: 15 };
 const F = { hook: 1, speed: 1.05, live: 1.1, acc: 1.05, lat: 1.05, cacc: 1.05, rel: 1, trust: 1.1, foot: 1.05, code: 1.3, end: 1 };
 /* Comparison numbers still being measured. 0 = show "pending" on screen. */
 const MEM0_LOCAL_SEARCH_MS = 103;   // Mem0 run locally on this PC, typical (median) search, ms (our run; provisional)
 const MEM0_SAME_SETUP_ACC = 0;      // Mem0 under our identical LoCoMo setup, % answers right
 const MEM0_SAME_SETUP_TOKENS = 0;   // Mem0 under our identical setup, words (tokens) of reading per question
+const MEM0_ADD_S = 4.6;             // Mem0 run on this PC: seconds per save (LLM add/update/duplicate decision), our run
 const S = {}; let _acc = 0; for (const k of ORDER) { S[k] = Math.round(_acc * 100) / 100; _acc += DS[k] * F[k]; }
 const DUR = Math.round(_acc * 100) / 100;
 const T = (k, local) => S[k] + local * F[k];   // scene-local time -> global time
@@ -756,9 +757,9 @@ const HOW = [
     tech: 'calibrated listwise softmax over the candidates plus an explicit NONE option, fitted on labelled real conversations.' },
   { s: 41.9, e: 54.4, n: 'One log (MFT)', t: 'One log instead of 50,000 files.', t2: 'Like a file system’s master table, Mneme keeps one log of every note and its index, and reads it in one sweep.',
     tech: 'append-only record log keyed by file hash, inspired by NTFS’s Master File Table; unchanged notes are read sequentially, edits overwrite in place.' },
-  { s: 54.4, e: 66.9, n: 'House style', t: 'Ignoring the house style.', t2: 'Notes written in one style all look alike. Subtracting the “average note” leaves what is actually different.',
-    tech: 'mean-centred cosine similarity for the similar-memory (“possible duplicate”) check.' }];
-const HOW_DUR = 66.9;
+  { s: 54.4, e: 74.4, n: 'Do I know this already?', t: 'Saving a memory: do I already know this?', t2: 'Before saving, every memory checks for look-alikes. Mem0 asks an LLM; Mneme checks locally, in milliseconds.',
+    tech: 'Mem0: LLM decides add / update / duplicate (our run on this PC). Mneme: mean-centred cosine similarity, local, no LLM.' }];
+const HOW_DUR = 74.4;
 function fitTxt(s, x, y, size, o) { const w = measure(s, Object.assign({}, o, { size })); const sz = w > 1700 ? size * 1700 / w : size; return txt(s, x, y, Object.assign({}, o, { size: sz })); }
 function sceneRel(lt) {
   header(lt, 'How it works', 'The ideas behind Mneme: each one explained, then what it buys you');
@@ -897,6 +898,7 @@ function how4(u, a) {
   const tk = rv(u, 7.3, .4); txt('An honest “I don’t remember” beats an invented memory.', 960, 1000, { size: 32, w: 750, al: 'center', a: a * tk.a, dy: tk.dy });
 }
 // 5. MFT: 50,000 files collapse into one log read in one sweep; then startup and edits
+function spinner(x, y, r, t, c, a) { ctx.save(); A(a); ctx.strokeStyle = c; ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.beginPath(); ctx.arc(x, y, r, t * 5, t * 5 + 4.2); ctx.stroke(); ctx.restore(); }
 function fileIcon(x, y, a, c) { ctx.save(); A(a); ctx.fillStyle = c; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 12, y); ctx.lineTo(x + 18, y + 6); ctx.lineTo(x + 18, y + 22); ctx.lineTo(x, y + 22); ctx.closePath(); ctx.fill(); ctx.restore(); }
 function how5(u, a, lt) {
   if (u < 2.0) return;
@@ -918,12 +920,30 @@ function how5(u, a, lt) {
   normBar({ lt: u, a, x: 160, y: 800, dy: 110, len: v => 4.4 * v, norm: 135, ours: 6, tN: 8.0, tM: 8.6, labN: 'Before: applying an edit made in another app', labO: 'Now: the old copy is overwritten in place', colN: C.grey, colO: C.cyan, fmtV: v => Math.round(v) + ' ms', lab: 26, badge: '≈ 22× faster', tB: 9.9 });
   txt('deleting a note: about 1 ms', 1760, 910, { size: 26, w: 700, c: C.green, al: 'right', a: a * seg(u, 10.2, 10.5) });
 }
-// 6. house style: subtract the average note, then the double-checks result
+// 6. saving a memory: Mem0's LLM check (the competitor norm) -> Mneme's local check, then the
+//    plain-similarity norm's false alarms -> Mneme's, explained by subtracting the "average note"
 function how6(u, a, lt) {
   if (u < 2.0) return;
-  const va = a * seg(u, 2.0, 2.4) * (1 - seg(u, 5.8, 6.2));
-  if (va > 0) {
-    const sub = eio3(seg(u, 3.6, 4.6)), O = [760, 800], D = [520, -230], r = rng(19);
+  // A: Mem0 asks an LLM on every save
+  const aa = a * seg(u, 2.0, 2.4) * (1 - seg(u, 9.2, 9.6));
+  if (aa > 0) {
+    const ck = MEM0_ADD_S * seg(u, 2.4, 4.4);
+    panel(160, 400, 900, 170, aa, { r: 16, stroke: hexA(C.amber, .5) });
+    txt('MEM0 · an LLM reads every new message and decides', 190, 444, { size: 20, w: 800, ls: 2, c: C.warm, a: aa });
+    if (u < 4.4) spinner(214, 510, 18, lt, C.amber, aa); else txt('✓', 200, 522, { size: 34, w: 800, c: C.amber, a: aa });
+    ['new?', 'update?', 'duplicate?'].forEach((s, k) => { const on = u < 4.4 ? (Math.floor(lt * 3) % 3 === k ? 1 : .35) : .5; pill(260 + k * 150, 510, s, { c: C.amber, tc: C.warm, size: 22, a: aa * on, bgA: .08 }); });
+    txt(ck.toFixed(1) + ' s', 1030, 528, { size: 56, w: 800, mono: true, al: 'right', c: C.warm, a: aa });
+    txt('per save, plus an LLM API call', 1030, 556, { size: 18, w: 600, al: 'right', c: C.dim, a: aa });
+    normBar({ lt: u, a: aa, x: 160, y: 700, dy: 120, len: v => 700 * v / MEM0_ADD_S, norm: MEM0_ADD_S, ours: .007, tN: 4.6, tM: 5.6,
+      labN: 'The norm: Mem0, one save (run on this PC)', labNC: C.warm, labO: 'Mneme, one save, including the write to disk', colN: C.amber, colO: C.cyan,
+      fmtV: v => v >= 1 ? v.toFixed(1) + ' s' : Math.round(v * 1000) + ' ms', final: '≈ 7 ms', lab: 26,
+      badge: '≈ ' + fmt(Math.round(MEM0_ADD_S * 1000 / 7 / 50) * 50) + '× faster per save, no API call', tB: 7.0 });
+    txt('Mem0’s LLM can also merge and rewrite memories; Mneme flags look-alikes and lets your model decide.', 160, 980, { size: 22, w: 500, c: C.dim, a: aa * seg(u, 7.6, 8.0) });
+  }
+  // B: how Mneme checks locally: subtract the average note
+  const vb = a * seg(u, 9.6, 10.0) * (1 - seg(u, 13.0, 13.4));
+  if (vb > 0) {
+    const sub = eio3(seg(u, 11.0, 12.0)), O = [760, 800], D = [520, -230], r = rng(19), va = vb;
     const pts = Array.from({ length: 46 }, (_, i) => [gauss(r) * 80, gauss(r) * 55]);
     pts.push([30, -20], [44, -8]);
     ctx.save(); ctx.globalCompositeOperation = 'lighter';
@@ -936,10 +956,11 @@ function how6(u, a, lt) {
     ctx.restore();
     glowAt(O[0], O[1], 10, '#ffffff', va); txt('origin', O[0] - 14, O[1] + 30, { size: 20, w: 600, c: C.dim, al: 'right', a: va });
     const am = 1 - sub; if (am > .02) { ctx.save(); A(va * am); ctx.strokeStyle = C.amber; ctx.setLineDash([6, 5]); ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(O[0] + D[0], O[1] + D[1], 120, 0, 7); ctx.stroke(); ctx.restore(); txt('the “average note”: shared house style', O[0] + D[0], O[1] + D[1] - 134, { size: 22, w: 700, c: C.warm, al: 'center', a: va * am }); }
-    txt(sub < .5 ? 'Before: every note points the same way, so all of them look alike' : 'After subtracting the average: the true neighbours stand out', 160, 450, { size: 26, w: 700, c: sub < .5 ? C.grey : C.cyan, a: va });
-    if (sub > .8) { const n1 = [O[0] + 30 * 3.2, O[1] - 20 * 3.2]; ringAt(n1[0] + 20, n1[1] + 10, seg(u, 4.7, 5.3), C.cyan, va, 90); txt('true neighbours', n1[0] + 60, n1[1] - 30, { size: 24, w: 700, c: C.cyan, a: va * seg(u, 4.8, 5.1) }); }
+    txt('How Mneme checks locally:', 160, 420, { size: 22, w: 700, c: C.cyan, a: va });
+    txt(sub < .5 ? 'notes in one style all point the same way, so all of them look alike' : 'subtract the “average note”, and the true neighbours stand out', 160, 456, { size: 26, w: 700, c: sub < .5 ? C.grey : C.cyan, a: va });
+    if (sub > .8) { const n1 = [O[0] + 30 * 3.2, O[1] - 20 * 3.2]; ringAt(n1[0] + 20, n1[1] + 10, seg(u, 12.1, 12.7), C.cyan, va, 90); txt('true neighbours', n1[0] + 60, n1[1] - 30, { size: 24, w: 700, c: C.cyan, a: va * seg(u, 12.2, 12.5) }); }
   }
-  if (u > 6.0) bellsResult(u - 6.0, a * seg(u, 6.0, 6.4), lt);
+  if (u > 13.4) bellsResult(u - 13.4, a * seg(u, 13.4, 13.8), lt);
 }
 function bellsResult(u, a, lt) {
   const grid = (x0, ringing, col, al) => { for (let i = 0; i < 122; i++) { const rk = DUP[i]; bell(x0 + 30 + (i % 12) * 44, 470 + Math.floor(i / 12) * 36, 13, rk < 109 ? ringing(rk) : 0, lt, col, al); } };
