@@ -228,6 +228,49 @@ questions written by DeepSeek:
   and 45% come with attachment paths.
 - **Load:** the vault opens in under 0.5 s the first time.
 
+## How it works
+
+Six ideas carry the numbers above. Each was measured (see [TRAINING.md](TRAINING.md)).
+
+1. **Coordinates.**
+   - Every memory becomes a point in 256-dimensional space, and similar meaning lands
+     nearby.
+   - Instead of running a transformer for every text (≈44 ms on CPU), Mneme uses a static
+     embedding model: [Model2Vec](https://github.com/MinishLab/model2vec)'s potion-base-8M,
+     distilled from a transformer into a word-vector lookup table. Turning text into
+     coordinates takes microseconds, in pure Rust ([src/embed.rs](src/embed.rs)).
+2. **Three ways to find, in one pass.**
+   - **Meaning:** an exact vector scan.
+   - **Exact words:** a BM25 keyword index.
+   - **Names and nicknames:** Aho-Corasick multi-pattern matching.
+   - **Time:** a parser that turns phrases like "last summer" into date ranges.
+   - The candidates from all four are merged before ranking
+     ([src/memory.rs](src/memory.rs), [src/bm25.rs](src/bm25.rs),
+     [src/alias.rs](src/alias.rs), [src/timeparse.rs](src/timeparse.rs)).
+3. **Compression that keeps answers.**
+   - Above 20,000 passages, vectors switch from 32-bit floats to 8-bit integers, with
+     per-dimension scales and the mean subtracted first.
+   - That makes them 4× smaller, and the scan is bound by memory bandwidth, so 100,000
+     memories search in about 3 ms on one core ([src/index.rs](src/index.rs)).
+4. **Knowing when to say "none".**
+   - Candidates compete in a softmax against an explicit "nothing matches" option, with
+     weights fitted on labelled real conversations and calibrated.
+   - When "none" wins, the companion is told so instead of being handed a weak guess
+     ([src/decision.rs](src/decision.rs)).
+5. **The MFT idea.**
+   - Opening thousands of note files one by one is slow. Like the Master File Table in
+     NTFS, Mneme keeps one append-only log with every note's text and index record, keyed
+     by file hash.
+   - Unchanged notes are read sequentially from it, and only changed files are opened.
+     Edits overwrite the old copy in place.
+   - Startup at 50,000 notes went from 4.6 s to 1.6 s, and applying an outside edit from
+     135 ms to 6 ms ([src/reclog.rs](src/reclog.rs), [src/store.rs](src/store.rs)).
+6. **Ignoring the house style.**
+   - Notes written in one voice all look alike to plain cosine similarity. Subtracting
+     the vault's mean vector leaves what actually differs.
+   - The "possibly the same memory" check went from flagging 109 of 122 real notes to 36,
+     while catching more real corrections (90% → 95%).
+
 ## How memory is stored
 
 A vault is a folder:
