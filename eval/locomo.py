@@ -46,8 +46,9 @@ def turn_text(t):
     return s
 
 
-def ingest(sample, vault, key, model, extract):
-    """Log every turn; returns {dia_id: chunk note id} and timings."""
+def ingest(sample, vault, key, model, extract, annotate=None):
+    """Log every turn; returns {dia_id: chunk note id} and timings. `annotate(text, date)`
+    may rewrite each turn's text before it is stored (e.g. resolving relative dates)."""
     conv = sample["conversation"]
     a, b = conv["speaker_a"], conv["speaker_b"]
     dia2note, t_log, n_ext = {}, 0.0, 0
@@ -58,7 +59,8 @@ def ingest(sample, vault, key, model, extract):
             for i, t in enumerate(turns):
                 role = "user" if t["speaker"] == a else "assistant"
                 at = (when + timedelta(seconds=30 * i)).isoformat()
-                msgs.append({"role": role, "content": turn_text(t), "at": at})
+                text = annotate(turn_text(t), when) if annotate else turn_text(t)
+                msgs.append({"role": role, "content": text, "at": at})
                 pending.append(t["dia_id"])
                 t0 = time.perf_counter()
                 written = mem.log(f"s{n}", [msgs[-1]])
