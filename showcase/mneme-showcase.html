@@ -23,8 +23,12 @@ const W = 1920, H = 1080;
 /* Each scene is authored on its own internal clock (DS seconds) and played F times slower,
    so everything in it (entrances, holds, camera moves) stretches together. Tune pacing here. */
 const ORDER = ['hook', 'speed', 'live', 'acc', 'tok', 'lat', 'cacc', 'rel', 'trust', 'foot', 'code', 'end'];
-const DS = { hook: 9, speed: 12, live: 12, acc: 12, tok: 17, lat: 18, cacc: 10, rel: 23, trust: 21, foot: 8, code: 7, end: 15 };
-const F = { hook: 1, speed: 1.15, live: 1.2, acc: 1.15, tok: 1.1, lat: 1.1, cacc: 1.25, rel: 1.35, trust: 1.3, foot: 1.3, code: 1.3, end: 1 };
+const DS = { hook: 9, speed: 15, live: 14, acc: 15, tok: 17, lat: 19, cacc: 11, rel: 27.3, trust: 22.5, foot: 12, code: 7, end: 15 };
+const F = { hook: 1, speed: 1.05, live: 1.1, acc: 1.05, tok: 1.1, lat: 1.1, cacc: 1.15, rel: 1.2, trust: 1.2, foot: 1.15, code: 1.3, end: 1 };
+/* Comparison numbers still being measured. 0 = show "pending" on screen. */
+const MEM0_LOCAL_SEARCH_MS = 103;   // Mem0 run locally on this PC, typical (median) search, ms (our run; provisional)
+const MEM0_SAME_SETUP_ACC = 0;      // Mem0 under our identical LoCoMo setup, % answers right
+const MEM0_SAME_SETUP_TOKENS = 0;   // Mem0 under our identical setup, words (tokens) of reading per question
 const S = {}; let _acc = 0; for (const k of ORDER) { S[k] = Math.round(_acc * 100) / 100; _acc += DS[k] * F[k]; }
 const DUR = Math.round(_acc * 100) / 100;
 const T = (k, local) => S[k] + local * F[k];   // scene-local time -> global time
@@ -142,6 +146,32 @@ function stamp(x, y, label, c, a, rot = -.12, size = 40) {
 }
 function ringAt(x, y, u, c, a, R = 110) { if (u <= 0 || u >= 1) return; ctx.save(); ctx.globalCompositeOperation = 'lighter'; A(a * (1 - u)); ctx.strokeStyle = c; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.ellipse(x, y, 16 + u * R, (16 + u * R) * .5, 0, 0, 7); ctx.stroke(); ctx.restore(); }
 function niceStep(x) { const p = Math.pow(10, Math.floor(Math.log10(x))), m = x / p; return (m < 1.5 ? 1 : m < 3 ? 2 : m < 7 ? 5 : 10) * p; }
+const fmtMsV = v => v >= 10 ? Math.round(v) + ' ms' : v >= 1 ? v.toFixed(1) + ' ms' : v.toFixed(2) + ' ms';
+/* "The norm" -> "Mneme": the norm's bar appears and holds; then a copy drops to the Mneme row and morphs
+   (shrinks or grows) into ours, so the difference in scale is visible. */
+function normBar(o) {
+  const lt = o.lt, A0 = o.a ?? 1, h = o.h || 28, ls = o.lab || 28, fv = o.fmtV;
+  const nA = rv(lt, o.tN).a * A0, gN = eo3(seg(lt, o.tN, o.tN + .9));
+  if (!o.noNorm && nA > 0) {
+    txt(o.labN, o.x, o.y - h / 2 - 12, { size: ls, w: 700, c: o.labNC || C.text, a: nA });
+    const w = Math.max(o.len(o.norm) * gN, 2);
+    ctx.save(); A(nA * .9); ctx.fillStyle = o.colN; ctx.beginPath(); ctx.roundRect(o.x, o.y - h / 2, w, h, 6); ctx.fill(); ctx.restore();
+    txt(fv(o.norm), o.x + w + 14, o.y + h * .36, { size: 32, w: 800, mono: true, c: o.colN === C.red ? '#ff8095' : o.colN === C.amber ? C.warm : C.text, a: nA * seg(gN, .5, 1) });
+  }
+  const drop = eio3(seg(lt, o.tM, o.tM + .5)), mor = eio3(seg(lt, o.tM + .5, o.tM + 1.7));
+  if (drop <= 0) return;
+  const yy = lerp(o.y, o.y + o.dy, drop), v = lerp(o.norm, o.ours, mor), w = Math.max(o.len(v), 3);
+  txt(o.labO, o.x, yy - h / 2 - 12, { size: ls, w: 800, c: o.labOC || C.cyan, a: A0 * drop });
+  ctx.save(); ctx.beginPath(); ctx.roundRect(o.x, yy - h / 2, w, h, 6);
+  A(A0 * (1 - mor) * .9); ctx.fillStyle = o.colN; ctx.fill();
+  A(A0 * mor); ctx.fillStyle = o.colO; ctx.fill(); ctx.restore();
+  let wEnd = w;
+  if (o.oursHi && mor >= .99) { wEnd = o.len(o.oursHi); ctx.save(); A(A0 * .45); ctx.fillStyle = o.colO; ctx.beginPath(); ctx.roundRect(o.x + w, yy - h / 2, wEnd - w, h, 6); ctx.fill(); ctx.restore(); }
+  if (mor > 0 && mor < 1) glowAt(o.x + w, yy, 50, o.colO, A0 * .6); else if (mor >= 1) glowAt(o.x + w, yy, 30, o.colO, A0 * .35);
+  const vt = mor >= .99 && o.final ? o.final : fv(v);
+  const tw = txt(vt, o.x + wEnd + 14, yy + h * .36, { size: 34, w: 800, mono: true, c: '#ffffff', a: A0 * drop, glow: hexA(o.colO, .5) });
+  if (o.badge) { const bp = eoBack(seg(lt, o.tB, o.tB + .4)); if (bp > 0) pill(o.x + wEnd + 14 + tw + 18, yy, o.badge, { c: o.badgeC || C.green, size: 24 * clamp(bp, .2, 1.2), a: A0 * clamp(bp) }); }
+}
 
 /* ---------- background ---------- */
 const STARS = (() => { const r = rng(11); return Array.from({ length: 320 }, () => ({ x: r() * W, y: r() * H, s: .6 + r() * 1.8, ph: r() * 6.28, sp: .3 + r() * 1.2, c: r() < .7 ? C.cyan : C.violet })); })();
@@ -335,7 +365,7 @@ const tkY = i => i < 8 ? 290 + i * 56 : 790 + (i - 8) * 58;
 const TOK_STREAK = [7.6, 8.4];
 const tokCut = lt => lerp(2250, TK.x0 + 150, seg(lt, TOK_STREAK[0], TOK_STREAK[1]));
 // latency scene
-const LAT = { x0: 560, w: 1100, rows: { lang: 330, zep: 450, mem0: 560, me: 680 } };
+const LAT = { x0: 560, w: 1100, rows: { lang: 300, zep: 395, mem0: 480, local: 565, me: 680 } };
 // competitor accuracy (diverging)
 const CA = { z: 1010, sc: 62, rows: [300, 400, 500, 600, 700] };
 // ending
@@ -366,22 +396,22 @@ function buildKF() {
   const park = (t0, t1) => { P(t0 - .5, 2300, 100, 30, 'jump'); P(t0, ...CORNER, 'zip'); P(t1, ...CORNER, 'hold'); P(t1 + .5, 2350, 100, 30, 'zip'); };
   P(0, -400, 430, 70, 'jump');
   P(T('hook', 6.8), 960, 420, 72, 'jump'); P(T('hook', 8.8), 960, 420, 72, 'hold'); P(T('hook', 9.4), 2350, 330, 50, 'zip');
-  P(T('speed', 11.6), () => speedMascot(11.6), 0, 0, 'jump'); P(T('speed', 12.0), 2350, 150, 44, 'zip');
+  P(T('speed', 14.6), () => speedMascot(14.6), 0, 0, 'jump'); P(T('speed', 15.0), 2350, 150, 44, 'zip');
   P(T('live', 4.2), 2300, 330, 40, 'jump'); P(T('live', 4.9), 1470, 305, 40, 'zip'); P(T('live', 6.0), 1470, 305, 40, 'hold');
-  P(T('live', 6.5), ...CORNER, 'zip'); P(T('live', 11.5), ...CORNER, 'hold'); P(T('live', 11.95), 2350, 100, 30, 'zip');
-  park(T('acc', 1.1), T('acc', 11.5));
+  P(T('live', 6.5), ...CORNER, 'zip'); P(T('live', 13.5), ...CORNER, 'hold'); P(T('live', 13.95), 2350, 100, 30, 'zip');
+  park(T('acc', 1.1), T('acc', 14.4));
   P(T('tok', TOK_STREAK[1]), TK.x0 + 150, 819, 44, 'jump'); P(T('tok', TOK_STREAK[1] + .5), -300, 819, 44, 'zip');
-  P(T('lat', 7.9), 2300, 100, 30, 'jump'); P(T('lat', 8.4), 1600, 250, 40, 'zip'); P(T('lat', 10.2), LAT.x0 - 6, LAT.rows.me - 4, 10, 'ease');
-  P(T('lat', 10.9), ...CORNER, 'zip'); P(T('lat', 17.5), ...CORNER, 'hold'); P(T('lat', 17.95), 2350, 100, 30, 'zip');
-  park(T('cacc', 1.1), T('cacc', 9.5));
-  park(T('rel', 1.1), T('rel', 22.5));
-  park(T('foot', 1.0), T('foot', 7.5));
+  P(T('lat', 9.7), 2300, 100, 30, 'jump'); P(T('lat', 10.2), 1600, 250, 40, 'zip'); P(T('lat', 12.0), LAT.x0 - 6, LAT.rows.me - 4, 10, 'ease');
+  P(T('lat', 12.7), ...CORNER, 'zip'); P(T('lat', 18.5), ...CORNER, 'hold'); P(T('lat', 18.95), 2350, 100, 30, 'zip');
+  park(T('cacc', 1.1), T('cacc', 10.4));
+  park(T('rel', 1.1), T('rel', 26.7));
+  park(T('foot', 1.0), T('foot', 11.4));
   P(T('code', .5), 2300, 100, 30, 'jump'); P(T('code', 1.0), ...CORNER, 'zip'); P(T('code', 6.3), ...CORNER, 'hold'); P(T('code', 6.7), 2350, 100, 30, 'zip');
   return k;
 }
 function kfPos(e) { return typeof e.p === 'function' ? e.p() : e.p; }
 function mascotPos(t) {
-  if (t >= T('speed', ZIP0 - .05) && t < T('speed', 11.6)) { const lt = (t - S.speed) / F.speed; if (lt < ZIP0) return { x: -999, y: 0, s: 0 }; return speedMascot(lt); }
+  if (t >= T('speed', ZIP0 - .05) && t < T('speed', 14.6)) { const lt = (t - S.speed) / F.speed; if (lt < ZIP0) return { x: -999, y: 0, s: 0 }; return speedMascot(lt); }
   if (t >= T('tok', TOK_STREAK[0]) && t < T('tok', TOK_STREAK[1])) return { x: tokCut((t - S.tok) / F.tok), y: 819, s: 44 };
   if (t >= S.end) return endMascot((t - S.end) / F.end);
   if (!KF) KF = buildKF();
@@ -415,7 +445,7 @@ function drawMascotAt(t) {
   ctx.restore();
   const le = (t - S.end) / F.end;
   const wink = t >= S.end ? bump(le, 12.0, 12.8) : 0, nod = wink * 10;
-  const happy = (t > T('speed', 5.1) && t < T('speed', 11.6)) || (le > 7.8 && wink < .01);
+  const happy = (t > T('speed', 5.1) && t < T('speed', 14.6)) || (le > 7.8 && wink < .01);
   drawMascot(p.x, p.y + nod, p.s, t, a, asm, happy, { wink });
   SA = SAo;
 }
@@ -517,22 +547,25 @@ function sceneSpeed(lt) {
     txt('Sam’s sister Anna moved to Oslo.', cx + 28, cy + 54, { size: 29, w: 700, a: cr.a });
     txt('found by meaning · keywords · time', cx + 28, cy + 94, { size: 20, w: 600, c: C.cyan, a: cr.a * .9 });
   }
+  // hero number, then the norm -> Mneme comparison
   const sp = rv(lt, 5.6, .5);
-  panel(1270, 290, 590, 590, sp.a, { r: 22 });
-  txt('FINDS THE RIGHT MEMORY IN', 1310, 352, { size: 20, w: 700, ls: 4, c: C.dim, a: sp.a });
+  panel(1250, 250, 620, 780, sp.a, { r: 22 });
+  txt('FINDS THE RIGHT MEMORY IN', 1290, 312, { size: 20, w: 700, ls: 4, c: C.dim, a: sp.a });
   const v = 3.6 * eoExpo(seg(lt, 5.8, 6.9));
-  ctx.save(); A(sp.a); ctx.font = `800 190px ${MONO}`; ctx.letterSpacing = '-6px';
-  const g = ctx.createLinearGradient(1310, 400, 1700, 580); g.addColorStop(0, '#ffffff'); g.addColorStop(.5, C.cyan); g.addColorStop(1, C.violet);
-  ctx.fillStyle = g; ctx.shadowColor = hexA(C.cyan, .6); ctx.shadowBlur = 40; ctx.fillText(v.toFixed(1), 1300, 545 + sp.dy);
+  ctx.save(); A(sp.a); ctx.font = `800 180px ${MONO}`; ctx.letterSpacing = '-6px';
+  const g = ctx.createLinearGradient(1290, 340, 1680, 500); g.addColorStop(0, '#ffffff'); g.addColorStop(.5, C.cyan); g.addColorStop(1, C.violet);
+  ctx.fillStyle = g; ctx.shadowColor = hexA(C.cyan, .6); ctx.shadowBlur = 40; ctx.fillText(v.toFixed(1), 1280, 480 + sp.dy);
   const vw = ctx.measureText('3.6').width; ctx.restore();
-  txt('ms', 1310 + vw + 6, 545, { size: 70, w: 700, c: C.cyan, a: sp.a });
+  txt('ms', 1290 + vw + 6, 480, { size: 66, w: 700, c: C.cyan, a: sp.a });
   const s1 = rv(lt, 6.6);
-  txt('across 100,000 memories', 1310, 610, { size: 30, w: 600, a: s1.a, dy: s1.dy });
-  txt('≈ 25 searches in one blink of an eye', 1310, 655, { size: 28, w: 500, c: C.cyan, a: s1.a, dy: s1.dy });
-  for (let i = 0; i < 25; i++) { const on = seg(lt, 7.0 + i * .03, 7.05 + i * .03); ctx.save(); A(s1.a * (.25 + .75 * on)); ctx.fillStyle = on > .5 ? C.cyan : C.faint; ctx.fillRect(1312 + i * 20, 690, 14, 26); ctx.restore(); }
-  txt('one blink ≈ 100 ms', 1312, 745, { size: 18, w: 500, c: C.foot, a: s1.a * seg(lt, 7.8, 8.2) });
-  txt('slowest 5%: 4.8 ms · saving a memory: 0.85 ms', 1310, 800, { size: 20, w: 500, c: C.foot, a: rv(lt, 7.4).a });
-  txt('one CPU core · no GPU', 1310, 832, { size: 20, w: 500, c: C.foot, a: rv(lt, 7.4).a });
+  txt('across 100,000 memories', 1290, 540, { size: 30, w: 600, a: s1.a, dy: s1.dy });
+  txt('≈ 25 searches in one blink of an eye', 1290, 582, { size: 26, w: 500, c: C.cyan, a: s1.a, dy: s1.dy });
+  line(1290, 615, 1830, 615, 'rgba(130,170,255,0.2)', rv(lt, 8.0).a, 1.5);
+  txt('THE NORM VS MNEME · SAME CONVERSATIONS, SAME PC', 1290, 655, { size: 17, w: 700, ls: 2, c: C.dim, a: rv(lt, 8.0).a });
+  normBar({ lt, x: 1290, y: 730, dy: 120, len: x => 330 * x / MEM0_LOCAL_SEARCH_MS, norm: MEM0_LOCAL_SEARCH_MS, ours: .18, tN: 8.2, tM: 9.8,
+    labN: 'The norm: Mem0, run locally', labNC: C.warm, labO: 'Mneme', colN: C.amber, colO: C.cyan, fmtV: fmtMsV, lab: 26,
+    badge: '≈ ' + fmt(Math.round(MEM0_LOCAL_SEARCH_MS / .18 / 10) * 10) + '× faster', tB: 11.8 });
+  txt('typical search · slowest 5%: 4.8 ms at 100k · saving a memory: 0.85 ms', 1290, 985, { size: 18, w: 500, c: C.foot, a: rv(lt, 12.2).a });
 }
 
 /* ---------- 3: live companion test ---------- */
@@ -542,7 +575,7 @@ function sceneLive(lt) {
   if (aOut > 0 && aIn.a > 0) {
     const a = aIn.a * aOut, px = 460 - seg(lt, 4.2, 4.7) * 300, py = 300 + aIn.dy, pw = 1000;
     panel(px, py, pw, 380, a, { r: 20 });
-    txt('REGULAR LLM, SEARCHING ON ITS OWN', px + 36, py + 54, { size: 20, w: 700, ls: 4, c: C.grey, a });
+    txt('THE NORM: A REGULAR LLM, SEARCHING ON ITS OWN', px + 36, py + 54, { size: 20, w: 700, ls: 4, c: C.grey, a });
     const Q = [['sister', 'nothing useful', 0], ['Anna', 'an unrelated note', 0], ['Anna moved', 'found it', 1]];
     Q.forEach((q, i) => {
       const t0 = .9 + i * 1.0, y = py + 135 + i * 82; if (lt < t0) return;
@@ -556,77 +589,61 @@ function sceneLive(lt) {
   if (bIn > 0 && bOut > 0) {
     const a = bIn * bOut, px = lerp(1960, 460, bIn), py = 300, pw = 1000;
     panel(px, py, pw, 380, a, { r: 20, glow: C.cyan });
-    txt('MNEME’S MEMORY BLOCK, ADDED BEFORE EVERY REPLY', px + 36, py + 54, { size: 20, w: 700, ls: 4, c: C.cyan, a });
+    txt('MNEME: A MEMORY BLOCK, ADDED BEFORE EVERY REPLY', px + 36, py + 54, { size: 20, w: 700, ls: 4, c: C.cyan, a });
     ['Sam’s sister Anna moved to Oslo.', 'Anna started a new job in March.', 'Sam likes short, warm replies.'].forEach((s, i) => txt('•  ' + s, px + 36, py + 135 + i * 64, { size: 30, w: 600, a: a * seg(lt, 4.9 + i * .12, 5.2 + i * .12) }));
     pill(px + 36, py + 330, 'ready before the model starts writing', { c: C.cyan, size: 22, a: a * seg(lt, 5.3, 5.6) });
   }
-  // one gauge: grey 42%, then cyan fills the same gauge to 75–80%
-  const gA = seg(lt, 6.3, 6.8); if (gA <= 0) return;
-  const cx = 960, cy = 600, R = 230, th = 46;
-  const arc = (f0, f1, c, a) => { if (f1 <= f0) return; ctx.save(); A(a); ctx.lineCap = 'butt'; ctx.strokeStyle = c; ctx.lineWidth = th; ctx.beginPath(); ctx.arc(cx, cy, R, -Math.PI / 2 + f0 * Math.PI * 2, -Math.PI / 2 + f1 * Math.PI * 2); ctx.stroke(); ctx.restore(); };
-  arc(0, 1, 'rgba(130,170,255,0.10)', gA);
-  const g1 = eo3(seg(lt, 6.6, 7.6)), g2 = eo3(seg(lt, 8.3, 9.5)), wr = seg(lt, 9.8, 10.2);
-  arc(0, .42 * g1, C.grey, gA);
-  arc(0, .75 * g2, C.cyan, gA); arc(.75, .75 + .05 * seg(g2, .85, 1), hexA(C.cyan, .5), gA);
-  arc(.80, .80 + .02 * wr, C.red, gA); arc(.82, .82 + .05 * wr, hexA(C.red, .45), gA);
-  if (g2 > 0) { const ang = -Math.PI / 2 + .8 * g2 * Math.PI * 2; glowAt(cx + Math.cos(ang) * R, cy + Math.sin(ang) * R, 60, C.cyan, .7 * gA); glowAt(cx, cy, 300, C.cyan, .08 * g2); }
-  const big = g2 < .5 ? Math.round(42 * g1) + '%' : g2 < 1 ? Math.round(lerp(42, 75, (g2 - .5) * 2)) + '%' : '75–80%';
-  txt(big, cx, cy + 30, { size: g2 >= 1 ? 76 : 92, w: 800, mono: true, al: 'center', c: g2 > .5 ? '#ffffff' : C.text, a: gA, glow: g2 > .5 ? hexA(C.cyan, .6) : undefined });
-  txt('replies used the right memory', cx, cy + 80, { size: 22, w: 500, al: 'center', c: C.dim, a: gA });
-  // labels either side
-  const l1 = rv(lt, 6.8);
-  txt('Regular LLM,', 200, 560, { size: 34, w: 700, c: C.grey, a: l1.a * (1 - g2 * .45) });
-  txt('searching on its own', 200, 602, { size: 34, w: 700, c: C.grey, a: l1.a * (1 - g2 * .45) });
-  txt('42%', 200, 680, { size: 64, w: 800, mono: true, c: C.grey, a: l1.a * (1 - g2 * .45) });
-  const l2 = rv(lt, 8.6);
-  txt('With Mneme', 1720, 560, { size: 40, w: 800, c: C.cyan, al: 'right', a: l2.a });
-  txt('75–80%', 1720, 640, { size: 64, w: 800, mono: true, c: C.cyan, al: 'right', a: l2.a, glow: hexA(C.cyan, .5) });
-  if (wr > 0) {
-    const ang = -Math.PI / 2 + .835 * Math.PI * 2, px = cx + Math.cos(ang) * (R + 30), py = cy + Math.sin(ang) * (R + 30);
-    line(px, py, px - 120, py - 110, '#ff8095', wr, 2);
-    txt('wrong memory: only 2–7%', px - 130, py - 122, { size: 28, w: 700, c: '#ff8095', al: 'right', a: wr });
-  }
-  const tk = rv(lt, 10.4);
-  txt('The right memory, almost twice as often.', 960, 990, { size: 36, w: 750, al: 'center', a: tk.a, dy: tk.dy });
+  // the norm's misses (red) shrink to Mneme's
+  const cA = rv(lt, 6.5);
+  if (cA.a <= 0) return;
+  txt('How often the right memory was missed', 160, 340, { size: 40, w: 750, a: cA.a, dy: cA.dy });
+  txt('turns where the reply needed a memory and didn’t use the right one', 160, 384, { size: 22, w: 500, c: C.dim, a: cA.a });
+  normBar({ lt, x: 160, y: 520, dy: 190, len: v => 1250 * v / 60, norm: 58, ours: 20, oursHi: 25, final: '20–25%', tN: 7.0, tM: 8.8,
+    labN: 'The norm: a regular LLM searching on its own', labNC: C.text, labO: 'Mneme', colN: C.red, colO: C.red, fmtV: v => Math.round(v) + '%',
+    badge: 'misses cut by more than half', tB: 11.0 });
+  const r2 = rv(lt, 11.6);
+  rich([{ s: 'Right memory used: ', size: 30, w: 500, c: C.dim }, { s: '42%', size: 34, w: 800, mono: true, c: C.grey }, { s: '  →  ', size: 30, w: 500, c: C.dim }, { s: '75–80%', size: 38, w: 800, mono: true, c: C.cyan }], 160, 900, { left: true, a: r2.a, dy: r2.dy });
 }
 
-/* ---------- 4: accuracy: 8× less reading, nothing lost ---------- */
+/* ---------- 4: same answers, 8× less reading (our run: same reader and judge for every row) ---------- */
+function pendingRow(x, y, label, a, filled, drawFilled) {
+  txt(label, x, y - 26, { size: 28, w: 700, c: C.warm, a });
+  if (filled) drawFilled(); else pill(x, y, 'pending: being measured', { c: C.grey, tc: '#cfd8ea', size: 22, a, bgA: .08 });
+}
 function sceneAcc(lt) {
-  header(lt, '8× less reading. No accuracy lost.', 'LoCoMo public benchmark · words of reading* per question, and how often the answer was right');
-  const RS = 300 / 26031, BX = 330;
-  const panels = [
-    { x: 130, title: 'Mneme', src: 'our measurement · 300 questions', tc: C.cyan, base: ['Read the whole chat', 21183, 78.3], it: ['Mneme', 2572, 79.7, C.cyan], chips: [['≈ 8× less reading', C.green], ['+1.4 pts right', C.green]], tB: .8, tI: 4.0, tC: 5.2 },
-    { x: 990, title: 'Mem0', src: 'as published in the Mem0 paper', tc: C.warm, base: ['Full context', 26031, 72.9], it: ['Mem0', 1764, 66.9, C.amber], chips: [['≈ 15× less reading', C.amber], ['−6.0 pts right', C.red]], tB: 1.3, tI: 2.6, tC: 5.5 }];
-  panels.forEach(P => {
-    const pa = rv(lt, P.tB - .4).a, x = P.x, y = 260;
-    panel(x, y, 800, 620, pa, { r: 22, glow: P.x === 130 && lt > P.tI ? C.cyan : undefined });
-    txt(P.title, x + 30, y + 62, { size: 40, w: 800, c: P.tc, a: pa });
-    txt(P.src, x + 30, y + 96, { size: 20, w: 500, c: C.dim, a: pa });
-    const rows = [[P.base, P.tB, C.grey], [P.it, P.tI, P.it[3]]];
-    txt('WORDS OF READING* PER QUESTION', x + 30, y + 160, { size: 18, w: 700, ls: 3, c: C.dim, a: pa });
-    txt('ANSWERS RIGHT', x + 30, y + 360, { size: 18, w: 700, ls: 3, c: C.dim, a: pa });
-    rows.forEach(([r, t0, col], j) => {
-      const ra = rv(lt, t0).a, p1 = eo3(seg(lt, t0, t0 + .9)), p2 = eo3(seg(lt, t0 + .3, t0 + 1.2));
-      const y1 = y + 210 + j * 62, y2 = y + 410 + j * 62;
-      txt(r[0], x + 30, y1 + 10, { size: 29, w: 700, a: ra, c: j ? col : C.text });
-      txt(r[0], x + 30, y2 + 10, { size: 29, w: 700, a: ra, c: j ? col : C.text });
-      ctx.save(); A(ra); ctx.fillStyle = col; ctx.beginPath(); ctx.roundRect(x + BX, y1 - 14, Math.max(2, r[1] * RS * p1), 28, 6); ctx.fill();
-      ctx.fillStyle = 'rgba(130,170,255,0.10)'; ctx.beginPath(); ctx.roundRect(x + BX, y2 - 14, 300, 28, 6); ctx.fill();
-      ctx.fillStyle = col; ctx.beginPath(); ctx.roundRect(x + BX, y2 - 14, 300 * r[2] / 100 * p2, 28, 6); ctx.fill(); ctx.restore();
-      if (col === C.cyan) { glowAt(x + BX + r[1] * RS * p1, y1, 40, C.cyan, .6 * ra); glowAt(x + BX + 300 * r[2] / 100 * p2, y2, 40, C.cyan, .6 * ra); }
-      txt(fmt(r[1] * p1), x + BX + 16 + Math.max(2, r[1] * RS * p1), y1 + 11, { size: 30, w: 700, mono: true, a: ra * seg(p1, 0, .3), c: j ? '#ffffff' : C.text });
-      txt((r[2] * p2).toFixed(1) + '%', x + BX + 316, y2 + 11, { size: 30, w: 700, mono: true, a: ra * seg(p2, 0, .3), c: j ? '#ffffff' : C.text });
-    });
-    let cx = x + 30; P.chips.forEach(([s, c], k) => { const bp = eoBack(seg(lt, P.tC + k * .3, P.tC + .4 + k * .3)); if (bp > 0) cx += pill(cx, y + 570, s, { c, size: 26 * clamp(bp, .2, 1.2), a: clamp(bp) }) + 14; });
+  header(lt, 'Same answers. 8× less reading.', 'LoCoMo public benchmark · 300 questions · our run, same reader and judge for every row');
+  // left: reading per question
+  const pL = rv(lt, .3).a;
+  panel(130, 250, 820, 700, pL, { r: 22 });
+  txt('WORDS OF READING* PER QUESTION', 170, 306, { size: 20, w: 700, ls: 3, c: C.dim, a: pL });
+  const RL = v => 520 * v / 21183;
+  normBar({ lt, x: 170, y: 400, dy: 140, len: RL, norm: 21183, ours: 2572, tN: .6, tM: 2.0, labN: 'The norm: read the whole chat', labO: 'Mneme', colN: C.grey, colO: C.cyan, fmtV: v => fmt(v), badge: '≈ 8× less', tB: 3.8 });
+  normBar({ lt, noNorm: 1, x: 170, y: 400, dy: 280, len: RL, norm: 21183, ours: 639, tN: .6, tM: 4.2, labO: 'Mneme + saved facts', labOC: '#b9a4ff', colN: C.grey, colO: C.violet, fmtV: v => fmt(v), badge: '≈ 33× less', tB: 6.0 });
+  const m1 = rv(lt, 12.0).a;
+  pendingRow(170, 830, 'Mem0, same setup', m1, MEM0_SAME_SETUP_TOKENS > 0, () => {
+    ctx.save(); A(m1); ctx.fillStyle = C.amber; ctx.beginPath(); ctx.roundRect(170, 816, RL(MEM0_SAME_SETUP_TOKENS), 28, 6); ctx.fill(); ctx.restore();
+    txt(fmt(MEM0_SAME_SETUP_TOKENS), 184 + RL(MEM0_SAME_SETUP_TOKENS), 840, { size: 32, w: 800, mono: true, c: C.warm, a: m1 });
   });
-  const tk = rv(lt, 6.4);
-  rich([{ s: 'Others read less and get less right. ', size: 34, w: 500, c: C.dim }, { s: 'Mneme reads less and stays right.', size: 34, w: 750 }], 960, 960, { a: tk.a, dy: tk.dy });
-  footnote('*words = tokens. Mneme: LoCoMo, 300 questions, our measurement. Mem0 figures as published in the Mem0 paper (arXiv 2504.19413).', seg(lt, 1, 1.6));
+  // right: wrong answers (red)
+  const pR = rv(lt, 6.4).a;
+  panel(990, 250, 800, 700, pR, { r: 22 });
+  txt('WRONG ANSWERS', 1030, 306, { size: 20, w: 700, ls: 3, c: C.dim, a: pR });
+  const RW = v => 480 * v / 25;
+  normBar({ lt, x: 1030, y: 400, dy: 140, len: RW, norm: 21.7, ours: 20.3, tN: 6.8, tM: 8.0, labN: 'The norm: read the whole chat', labO: 'Mneme (top 10)', colN: C.red, colO: C.red, fmtV: v => v.toFixed(1) + '%', badge: '−1.4 pts', tB: 9.8 });
+  normBar({ lt, noNorm: 1, x: 1030, y: 400, dy: 280, len: RW, norm: 21.7, ours: 19.0, tN: 6.8, tM: 10.0, labO: 'Mneme (top 20)', colN: C.red, colO: C.red, fmtV: v => v.toFixed(1) + '%', badge: '−2.7 pts', tB: 11.8 });
+  pendingRow(1030, 830, 'Mem0, same setup', m1, MEM0_SAME_SETUP_ACC > 0, () => {
+    const wr = 100 - MEM0_SAME_SETUP_ACC;
+    ctx.save(); A(m1); ctx.fillStyle = C.red; ctx.beginPath(); ctx.roundRect(1030, 816, RW(wr), 28, 6); ctx.fill(); ctx.restore();
+    txt(wr.toFixed(1) + '%', 1044 + RW(wr), 840, { size: 32, w: 800, mono: true, c: C.warm, a: m1 });
+  });
+  const tk = rv(lt, 12.6);
+  txt('Reads 8× less, and gets slightly fewer answers wrong.', 960, 1000, { size: 34, w: 750, al: 'center', a: tk.a, dy: tk.dy });
+  footnote('*words = tokens, the word pieces an AI reads. Wrong = 100% − right. Mneme top 20 reads 5,087 words per question.', seg(lt, 1, 1.6), 1048);
 }
 
 /* ---------- 5: % right and reading per question ---------- */
 const TOKROWS = [
-  { l: 'Read the whole chat', n: 21183, acc: '78.3%', base: 1 },
+  { l: 'The norm: whole chat', n: 21183, acc: '78.3%', base: 1 },
   { l: 'Full context (paper)', n: 26031, acc: '72.90%', comp: 1 },
   { l: 'OpenAI memory', n: 4437, acc: '52.90%', comp: 1 },
   { l: 'Zep', n: 3911, acc: '65.99%', comp: 1 },
@@ -637,7 +654,7 @@ const TOKROWS = [
   { l: 'Mneme', n: 2572, acc: '79.7%', me: 1, c: C.cyan, badge: '≈ 8× less' },
   { l: 'Mneme + saved facts', n: 639, acc: '78.0%', me: 2, c: C.violet, badge: '≈ 33× less' }];
 function sceneTok(lt) {
-  header(lt, 'Who gets it right, and how much they read', 'LoCoMo · how often the answer was right, and words of reading* per question');
+  header(lt, 'Published figures: who gets it right, and how much they read', 'LoCoMo · % right and words of reading* per question · competitor rows from the Mem0 paper', { size: 52 });
   const ppt = TK.maxW / 26031, cut = lt < TOK_STREAK[0] ? 99999 : lt < TOK_STREAK[1] ? tokCut(lt) : -1;
   const hA = seg(lt, .4, .9), hB = seg(lt, 3.4, 3.9);
   txt('% RIGHT', TK.accX, 250, { size: 18, w: 700, ls: 3, c: C.dim, al: 'right', a: hA });
@@ -684,9 +701,9 @@ function sceneTok(lt) {
 const latHead = lt => 59820 * Math.pow(seg(lt, .6, 3.9), 2.4);
 function latView(lt) {
   if (lt < 4.2) { const hi = Math.max(700, latHead(lt) + 140); return [hi - 700, hi]; }
-  if (lt < 6.4) { const e = eio3(seg(lt, 4.2, 5.4)); return [lerp(59960 - 700, 0, e), Math.exp(lerp(Math.log(59960), Math.log(64000), e))]; }
-  if (lt < 8.4) { const e = eio3(seg(lt, 6.4, 7.6)); return [0, Math.exp(lerp(Math.log(64000), Math.log(700), e))]; }
-  const e = eio3(seg(lt, 8.4, 10.2)); return [0, 700 * Math.pow(1 / 700, e)];
+  if (lt < 6.6) { const e = eio3(seg(lt, 4.2, 5.4)); return [lerp(59960 - 700, 0, e), Math.exp(lerp(Math.log(59960), Math.log(64000), e))]; }
+  if (lt < 10.2) { const e = eio3(seg(lt, 6.6, 7.8)); return [0, Math.exp(lerp(Math.log(64000), Math.log(700), e))]; }
+  const e = eio3(seg(lt, 10.2, 12.0)); return [0, 700 * Math.pow(1 / 700, e)];
 }
 function fmtT(v, step) {
   if (Math.abs(v) < 1e-9) return '0';
@@ -695,79 +712,91 @@ function fmtT(v, step) {
   return v.toFixed(step < .1 ? 2 : 1) + ' ms';
 }
 function sceneLat(lt) {
-  header(lt, 'No internet round trip. Under a millisecond.', 'Search time · hosted memory services vs. Mneme on your PC');
-  const [lo, hi] = latView(lt), X0 = LAT.x0, Wd = LAT.w, px = ms => X0 + (ms - lo) / (hi - lo) * Wd, ay = 800, ga = seg(lt, .3, .8);
-  const dive = lt > 8.4 ? Math.sin(Math.PI * seg(lt, 8.4, 10.2)) : 0;
-  if (dive > .01) { const r = rng(9); ctx.save(); ctx.globalCompositeOperation = 'lighter'; for (let i = 0; i < 90; i++) { const ang = r() * 6.28, r0 = 80 + r() * 900, len = 80 + r() * 300 * dive; A(dive * .35 * r()); ctx.strokeStyle = r() < .5 ? C.cyan : '#ffffff'; ctx.lineWidth = 1 + r() * 2; ctx.beginPath(); ctx.moveTo(X0 + Math.cos(ang) * r0, LAT.rows.me + Math.sin(ang) * r0); ctx.lineTo(X0 + Math.cos(ang) * (r0 + len), LAT.rows.me + Math.sin(ang) * (r0 + len)); ctx.stroke(); } ctx.restore();
-    txt('zooming in ×700', 960, 880, { size: 34, w: 700, al: 'center', c: C.cyan, a: dive }); }
-  // axis and ticks (clipped to the chart)
+  header(lt, 'No internet round trip. Under a millisecond.', 'Search time · hosted services and Mem0 on this PC vs. Mneme');
+  const R = LAT.rows, [lo, hi] = latView(lt), X0 = LAT.x0, Wd = LAT.w, px = ms => X0 + (ms - lo) / (hi - lo) * Wd, ay = 790, ga = seg(lt, .3, .8);
+  const dive = lt > 10.2 ? Math.sin(Math.PI * seg(lt, 10.2, 12.0)) : 0;
+  if (dive > .01) { const r = rng(9); ctx.save(); ctx.globalCompositeOperation = 'lighter'; for (let i = 0; i < 90; i++) { const ang = r() * 6.28, r0 = 80 + r() * 900, len = 80 + r() * 300 * dive; A(dive * .35 * r()); ctx.strokeStyle = r() < .5 ? C.cyan : '#ffffff'; ctx.lineWidth = 1 + r() * 2; ctx.beginPath(); ctx.moveTo(X0 + Math.cos(ang) * r0, R.me + Math.sin(ang) * r0); ctx.lineTo(X0 + Math.cos(ang) * (r0 + len), R.me + Math.sin(ang) * (r0 + len)); ctx.stroke(); } ctx.restore();
+    txt('zooming in ×700', 960, 900, { size: 34, w: 700, al: 'center', c: C.cyan, a: dive }); }
   const step = niceStep((hi - lo) / 7);
-  ctx.save(); ctx.beginPath(); ctx.rect(X0 - 40, 240, Wd + 80, 620); ctx.clip();
-  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) { const x = px(v); line(x, 280, x, ay - 20, v ? 'rgba(130,170,255,0.10)' : 'rgba(234,242,255,0.6)', ga, v ? 1 : 2.5); txt(fmtT(v, step), x, ay + 14, { size: 20, w: 500, c: C.dim, al: 'center', a: ga }); }
+  ctx.save(); ctx.beginPath(); ctx.rect(X0 - 40, 240, Wd + 80, 600); ctx.clip();
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) { const x = px(v); line(x, 270, x, ay - 20, v ? 'rgba(130,170,255,0.10)' : 'rgba(234,242,255,0.6)', ga, v ? 1 : 2.5); txt(fmtT(v, step), x, ay + 14, { size: 20, w: 500, c: C.dim, al: 'center', a: ga }); }
   ctx.restore();
-  const row = (y, label, sub, lc, a) => { txt(label, X0 - 24, y + 4, { size: 30, w: 750, al: 'right', a, c: lc }); txt(sub, X0 - 24, y + 32, { size: 20, w: 500, al: 'right', a, c: C.dim }); };
-  const bar = (y, ms, col, p, valTxt, big) => {
-    const x1 = px(ms * p), xs = Math.max(X0, px(0)); if (x1 <= X0 + .2) return null;
-    const off = x1 > X0 + Wd + 40, xe = Math.min(x1, X0 + Wd + 40);
-    ctx.save(); A(1); const g = ctx.createLinearGradient(xs, 0, Math.max(xe, xs + 1), 0); g.addColorStop(0, hexA(col, .2)); g.addColorStop(1, hexA(col, .85));
-    ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(xs, y - 18, Math.max(xe - xs, .5), big ? 40 : 32, [0, 8, 8, 0]); ctx.fill();
-    if (off) { ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(xe, y - 28); ctx.lineTo(xe + 30, y - 2); ctx.lineTo(xe, y + 24); ctx.fill(); }
+  const row = (y, label, sub, lc, a) => { txt(label, X0 - 24, y + 4, { size: 29, w: 750, al: 'right', a, c: lc }); txt(sub, X0 - 24, y + 30, { size: 20, w: 500, al: 'right', a, c: C.dim }); };
+  const bar = (y, ms, col, p, valTxt, big, alpha = 1) => {
+    const x1 = px(ms * p), xs = Math.max(X0, px(0)); if (x1 <= X0 + .2 && !big) return null;
+    const off = x1 > X0 + Wd + 40, xe = Math.max(Math.min(x1, X0 + Wd + 40), xs + (big ? 3 : .5));
+    ctx.save(); A(alpha); const g = ctx.createLinearGradient(xs, 0, Math.max(xe, xs + 1), 0); g.addColorStop(0, hexA(col, .25)); g.addColorStop(1, hexA(col, .9));
+    ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(xs, y - 16, xe - xs, big ? 36 : 30, [0, 8, 8, 0]); ctx.fill();
+    if (off) { ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(xe, y - 26); ctx.lineTo(xe + 30, y - 1); ctx.lineTo(xe, y + 24); ctx.fill(); }
     ctx.restore();
-    if (valTxt) txt(valTxt, off ? xe + 44 : xe + 16, y + 12, { size: big ? 44 : 34, w: 800, mono: true, a: seg(p, .5, 1), c: big ? '#ffffff' : C.warm, glow: big ? hexA(C.cyan, .7) : undefined });
+    if (valTxt) txt(valTxt, off ? xe + 44 : xe + 16, y + 12, { size: big ? 42 : 32, w: 800, mono: true, a: alpha * seg(p, .5, 1), c: big ? '#ffffff' : C.warm, glow: big ? hexA(C.cyan, .7) : undefined });
     return xe;
   };
-  // LangMem, followed by the camera
-  row(LAT.rows.lang, 'LangMem', 'hosted · network included · search p95', C.warm, rv(lt, .3).a);
-  const head = lt < 4.2 ? latHead(lt) : 59820, lp = head / 59820;
-  const xe = bar(LAT.rows.lang, 59820, AMB[5], lp, null);
-  if (lt < 4.2 && lt > .6) { const hx = Math.min(px(head), X0 + Wd); txt((head / 1000).toFixed(1) + ' s', hx, LAT.rows.lang - 30, { size: 40, w: 800, mono: true, c: C.warm, al: 'right', a: 1 }); }
-  if (lt >= 4.2 && xe) { const off = px(59820) > X0 + Wd + 40; txt(off ? '59.8 s · a full minute →' : '59.8 s', off ? X0 + Wd + 30 : xe + 16, off ? LAT.rows.lang - 30 : LAT.rows.lang + 12, { size: off ? 26 : 34, w: 800, al: off ? 'right' : 'left', mono: !off, c: C.warm, a: seg(lt, 4.2, 4.6) }); }
+  // LangMem, followed by the camera all the way out
+  row(R.lang, 'LangMem', 'hosted · network included · p95', C.warm, rv(lt, .3).a);
+  const head = lt < 4.2 ? latHead(lt) : 59820;
+  const xe = bar(R.lang, 59820, AMB[5], head / 59820, null);
+  if (lt < 4.2 && lt > .6) txt((head / 1000).toFixed(1) + ' s', Math.min(px(head), X0 + Wd), R.lang - 28, { size: 40, w: 800, mono: true, c: C.warm, al: 'right' });
+  if (lt >= 4.2 && xe) { const off = px(59820) > X0 + Wd + 40; txt(off ? '59.8 s · a full minute →' : '59.8 s', off ? X0 + Wd + 30 : xe + 16, off ? R.lang - 28 : R.lang + 12, { size: off ? 26 : 32, w: 800, al: off ? 'right' : 'left', mono: !off, c: C.warm, a: seg(lt, 4.2, 4.6) }); }
   const ra = seg(lt, 4.6, 5.0);
-  row(LAT.rows.zep, 'Zep', 'hosted · network included · search p95', C.warm, ra); bar(LAT.rows.zep, 632, AMB[1], eo3(seg(lt, 4.6, 5.4)), '632 ms');
-  row(LAT.rows.mem0, 'Mem0', 'hosted · network included · search p95', C.warm, ra); bar(LAT.rows.mem0, 200, AMB[0], eo3(seg(lt, 4.8, 5.6)), '200 ms');
-  if (lt > 5.4 && lt < 6.6) txt('a full minute, next to a fraction of a second', 960, 900, { size: 30, w: 600, al: 'center', c: C.dim, a: bump(lt, 5.4, 6.6) * 1.3 });
-  const here = seg(lt, 7.6, 7.9) * (1 - seg(lt, 8.4, 8.8));
-  row(LAT.rows.me, here > .5 ? 'Mneme is here →' : 'Mneme', 'on your PC · no network · search p95', C.cyan, Math.max(here, seg(lt, 9.0, 9.4)));
-  if (here > 0) glowAt(X0, LAT.rows.me, 30 + 10 * Math.sin(lt * 8), C.cyan, here);
-  bar(LAT.rows.me, .28, C.cyan, eo3(seg(lt, 10.3, 11.1)), '0.28 ms', true);
-  if (lt > 10.3) { const fl = Math.exp(-(lt - 10.3) * 2); glowAt(px(.28 * eo3(seg(lt, 10.3, 11.1))), LAT.rows.me, 60 + 160 * fl, C.cyan, .35 + .5 * fl); }
-  stamp(1460, LAT.rows.me + 2, 'UNDER 1 ms', C.green, seg(lt, 11.4, 11.7));
-  const f8 = rv(lt, 12.0);
-  rich([{ s: 'Still ', size: 29, w: 500, c: C.dim }, { s: '4.8 ms', size: 29, w: 800, c: C.cyan, mono: true }, { s: ' at 100,000 memories', size: 29, w: 500, c: C.dim }], X0 + 14, LAT.rows.me + 70, { left: true, a: f8.a });
-  const tk = rv(lt, 12.6), n = Math.round(700 * eo3(seg(lt, 12.8, 14.0)));
-  rich([{ s: 'In the time a hosted memory answers once (Mem0, 200 ms), Mneme answers ≈ ', size: 30, w: 500, c: C.dim }, { s: String(n).padStart(3, ' '), size: 36, w: 800, c: C.cyan, mono: true }, { s: ' times.', size: 30, w: 500, c: C.dim }], 960, 930, { a: tk.a, dy: tk.dy });
-  footnote('Search p95 as published: Mem0 paper (arXiv 2504.19413), Zep blog (Zep’s own figure). Hosted services include the network and embedding API; Mneme runs inside your app on a PC.', seg(lt, 1, 1.6));
+  row(R.zep, 'Zep', 'hosted · network included · p95', C.warm, ra); bar(R.zep, 632, AMB[1], eo3(seg(lt, 4.6, 5.4)), '632 ms');
+  row(R.mem0, 'Mem0', 'hosted · network included · p95', C.warm, ra); bar(R.mem0, 200, AMB[0], eo3(seg(lt, 4.8, 5.6)), '200 ms');
+  row(R.local, 'Mem0 on this PC', 'the norm · same conversations · typical', C.warm, ra); bar(R.local, MEM0_LOCAL_SEARCH_MS, AMB[3], eo3(seg(lt, 5.0, 5.8)), fmtMsV(MEM0_LOCAL_SEARCH_MS));
+  if (lt > 5.4 && lt < 6.8) txt('a full minute, next to a fraction of a second', 960, 900, { size: 30, w: 600, al: 'center', c: C.dim, a: clamp(bump(lt, 5.4, 6.8) * 1.3) });
+  // the norm's bar drops into Mneme's row and shrinks, then the camera dives to find it
+  const hl = seg(lt, 8.0, 8.3) * (1 - seg(lt, 10.0, 10.4));
+  if (hl > 0) { ctx.save(); A(hl * .8); ctx.strokeStyle = C.text; ctx.lineWidth = 2; ctx.setLineDash([6, 5]); ctx.strokeRect(X0 - 8, R.local - 26, px(MEM0_LOCAL_SEARCH_MS) - X0 + 16, 50); ctx.restore(); txt('THE NORM', px(MEM0_LOCAL_SEARCH_MS) + 150, R.local + 10, { size: 20, w: 800, ls: 3, c: C.text, a: hl }); }
+  const drop = eio3(seg(lt, 8.4, 9.0)), mor = eio3(seg(lt, 9.0, 10.0));
+  row(R.me, 'Mneme', 'on your PC · same conversations · typical', C.cyan, Math.max(drop, 0));
+  if (drop > 0) {
+    const y = lerp(R.local, R.me, drop), v = lerp(MEM0_LOCAL_SEARCH_MS, .18, mor);
+    const col = mor < .5 ? AMB[3] : C.cyan;
+    bar(y, v, col, 1, fmtMsV(v), true);
+    if (mor > 0 && mor < 1) glowAt(px(v), y, 60, C.cyan, .7);
+  }
+  if (lt > 12.0) { const fl = Math.exp(-(lt - 12.0) * 2); glowAt(px(.18), R.me, 60 + 160 * fl, C.cyan, .35 + .5 * fl); }
+  txt('slowest 5%: 0.28 ms', X0 + 14, R.me + 52, { size: 22, w: 600, c: C.dim, a: seg(lt, 12.2, 12.6) });
+  stamp(1470, R.me + 2, 'UNDER 1 ms', C.green, seg(lt, 12.4, 12.7));
+  const f8 = rv(lt, 13.2);
+  rich([{ s: 'Still ', size: 29, w: 500, c: C.dim }, { s: '3.6 ms', size: 29, w: 800, c: C.cyan, mono: true }, { s: ' at 100,000 memories', size: 29, w: 500, c: C.dim }], 960, 880, { a: f8.a, dy: f8.dy });
+  const tk = rv(lt, 14.2), mult = Math.round(MEM0_LOCAL_SEARCH_MS / .18 / 10) * 10, n = Math.round(mult * eo3(seg(lt, 14.4, 15.6)));
+  rich([{ s: 'In the time Mem0 answers once on this PC, Mneme answers ≈ ', size: 30, w: 500, c: C.dim }, { s: String(n).padStart(String(mult).length, ' '), size: 36, w: 800, c: C.cyan, mono: true }, { s: ' times.', size: 30, w: 500, c: C.dim }], 960, 950, { a: tk.a, dy: tk.dy });
+  footnote('Hosted: search p95 as published (Mem0 paper, arXiv 2504.19413; Zep blog), network and embedding API included. Mem0 on this PC and Mneme: our run, typical (median) search.', seg(lt, 1, 1.6));
 }
 
-/* ---------- 7: competitor accuracy vs own baseline ---------- */
+/* ---------- 7: wrong answers, each setup vs. its own whole chat (published figures) ---------- */
 function sceneCacc(lt) {
-  header(lt, 'Others lose accuracy when they shrink the chat. Mneme doesn’t.', 'Points gained (+) or lost (−) vs. reading the whole chat, each against its own baseline', { size: 50 });
+  header(lt, 'Shrink the chat: Mem0 gets more wrong. Mneme gets fewer wrong.', 'Wrong answers on LoCoMo · each setup against reading its own whole chat (the norm)', { size: 46 });
   const rows = [
-    { l: 'Mneme (top 10)', s: '79.7% vs 78.3% · DeepSeek reader and judge', v: 1.4, me: 1 },
-    { l: 'Mneme (top 20)', s: '81.0% vs 78.3% · reads 5,087 words*', v: 2.7, me: 1 },
-    { l: 'Zep', s: '75.14% vs 72.90% · GPT-4o-mini · Zep’s own figure', v: 2.2 },
-    { l: 'Mem0 graph', s: '68.44% vs 72.90% · Mem0 paper', v: -4.5 },
-    { l: 'Mem0', s: '66.88% vs 72.90% · Mem0 paper', v: -6.0 }];
-  const ga = seg(lt, .3, .9), bandA = seg(lt, .6, 1.1);
-  ctx.save(); A(bandA * .7); ctx.fillStyle = 'rgba(234,242,255,0.06)'; ctx.fillRect(CA.z - 4.6 * CA.sc, 250, 9.2 * CA.sc, 500);
-  ctx.setLineDash([6, 6]); ctx.strokeStyle = 'rgba(234,242,255,0.25)'; ctx.strokeRect(CA.z - 4.6 * CA.sc, 250, 9.2 * CA.sc, 500); ctx.restore();
-  txt('measurement range (±4.6 pts)', CA.z, 240, { size: 20, w: 600, c: C.dim, al: 'center', a: bandA });
-  for (let v = -6; v <= 3; v++) { const x = CA.z + v * CA.sc; line(x, 250, x, 750, v ? 'rgba(130,170,255,0.06)' : 'rgba(234,242,255,0.7)', ga, v ? 1 : 2.5); if (v % 2 === 0) txt((v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v), x, 782, { size: 20, w: 500, c: C.dim, al: 'center', a: ga }); }
+    { l: 'Zep', s: 'GPT-4o-mini judge · Zep’s own figure', n: 27.10, v: 24.86, d: 2, t: .9 },
+    { l: 'Mem0 graph', s: 'Mem0 paper', n: 27.10, v: 31.56, d: 2, t: 2.0 },
+    { l: 'Mem0', s: 'Mem0 paper', n: 27.10, v: 33.12, d: 2, t: 3.1 },
+    { l: 'Mneme (top 10)', s: 'DeepSeek reader and judge · our run', n: 21.7, v: 20.3, d: 1, t: 4.5, me: 1 },
+    { l: 'Mneme (top 20)', s: 'reads 5,087 words* per question', n: 21.7, v: 19.0, d: 1, t: 5.6, me: 1 }];
+  const X0 = 620, len = v => 760 * v / 36, ga = seg(lt, .3, .8);
+  for (let v = 0; v <= 35; v += 5) { const x = X0 + len(v); line(x, 250, x, 790, v ? 'rgba(130,170,255,0.07)' : 'rgba(234,242,255,0.5)', ga, v ? 1 : 2); txt(v + '%', x, 822, { size: 20, w: 500, c: C.dim, al: 'center', a: ga }); }
+  ctx.save(); A(ga); ctx.strokeStyle = '#ff8095'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.strokeRect(X0, 236, 34, 18); ctx.restore();
+  txt('the norm: whole chat', X0 + 44, 252, { size: 20, w: 600, c: C.dim, a: ga });
+  ctx.save(); A(ga); ctx.fillStyle = C.red; ctx.fillRect(X0 + 290, 236, 34, 18); ctx.restore();
+  txt('with memory', X0 + 334, 252, { size: 20, w: 600, c: C.dim, a: ga });
   rows.forEach((r, i) => {
-    const y = CA.rows[i], t0 = r.me ? 2.4 + i * .3 : 1.0 + (i - 2) * .3, lr = rv(lt, t0 - .2);
-    txt(r.l, 130, y + 2, { size: 30, w: 750, a: lr.a, c: r.me ? C.cyan : C.warm });
-    txt(r.s, 130, y + 32, { size: 20, w: 500, a: lr.a, c: C.dim });
-    const p = eoExpo(seg(lt, t0, t0 + 1.0)), w = r.v * CA.sc * p, col = r.me ? C.cyan : AMB[i % AMB.length];
-    ctx.save(); A(r.me ? .95 : .8); ctx.fillStyle = col; ctx.beginPath();
-    if (w >= 0) ctx.roundRect(CA.z, y - 22, Math.max(w, .1), 36, [0, 8, 8, 0]); else ctx.roundRect(CA.z + w, y - 22, -w, 36, [8, 0, 0, 8]);
-    ctx.fill(); ctx.restore();
-    if (r.me) glowAt(CA.z + w, y - 4, 50, C.cyan, .5 * p);
-    const vs = (r.v > 0 ? '+' : '−') + Math.abs(r.v * p).toFixed(1) + ' pts';
-    txt(vs, r.v > 0 ? CA.z + w + 16 : CA.z + 16, y + 10, { size: 34, w: 800, mono: true, a: seg(p, 0, .3), c: r.me ? '#ffffff' : C.warm });
+    const y = 320 + i * 100, ra = rv(lt, r.t - .2).a, gN = eo3(seg(lt, r.t, r.t + .7)), mor = eio3(seg(lt, r.t + .9, r.t + 1.9));
+    txt(r.l, 130, y + 4, { size: 30, w: 750, a: ra, c: r.me ? C.cyan : C.warm });
+    txt(r.s, 130, y + 32, { size: 20, w: 500, a: ra, c: C.dim });
+    if (ra <= 0) return;
+    ctx.save(); A(ra); ctx.fillStyle = 'rgba(255,77,109,0.18)'; ctx.strokeStyle = '#ff8095'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+    ctx.beginPath(); ctx.roundRect(X0, y - 16, len(r.n) * gN, 34, 6); ctx.fill(); ctx.stroke(); ctx.restore();
+    const cur = lerp(r.n, r.v, mor);
+    if (mor > 0) { ctx.save(); A(ra * .92); ctx.fillStyle = C.red; ctx.beginPath(); ctx.roundRect(X0, y - 16, len(cur), 34, 6); ctx.fill(); ctx.restore(); if (mor < 1) glowAt(X0 + len(cur), y, 46, C.red, .6); }
+    const xe = X0 + len(Math.max(r.n, cur)) + 16;
+    const vt = mor <= 0 ? r.n.toFixed(r.d) + '%' : r.n.toFixed(r.d) + '% → ' + cur.toFixed(r.d) + '%';
+    const tw = txt(vt, xe, y + 12, { size: 30, w: 800, mono: true, c: r.me ? '#ffffff' : C.warm, a: ra * seg(gN, .5, 1) });
+    const bp = eoBack(seg(lt, r.t + 2.0, r.t + 2.4)), dl = r.v - r.n;
+    if (bp > 0) pill(xe + tw + 16, y, (dl < 0 ? '−' : '+') + Math.abs(dl).toFixed(1) + ' pts wrong', { c: dl < 0 ? C.green : C.red, size: 22 * clamp(bp, .2, 1.2), a: clamp(bp) });
   });
-  const m = rv(lt, 4.0);
-  txt('Mneme keeps whole-chat accuracy while reading a fraction of it.', 960, 880, { size: 38, w: 700, al: 'center', a: m.a, dy: m.dy });
-  footnote('Each setup against its own whole-chat baseline. Sources: Mneme, our measurement; Zep blog; Mem0 paper (arXiv 2504.19413). *words = tokens.', seg(lt, 1, 1.6));
+  const m = rv(lt, 8.2);
+  txt('Mneme gets fewer answers wrong while reading a fraction of the chat.', 960, 905, { size: 36, w: 700, al: 'center', a: m.a, dy: m.dy });
+  footnote('Wrong = 100% − right. Sources: Mneme, our run; Zep blog (Zep’s own figure); Mem0 paper (arXiv 2504.19413). Each setup is compared only with its own whole-chat baseline. *words = tokens.', seg(lt, 1, 1.6), 1045);
 }
 
 /* ---------- 8: faster every release ---------- */
@@ -775,35 +804,34 @@ const TGT_A = P3(FPI[0][123]), ROUTE_A = route(5, TGT_A);
 const STRIKES = Array.from({ length: 14 }, (_, k) => { const tg = P3(FPI[0][(k * 977 + 300) % FPI[0].length]); return route(40 + k, tg); });
 const DUP = (() => { const r = rng(55); const idx = Array.from({ length: 122 }, (_, i) => i); for (let i = 121; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [idx[i], idx[j]] = [idx[j], idx[i]]; } const rank = []; idx.forEach((v, k) => rank[v] = k); return rank; })();
 function spinner(x, y, r, t, c, a) { ctx.save(); A(a); ctx.strokeStyle = c; ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.beginPath(); ctx.arc(x, y, r, t * 5, t * 5 + 4.2); ctx.stroke(); ctx.restore(); }
-const BEATS = [[.8, 5.3, 'Reading text'], [5.3, 10.3, 'Opening the memory'], [10.3, 14.3, 'Edits from other apps'], [14.3, 19.3, 'Growing memory'], [19.3, 23.0, 'Double-checks']];
+const BEATS = [[.8, 5.3, 'Reading text'], [5.3, 11.3, 'Opening the memory'], [11.3, 15.8, 'Edits from other apps'], [15.8, 20.8, 'Growing memory'], [20.8, 27.3, 'Double-checks']];
 function sceneRel(lt) {
-  header(lt, 'Faster every release', 'Our own before → after measurements');
+  header(lt, 'Faster every release', 'The norm (grey) next to Mneme (cyan), measured');
   let bx = 130; BEATS.forEach(([a, b, n], i) => { const on = lt >= a && lt < b; bx += pill(bx, 228, (i + 1) + '  ' + n, { c: on ? C.cyan : C.grey, tc: on ? C.cyan : '#9aa6c4', size: 20, a: seg(lt, .5, 1), bgA: on ? .18 : .04 }) + 10; });
   const fa = (a, b) => seg(lt, a, a + .35) * (1 - seg(lt, b - .3, b));
-  // a) text -> point in the galaxy
+  // a) text -> point in the galaxy; the norm: a transformer at 44 ms per text
   let a = fa(.8, 5.3);
   if (a > 0) {
-    const u = lt - .8, cam = { yaw: .3 + lt * .04, pitch: .45, dist: 3200, f: 1100, cx: 1300, cy: 640 };
+    const u = lt - .8, cam = { yaw: .3 + lt * .04, pitch: .45, dist: 3200, f: 1100, cx: 1320, cy: 640 };
     drawField(lt, cam, { a: .85 * a, noPlanes: true });
     txt('Turning text into a searchable point', 160, 330, { size: 34, w: 750, a });
-    const cx = 160, cy = 400, cw = 620, chh = 160, toVec = seg(u, 2.0, 2.4), gone = seg(u, 2.4, 2.6);
-    panel(cx, cy, cw, chh, a * (1 - gone * .6), { r: 14, glow: toVec > 0 ? C.cyan : undefined });
-    if (toVec < 1) txt('“Sam’s sister Anna moved to Oslo.”', cx + 26, cy + 62, { size: 28, w: 600, a: a * (1 - toVec) });
-    if (toVec > 0) txt('[ 0.42, −0.17, 0.88, … ]', cx + 26, cy + 66, { size: 36, w: 700, mono: true, c: C.cyan, a: a * toVec, glow: hexA(C.cyan, .5) });
-    if (u < 2.0) { spinner(cx + 44, cy + 116, 14, lt, C.grey, a); txt('loading… transformer model', cx + 74, cy + 124, { size: 22, w: 500, c: C.grey, a }); ctx.save(); A(a); ctx.fillStyle = 'rgba(130,170,255,0.15)'; ctx.fillRect(cx + 400, cy + 112, 190, 10); ctx.fillStyle = C.grey; ctx.fillRect(cx + 400, cy + 112, 190 * seg(u, .2, 2.0), 10); ctx.restore(); }
-    else txt('static model · done in microseconds', cx + 26, cy + 124, { size: 22, w: 600, c: C.cyan, a: a * toVec });
+    const cx = 160, cy = 390, cw = 620, chh = 150, toVec = seg(u, 2.0, 2.4);
+    panel(cx, cy, cw, chh, a, { r: 14, glow: toVec > 0 ? C.cyan : undefined });
+    if (toVec < 1) txt('“Sam’s sister Anna moved to Oslo.”', cx + 26, cy + 60, { size: 28, w: 600, a: a * (1 - toVec) });
+    if (toVec > 0) txt('[ 0.42, −0.17, 0.88, … ]', cx + 26, cy + 64, { size: 36, w: 700, mono: true, c: C.cyan, a: a * toVec, glow: hexA(C.cyan, .5) });
+    if (u < 2.0) { spinner(cx + 44, cy + 112, 14, lt, C.grey, a); txt('loading… transformer model', cx + 74, cy + 120, { size: 22, w: 500, c: C.grey, a }); }
+    else txt('static model · done in microseconds', cx + 26, cy + 120, { size: 22, w: 600, c: C.cyan, a: a * toVec });
     const tp = proj(TGT_A, cam), fly = eio3(seg(u, 2.4, 3.0));
-    if (fly > 0 && fly < 1) { const p = qb([cx + cw - 40, cy + 66], [1000, 280], [tp[0], tp[1]], fly); glowAt(p[0], p[1], 34, C.cyan, a); }
+    if (fly > 0 && fly < 1) { const p = qb([cx + cw - 40, cy + 64], [1000, 280], [tp[0], tp[1]], fly); glowAt(p[0], p[1], 34, C.cyan, a); }
     if (u > 3.0) { ringAt(tp[0], tp[1], seg(u, 3.0, 3.6), C.cyan, a); glowAt(tp[0], tp[1], 24, '#ffffff', a); }
-    drawRoute(ROUTE_A, cam, eio3(seg(u, 3.1, 3.9)), C.cyan, a);
-    txt('BEFORE · 44 ms per text', 160, 650, { size: 30, w: 700, mono: true, c: C.grey, a });
-    txt('NOW · microseconds', 160, 705, { size: 30, w: 700, mono: true, c: C.cyan, a: a * seg(u, 2.0, 2.3) });
-    txt('44 ms → µs', 160, 850, { size: 72, w: 800, a: a * seg(u, 3.2, 3.6) });
+    drawRoute(ROUTE_A, cam, eio3(seg(u, 3.1, 3.9)), C.cyan, a, {});
+    normBar({ lt: u, a, x: 160, y: 680, dy: 120, len: v => 520 * v / 44, norm: 44, ours: .001, tN: .3, tM: 1.9, labN: 'The norm: a transformer model, per text', labO: 'Mneme: static model', colN: C.grey, colO: C.cyan, fmtV: v => v >= 1 ? Math.round(v) + ' ms' : 'µs', lab: 26 });
+    txt('44 ms → µs', 160, 930, { size: 64, w: 800, a: a * seg(u, 3.4, 3.8) });
   }
   // b) opening 50,000 notes: slow file load, then lightning searches
-  a = fa(5.3, 10.3);
+  a = fa(5.3, 11.3);
   if (a > 0) {
-    const u = lt - 5.3, cam = { yaw: .5 + lt * .03, pitch: .45, dist: 3200, f: 1100, cx: 1300, cy: 640 };
+    const u = lt - 5.3, cam = { yaw: .5 + lt * .03, pitch: .45, dist: 3200, f: 1100, cx: 1320, cy: 640 };
     const toDots = seg(u, 2.2, 2.9);
     drawField(lt, cam, { a: .85 * a, noPlanes: true, build: seg(u, 2.2, 3.0) });
     txt('Opening a memory of 50,000 notes', 160, 330, { size: 34, w: 750, a });
@@ -813,36 +841,28 @@ function sceneRel(lt) {
       ctx.save(); ctx.beginPath(); ctx.rect(170, 380, 600, 440); ctx.clip();
       const off = u * 420; for (let k = Math.floor(off / 30); k < off / 30 + 16; k++) { const y = 410 + k * 30 - off; const folder = k % 12 === 0; txt(folder ? '▸ notes/' + String(1000 + k).slice(1) + '/' : '    note-' + String((k * 7919) % 50000).padStart(5, '0') + '.md', 190, y, { size: 22, w: 500, mono: true, c: folder ? '#b9a4ff' : '#9fb0d6', a: pa }); }
       ctx.restore();
-      txt('BEFORE · 4.6 s to open · ' + fmt(50000 * seg(u, .2, 2.2) * .35) + ' loaded…', 190, 862, { size: 22, w: 700, mono: true, c: C.grey, a: pa });
+      txt('BEFORE · loading… ' + fmt(50000 * seg(u, .2, 2.2) * .35) + ' notes', 190, 862, { size: 22, w: 700, mono: true, c: C.grey, a: pa });
     }
     if (toDots > 0 && toDots < 1) { const r = rng(3); for (let k = 0; k < 70; k++) { const q = proj(P3(FPI[0][Math.floor(r() * FPI[0].length)]), cam); const s0 = [200 + r() * 560, 400 + r() * 420]; const e = eio3(clamp(toDots * 1.3 - r() * .3)); glowAt(lerp(s0[0], q[0], e), lerp(s0[1], q[1], e), 10, C.cyan, a); } }
-    const nw = rv(u, 2.8, .4);
-    txt('NOW', 160, 470, { size: 22, w: 700, ls: 4, c: C.cyan, a: a * nw.a });
-    txt('ready in 1.6 s', 160, 560, { size: 72, w: 800, mono: true, c: C.cyan, a: a * nw.a, glow: hexA(C.cyan, .5) });
-    rich([{ s: 'was ', size: 26, w: 500, c: C.dim }, { s: '4.6 s', size: 26, w: 700, mono: true, c: C.grey }, { s: '   ≈ 2.9× faster', size: 26, w: 700, c: C.green }], 160, 615, { left: true, a: a * nw.a });
-    txt('then every search is instant', 160, 700, { size: 30, w: 600, a: a * seg(u, 3.1, 3.4) });
-    STRIKES.forEach((rt, k) => { const t0 = 3.0 + k * .12; const d = u - t0; if (d < 0 || d > .5) return; const r = drawRoute(rt, cam, clamp(d / .1), '#e6fbff', a * (1 - seg(d, .15, .5)), { w: 2 }); if (r && d > .1) ringAt(r.P[3][0], r.P[3][1], seg(d, .1, .45), C.cyan, a, 70); });
-    txt('First-time indexing: about 22 s for 50,000 notes, once. After that, 1.6 s every start.', 160, 960, { size: 22, w: 500, c: C.dim, a: a * seg(u, 3.4, 3.8) });
+    normBar({ lt: u, a, x: 160, y: 520, dy: 130, len: v => 440 * v / 4.6, norm: 4.6, ours: 1.6, tN: 2.9, tM: 3.6, labN: 'Before: earlier Mneme, to open', labO: 'Now: ready in', colN: C.grey, colO: C.cyan, fmtV: v => v.toFixed(1) + ' s', badge: '≈ 2.9× faster', tB: 5.3, lab: 26 });
+    txt('then every search is instant', 160, 790, { size: 30, w: 600, a: a * seg(u, 5.4, 5.7) });
+    STRIKES.forEach((rt, k) => { const t0 = 3.2 + k * .17; const d = u - t0; if (d < 0 || d > .5) return; const r = drawRoute(rt, cam, clamp(d / .1), '#e6fbff', a * (1 - seg(d, .15, .5)), { w: 2 }); if (r && d > .1) ringAt(r.P[3][0], r.P[3][1], seg(d, .1, .45), C.cyan, a, 70); });
+    txt('First-time indexing: about 22 s for 50,000 notes, once. After that, 1.6 s every start.', 160, 960, { size: 22, w: 500, c: C.dim, a: a * seg(u, 4.6, 5.0) });
   }
-  // c) edits made in another app
-  a = fa(10.3, 14.3);
+  // c) edits made in another app: the old 135 ms line shrinks to 6 ms
+  a = fa(11.3, 15.8);
   if (a > 0) {
-    const u = lt - 10.3, sc = 9.6, x0 = 160;
+    const u = lt - 11.3, sc = 9.6, x0 = 160;
     txt('Applying an edit made in another app (e.g. Obsidian)', x0, 330, { size: 34, w: 750, a });
-    txt('If 135 ms were this long…', x0, 390, { size: 26, w: 500, c: C.dim, a });
-    const l1 = eo3(seg(u, .3, 1.5)); line(x0, 480, x0 + 135 * sc * l1, 480, C.grey, a, 16);
-    txt('BEFORE · 135 ms', x0, 450, { size: 24, w: 700, c: C.grey, a: a * l1 });
-    const l2 = eo3(seg(u, 1.8, 2.0)); line(x0, 610, x0 + 6 * sc * l2, 610, C.cyan, a, 16);
-    if (l2 > 0) glowAt(x0 + 6 * sc * l2, 610, 40, C.cyan, a);
-    txt('NOW · 6 ms', x0, 580, { size: 24, w: 700, c: C.cyan, a: a * l2 });
-    const bp = eoBack(seg(u, 2.2, 2.6)); if (bp > 0) pill(x0 + 6 * sc + 30, 610, '≈ 22× faster', { c: C.green, size: 26 * clamp(bp, .2, 1.2), a: a * clamp(bp) });
-    const l3 = seg(u, 2.5, 2.7); line(x0, 730, x0 + sc * l3, 730, C.green, a, 16);
-    txt('deleting a note · about 1 ms', x0 + 30, 740, { size: 26, w: 600, c: C.green, a: a * l3 });
+    txt('If 135 ms were this long…', x0, 390, { size: 26, w: 500, c: C.dim, a: a * seg(u, .2, .5) });
+    normBar({ lt: u, a, x: x0, y: 500, dy: 160, len: v => sc * v, norm: 135, ours: 6, tN: .4, tM: 1.9, labN: 'Before: earlier Mneme', labO: 'Now', colN: C.grey, colO: C.cyan, fmtV: v => Math.round(v) + ' ms', badge: '≈ 22× faster', tB: 3.6, h: 22 });
+    const l3 = seg(u, 3.9, 4.1); line(x0, 800, x0 + sc * l3, 800, C.green, a, 16);
+    txt('deleting a note · about 1 ms', x0 + 30, 810, { size: 26, w: 600, c: C.green, a: a * l3 });
   }
   // d) search time as memory grows, then pan up to the competitors' height
-  a = fa(14.3, 19.3);
+  a = fa(15.8, 20.8);
   if (a > 0) {
-    const u = lt - 14.3, X0 = 300, base = 880, top = 440, hgt = base - top;
+    const u = lt - 15.8, X0 = 300, base = 880, top = 440, hgt = base - top;
     const zm = eio3(seg(u, 2.6, 3.9)), axisMax = Math.exp(lerp(Math.log(10), Math.log(720), zm)), py = hgt / axisMax;
     txt('Search time as the memory grows', 160, 330, { size: 34, w: 750, a });
     txt('typical search, one CPU core', 160, 370, { size: 22, w: 500, c: C.dim, a });
@@ -872,24 +892,30 @@ function sceneRel(lt) {
     txt('Still under 5 ms at 100,000 memories.', 960, 1000, { size: 32, w: 750, al: 'center', a: a * t1.a * (1 - zm) });
     txt('At their scale, Mneme’s bars barely leave the floor.', 960, 1000, { size: 32, w: 750, al: 'center', a: a * t2.a });
   }
-  // e) fewer needless double-checks (to be replaced by the chosen mockup)
-  a = fa(19.3, 23.0);
+  // e) double-checks: the norm (plain cosine similarity) raises 109 false alarms, Mneme 36
+  a = fa(20.8, 27.3);
   if (a > 0) {
-    const u = lt - 19.3, after = eio3(seg(u, 1.4, 1.9)), count = Math.round(lerp(109, 36, after));
-    txt('Fewer needless double-checks', 160, 330, { size: 34, w: 750, a });
-    txt('“Is this a duplicate?” prompts on a real memory of 122 notes', 160, 372, { size: 22, w: 500, c: C.dim, a });
-    for (let i = 0; i < 122; i++) {
-      const cx = 200 + (i % 14) * 46, cy = 450 + Math.floor(i / 14) * 46, rk = DUP[i];
-      const litB = rk < 109 ? seg(u, .2 + rk * .004, .35 + rk * .004) : 0, litA = rk < 36, lit = litA ? litB : litB * (1 - after);
-      ctx.save(); A(a); ctx.fillStyle = 'rgba(130,170,255,0.12)'; ctx.beginPath(); ctx.arc(cx, cy, 14, 0, 7); ctx.fill();
-      if (lit > 0) { A(a * lit); ctx.fillStyle = after > .5 && litA ? C.cyan : '#d7deee'; ctx.beginPath(); ctx.arc(cx, cy, 14, 0, 7); ctx.fill(); }
-      ctx.restore();
-    }
-    txt(after < .5 ? 'BEFORE' : 'NOW', 1000, 500, { size: 20, w: 700, ls: 4, c: after < .5 ? C.grey : C.cyan, a: a * seg(u, .3, .6) });
-    rich([{ s: String(count), size: 96, w: 800, mono: true, c: after < .5 ? '#d7deee' : C.cyan }, { s: ' of 122 notes flagged', size: 26, w: 500, c: C.dim }], 1000, 600, { left: true, a: a * seg(u, .3, .6) });
-    const bp = eoBack(seg(u, 1.9, 2.3)); if (bp > 0) pill(1000, 650, '≈ 3× fewer', { c: C.green, size: 26 * clamp(bp, .2, 1.2), a: a * clamp(bp) });
-    const rc = rv(u, 2.2, .4);
-    rich([{ s: 'Real corrections still caught: ', size: 28, w: 500, c: C.dim }, { s: '90% → ', size: 32, w: 700, mono: true, c: C.grey }, { s: '95%', size: 36, w: 800, mono: true, c: C.green }], 1000, 760, { left: true, a: a * rc.a });
+    const u = lt - 20.8;
+    txt('Before saving, a memory asks: do I already know something like this?', 160, 330, { size: 34, w: 750, a });
+    txt('“Possible duplicate” flags on a real memory of 122 notes', 160, 372, { size: 22, w: 500, c: C.dim, a });
+    const grid = (x0, ringing, col, al) => { for (let i = 0; i < 122; i++) { const rk = DUP[i]; bell(x0 + 30 + (i % 12) * 44, 470 + Math.floor(i / 12) * 36, 13, rk < 109 ? ringing(rk) : 0, lt, col, al); } };
+    const nA = rv(u, .3).a * a;
+    panel(160, 410, 590, 520, nA, { r: 18 });
+    txt('THE NORM · plain similarity check', 190, 450, { size: 20, w: 800, ls: 2, c: C.grey, a: nA });
+    if (nA > 0) { ctx.save(); A(nA); grid(170, () => 1, '#d7deee', nA); ctx.restore(); }
+    rich([{ s: '109', size: 52, w: 800, mono: true, c: '#d7deee' }, { s: ' false alarms', size: 26, w: 600, c: C.dim }], 190, 900, { left: true, a: nA });
+    const mA = rv(u, 1.6).a * a, quiet = eio3(seg(u, 2.2, 3.2));
+    panel(790, 410, 590, 520, mA, { r: 18, glow: quiet > .5 ? C.cyan : undefined });
+    txt('MNEME', 820, 450, { size: 20, w: 800, ls: 2, c: C.cyan, a: mA });
+    if (mA > 0) { ctx.save(); A(mA); grid(800, rk => rk < 36 ? 1 : 1 - quiet, quiet > .5 ? C.cyan : '#d7deee', mA); ctx.restore(); }
+    rich([{ s: String(Math.round(lerp(109, 36, quiet))), size: 52, w: 800, mono: true, c: quiet > .5 ? C.cyan : '#d7deee' }, { s: ' false alarms', size: 26, w: 600, c: C.dim }], 820, 900, { left: true, a: mA });
+    const bp = eoBack(seg(u, 3.3, 3.7)); if (bp > 0) pill(1190, 885, '≈ 3× fewer', { c: C.green, size: 24 * clamp(bp, .2, 1.2), a: a * clamp(bp) });
+    const sA = rv(u, 3.8).a * a;
+    panel(1420, 410, 360, 520, sA, { r: 18 });
+    txt('REAL CORRECTIONS CAUGHT', 1445, 450, { size: 18, w: 800, ls: 2, c: C.dim, a: sA });
+    normBar({ lt: u, a: sA, x: 1445, y: 560, dy: 150, len: v => 200 * v / 100, norm: 90, ours: 95, tN: 3.9, tM: 4.6, labN: 'The norm', labO: 'Mneme', colN: C.grey, colO: C.green, fmtV: v => Math.round(v) + '%', lab: 24 });
+    txt('still caught, with less noise', 1600, 880, { size: 20, w: 600, c: C.dim, al: 'center', a: sA * seg(u, 6.0, 6.3) });
+    const tk = rv(u, 5.2); txt('Fewer false alarms means real changes don’t get lost in the noise.', 960, 1000, { size: 32, w: 750, al: 'center', a: a * tk.a, dy: tk.dy });
   }
 }
 
@@ -898,11 +924,13 @@ const WAVE = (() => { const r = rng(61); const out = []; for (let k = 0; k < 48;
 const FORGET = [FPI[0][2100], FPI[0][2850], FPI[0][3600]];
 const FORGET_SET = new Set(FORGET);
 const TGT_M = P3(FPI[0][1700]), ROUTE_M = route(77, TGT_M);
+const SUP_OLD = [-180, 300, 0], SUP_NEW = [380, 300, 0], SUP_ROUTE = (() => { const r = route(31, SUP_OLD); return [r[0], r[1], SUP_OLD]; })();
+const TRUST_FR = [[0, 4], [4, 9.5], [9.5, 14], [14, 18.5], [18.5, 22.5]];
 function frameTitle(s, a) { txt(s, 960, 160, { size: 60, w: 800, al: 'center', a, glow: hexA(C.cyan, .25) }); }
 function sceneTrust(lt) {
-  const fr = (a, b) => [lt - a, seg(lt, a, a + .35) * (1 - seg(lt, b - .35, b))];
+  const fr = i => { const [a, b] = TRUST_FR[i]; return [lt - a, seg(lt, a, a + .35) * (1 - seg(lt, b - .35, b))]; };
   // 1. says "none": a wave of search routes sweeps the whole galaxy
-  let [u, a] = fr(0, 4);
+  let [u, a] = fr(0);
   if (a > 0) {
     const cam = galCam(lt);
     drawField(lt, cam, { a: .7 * a, noPlanes: true, dim: .2 });
@@ -914,24 +942,34 @@ function sceneTrust(lt) {
     if (np > 0) { pill(960, 600, 'none', { c: C.green, size: 90 * clamp(np, .2, 1.2), mono: true, al: 'center', a: a * clamp(np), bgA: .2 }); txt('no memory matched', 960, 720, { size: 28, w: 500, c: C.dim, al: 'center', a: a * clamp(np) }); }
     const tk = rv(u, 2.9, .4); txt('Nothing found → nothing invented.', 960, 950, { size: 40, w: 750, al: 'center', a: a * tk.a, dy: tk.dy });
   }
-  // 2. corrections
-  [u, a] = fr(4, 8);
+  // 2. superseded facts: search points at the past, then moves along the timeline to the present
+  [u, a] = fr(1);
   if (a > 0) {
-    frameTitle('Corrections replace old facts.', a);
-    const fall = eo3(seg(u, 1.8, 2.6)), crack = seg(u, 1.5, 1.7);
-    ctx.save(); ctx.translate(960, 400 + fall * fall * 500); ctx.rotate(fall * .35);
-    panel(-320, -60, 640, 120, a * (1 - fall), { r: 16, stroke: crack > 0 ? hexA(C.red, .7) : undefined });
-    txt('Anna lives in Bergen', 0, 14, { size: 36, w: 700, al: 'center', a: a * (1 - fall), c: crack > 0 ? '#ffb3c0' : C.text });
-    if (crack > 0) { ctx.save(); A(a * (1 - fall)); ctx.strokeStyle = C.red; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(-40, -60); ctx.lineTo(-10, -20 * crack); ctx.lineTo(-50, 10 * crack); ctx.lineTo(-5, 60 * crack); ctx.stroke(); ctx.restore(); }
-    ctx.restore();
-    const ub = rv(u, .8, .4); txt('USER', 1700, 560, { size: 18, w: 700, ls: 3, c: C.dim, al: 'right', a: a * ub.a }); bubble(1700, 610 + ub.dy * .5, 'Nope, that’s old: she moved to Oslo.', { right: true, a: a * ub.a, size: 30 });
-    const nc = eo3(seg(u, 2.2, 2.7));
-    if (nc > 0) { const x = lerp(-400, 960, nc); panel(x - 320, 340, 640, 120, a * nc, { r: 16, glow: C.cyan }); txt('Anna moved to Oslo', x, 414, { size: 36, w: 800, al: 'center', c: C.cyan, a: a * nc }); }
-    stamp(1330, 360, 'VERIFIED', C.green, a * seg(u, 2.75, 3.0), -.18, 30);
-    const st = rv(u, 3.0, .4); rich([{ s: '95%', size: 56, w: 800, c: C.cyan, mono: true }, { s: '  of corrections caught automatically', size: 34, w: 500, c: C.dim }], 960, 860, { a: a * st.a, dy: st.dy });
+    const cam = { yaw: -.12 + lt * .01, pitch: .26, dist: 1850, f: 1150, cx: 960, cy: 640, tx: 100, ty: 200, tz: 0 };
+    drawField(lt, cam, { a: .6 * a, noPlanes: true, dim: .35 });
+    frameTitle('When a fact changes, search lands on the new one.', a);
+    pill(160, 290, 'asks: “Where does Anna live?”', { c: C.cyan, tc: C.text, size: 24, a, w: 600, bgA: .1 });
+    const po = proj(SUP_OLD, cam), pn = proj(SUP_NEW, cam);
+    const ax0 = proj([-1000, 300, 0], cam), ax1 = proj([1000, 300, 0], cam);
+    line(ax0[0], ax0[1], ax1[0], ax1[1], hexA(C.mag, .8), a, 3);
+    txt('TIME →', ax1[0] - 10, ax1[1] + 40, { size: 20, w: 800, ls: 4, c: C.mag, al: 'right', a });
+    glowAt(po[0], po[1], 20, C.mag, a); glowAt(pn[0], pn[1], 20, C.mag, a);
+    txt('past', po[0], po[1] + 44, { size: 22, w: 700, c: C.mag, al: 'center', a });
+    txt('present', pn[0], pn[1] + 44, { size: 22, w: 700, c: C.mag, al: 'center', a });
+    const p1 = eio3(seg(u, .6, 1.5));
+    drawRoute(SUP_ROUTE, cam, p1, C.cyan, a * (1 - seg(u, 2.2, 2.6)), { w: 2.2 });
+    const oc = rv(u, 1.5, .4);
+    if (oc.a > 0) { ringAt(po[0], po[1], seg(u, 1.5, 2.0), C.cyan, a, 90); panel(po[0] - 470, po[1] - 190, 420, 110, a * oc.a, { r: 14, stroke: hexA(C.grey, .6) }); txt('Anna lives in Bergen', po[0] - 446, po[1] - 138, { size: 28, w: 700, c: C.grey, a: a * oc.a }); txt('past · kept as history', po[0] - 446, po[1] - 104, { size: 20, w: 600, c: C.dim, a: a * oc.a }); }
+    const p2 = eio3(seg(u, 2.4, 3.3));
+    if (p2 > 0) { const hx = lerp(po[0], pn[0], p2), hy = lerp(po[1], pn[1], p2); ctx.save(); ctx.globalCompositeOperation = 'lighter'; A(a); ctx.strokeStyle = C.cyan; ctx.lineWidth = 5; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(po[0], po[1]); ctx.lineTo(hx, hy); ctx.stroke(); ctx.restore(); glowAt(hx, hy, 26, '#ffffff', a * (1 - seg(u, 3.3, 3.5))); }
+    const nc = rv(u, 3.3, .4);
+    if (nc.a > 0) { ringAt(pn[0], pn[1], seg(u, 3.3, 3.9), C.cyan, a, 140); glowAt(pn[0], pn[1], 34, C.cyan, a); panel(pn[0] + 40, pn[1] - 190, 420, 110, a * nc.a, { r: 14, glow: C.cyan }); txt('Anna moved to Oslo', pn[0] + 64, pn[1] - 138, { size: 28, w: 800, c: C.cyan, a: a * nc.a }); txt('present · the answer', pn[0] + 64, pn[1] - 104, { size: 20, w: 700, c: C.cyan, a: a * nc.a }); }
+    const ab = rv(u, 3.8, .4); if (ab.a > 0) bubble(160, 860 + ab.dy * .5, 'She lives in Oslo now. How is she settling in?', { a: a * ab.a, size: 28 });
+    let cx = 0; const cl = [['95% of corrections caught automatically', C.green], ['replaced instantly', C.cyan]], tot = cl.reduce((s, [l]) => s + measure(l, { size: 24, w: 700 }) + 24 * 1.2 + 16, 0); cx = 960 - tot / 2;
+    cl.forEach(([l, c]) => { cx += pill(cx, 990, l, { c, size: 24, a: a * seg(u, 4.3, 4.6) }) + 16; });
   }
-  // 3. forget: targets marked red, then gone
-  [u, a] = fr(8, 12.5);
+  // 3. forget: targets marked red, then gone (no baseline, so no comparison)
+  [u, a] = fr(2);
   if (a > 0) {
     const cam = galCam(lt, { cy: 600 }), gone = u > 2.5;
     drawField(lt, cam, { a: .75 * a, noPlanes: true, dim: seg(u, .9, 1.3) * .35, hide: gone ? FORGET_SET : null });
@@ -942,14 +980,14 @@ function sceneTrust(lt) {
       const tp = proj(P3(idx), cam);
       drawRoute(route(90 + k, P3(idx)), cam, clamp((u - .9 - k * .08) / .25), '#e6fbff', a * (1 - seg(u, 1.4, 1.8)), { w: 2 });
       const mark = seg(u, 1.3 + k * .1, 1.5 + k * .1) * (1 - seg(u, 2.3, 2.5));
-      if (mark > 0) { ctx.save(); A(a * mark); ctx.strokeStyle = C.red; ctx.lineWidth = 2.5; const R = 30 + 6 * Math.sin(lt * 10); ctx.beginPath(); ctx.arc(tp[0], tp[1], R, 0, 7); ctx.stroke(); ctx.beginPath(); ctx.moveTo(tp[0] - R - 12, tp[1]); ctx.lineTo(tp[0] - R + 10, tp[1]); ctx.moveTo(tp[0] + R - 10, tp[1]); ctx.lineTo(tp[0] + R + 12, tp[1]); ctx.moveTo(tp[0], tp[1] - R - 12); ctx.lineTo(tp[0], tp[1] - R + 10); ctx.moveTo(tp[0], tp[1] + R - 10); ctx.lineTo(tp[0], tp[1] + R + 12); ctx.stroke(); ctx.restore(); glowAt(tp[0], tp[1], 26, C.red, a * mark); }
+      if (mark > 0) { ctx.save(); A(a * mark); ctx.strokeStyle = C.red; ctx.lineWidth = 2.5; const Rr = 30 + 6 * Math.sin(lt * 10); ctx.beginPath(); ctx.arc(tp[0], tp[1], Rr, 0, 7); ctx.stroke(); ctx.beginPath(); ctx.moveTo(tp[0] - Rr - 12, tp[1]); ctx.lineTo(tp[0] - Rr + 10, tp[1]); ctx.moveTo(tp[0] + Rr - 10, tp[1]); ctx.lineTo(tp[0] + Rr + 12, tp[1]); ctx.moveTo(tp[0], tp[1] - Rr - 12); ctx.lineTo(tp[0], tp[1] - Rr + 10); ctx.moveTo(tp[0], tp[1] + Rr - 10); ctx.lineTo(tp[0], tp[1] + Rr + 12); ctx.stroke(); ctx.restore(); glowAt(tp[0], tp[1], 26, C.red, a * mark); }
       const imp = seg(u, 2.3 + k * .05, 2.55 + k * .05); if (imp > 0 && imp < 1) { glowAt(tp[0], tp[1], 60 * (1 - imp), C.red, a); glowAt(tp[0], tp[1], 120 * imp, '#30060f', a * (1 - imp)); }
     });
     const res = rv(u, 2.8, .4);
-    if (res.a > 0) { panel(560, 820, 800, 150, a * res.a, { r: 20 }); rich([{ s: '3 memories deleted', size: 48, w: 800 }, { s: ' in about ', size: 34, w: 500, c: C.dim }, { s: '6 ms', size: 48, w: 800, mono: true, c: C.cyan }], 960, 890 + res.dy, { a: a * res.a }); txt('about 2 ms each, every copy: notes, index, logs, caches', 960, 940, { size: 22, w: 500, c: C.dim, al: 'center', a: a * res.a }); }
+    if (res.a > 0) { panel(560, 820, 800, 150, a * res.a, { r: 20 }); rich([{ s: '3 memories deleted', size: 48, w: 800 }, { s: ' in about ', size: 34, w: 500, c: C.dim }, { s: '6 ms', size: 48, w: 800, mono: true, c: C.cyan }], 960, 890 + res.dy, { a: a * res.a }); txt('every copy: notes, index, logs, caches', 960, 940, { size: 22, w: 500, c: C.dim, al: 'center', a: a * res.a }); }
   }
   // 4. plain text: a slow trip to one memory, then its file
-  [u, a] = fr(12.5, 17);
+  [u, a] = fr(3);
   if (a > 0) {
     const e = eio3(seg(u, .3, 2.2));
     const cam = { yaw: -.3 + lt * .02, pitch: .45, dist: lerp(2600, 650, e), f: 1150, cx: 960, cy: 600, tx: TGT_M[0] * e, ty: TGT_M[1] * e, tz: TGT_M[2] * e };
@@ -972,7 +1010,7 @@ function sceneTrust(lt) {
     const tk = rv(u, 3.4, .4); txt('Open them, read them, edit them, back them up.', 960, 950, { size: 40, w: 750, al: 'center', a: a * tk.a, dy: tk.dy });
   }
   // 5. local
-  [u, a] = fr(17, 21);
+  [u, a] = fr(4);
   if (a > 0) {
     frameTitle('It all runs on your PC.', a);
     const la = seg(u, .1, .6);
@@ -994,32 +1032,38 @@ function sceneTrust(lt) {
   }
 }
 
-/* ---------- 10: footprint (interim; see mockups fp-a/b/c) ---------- */
+/* ---------- 10: what it takes to run: one checklist that shrinks 4 -> 2 -> 1 ---------- */
+const SETUPS = [
+  { n: 'Mem0 (open source)', c: C.warm, items: ['An LLM API key (OpenAI by default)', 'An embedding model or API', 'A vector database (Qdrant by default)', 'LLM calls to build each memory'] },
+  { n: 'Zep · Graphiti (open source)', c: C.warm, items: ['A graph database server (Neo4j or FalkorDB)', 'An LLM API key'] },
+  { n: 'Mneme', c: C.cyan, items: ['Add the Python package'] }];
 function sceneFoot(lt) {
-  header(lt, 'What it takes to run', 'Open-source Mem0 / Zep (Graphiti) setups vs. Mneme');
-  const L = 560, R = 1360, base = 860;
-  txt('Typical open-source setup', L, 290, { size: 34, w: 750, al: 'center', c: C.warm, a: rv(lt, .3).a });
-  txt('Mneme', R, 290, { size: 34, w: 750, al: 'center', c: C.cyan, a: rv(lt, .3).a });
-  const items = ['LLM calls to build memories', 'Vector or graph database', 'Embedding API key (Mem0)', 'LLM API key'];
-  const ce = eio3(seg(lt, 4.2, 5.2));
-  items.forEach((s, i) => {
-    const t0 = .6 + i * .35, d = lt - t0; if (d < 0) return;
-    const fallP = clamp(d / .35), land = base - (i + 1) * 80;
-    const y = fallP < 1 ? lerp(-100, land, fallP * fallP) : land - Math.abs(Math.sin((d - .35) * 18)) * 14 * Math.exp(-(d - .35) * 8);
-    const bw = lerp(400, 220, ce), bh = lerp(68, 68 / items.length, ce), yy = lerp(y, base - 70 + i * (68 / items.length), ce);
-    ctx.save(); A(1 - ce * .85); ctx.fillStyle = hexA(AMB[i], .14); ctx.strokeStyle = hexA(AMB[i], .8); ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(L - bw / 2, yy, bw, bh, 10); ctx.fill(); ctx.stroke(); ctx.restore();
-    if (ce < .5) txt(s, L, yy + 44, { size: 29, w: 700, al: 'center', c: C.warm, a: 1 - ce * 2 });
-    if (fallP >= 1 && d < .7) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; const r = rng(i + 5); for (let k = 0; k < 14; k++) dot(L + (r() - .5) * 420 * (d - .35) * 4, land + 68 + (r() - .5) * 20 - (d - .35) * 60 * r(), 5, AMB[i], (1 - (d - .35) / .35) * .6); ctx.restore(); }
+  header(lt, 'What it takes to run', 'Open-source setups, as documented');
+  // stage: 0 = Mem0, 1 = Graphiti, 2 = Mneme; m = morph progress between stages
+  const m1 = eio3(seg(lt, 4.0, 5.0)), m2 = eio3(seg(lt, 7.2, 8.2)), stage = m2 > .5 ? 2 : m1 > .5 ? 1 : 0;
+  const nItems = lerp(lerp(4, 2, m1), 1, m2), rowH = 92, cx = 960, w = 880, top = 300;
+  const h = 150 + nItems * rowH, isMe = stage === 2;
+  const pa = rv(lt, .3).a;
+  panel(cx - w / 2, top, w, h, pa, { r: 22, glow: isMe ? C.cyan : undefined, stroke: isMe ? hexA(C.cyan, .5) : hexA(C.amber, .45) });
+  const S0 = SETUPS[stage], fade = stage === 0 ? 1 - seg(lt, 4.0, 4.5) : stage === 1 ? Math.min(seg(lt, 4.5, 5.0), 1 - seg(lt, 7.2, 7.7)) : seg(lt, 7.7, 8.2);
+  txt(S0.n + ' needs', cx - w / 2 + 40, top + 66, { size: 36, w: 800, c: S0.c, a: pa * Math.max(fade, stage === 0 ? 1 - seg(lt, 4.0, 4.5) : fade) });
+  S0.items.forEach((s, k) => {
+    const ti = stage === 0 ? .6 + k * .6 : stage === 1 ? 5.0 + k * .3 : 8.2;
+    const p = seg(lt, ti, ti + .3) * fade; if (p <= 0) return;
+    const y = top + 140 + k * rowH;
+    ctx.save(); A(pa * p); ctx.strokeStyle = isMe ? C.cyan : AMB[k]; ctx.lineWidth = 2.5; ctx.strokeRect(cx - w / 2 + 40, y - 26, 32, 32); ctx.restore();
+    const tick = seg(lt, ti + .3, ti + .5) * fade;
+    if (tick > 0) txt('✓', cx - w / 2 + 44, y + 2, { size: 30, w: 800, c: isMe ? C.green : AMB[k], a: pa * tick });
+    txt(s, cx - w / 2 + 92, y, { size: 30, w: 600, c: C.text, a: pa * p });
   });
-  const mb = rv(lt, 2.4, .5);
-  if (mb.a > 0) {
-    panel(R - 110, base - 70 + mb.dy, 220, 68, mb.a, { r: 10, glow: C.cyan, stroke: hexA(C.cyan, .7) });
-    txt('1 package', R, base - 26 + mb.dy, { size: 29, w: 750, al: 'center', c: C.cyan, a: mb.a });
-    pill(R + 130, base - 36 + mb.dy, '✓', { c: C.green, size: 22, a: mb.a });
-    txt('runs inside your app', R, base + 40, { size: 22, w: 500, c: C.dim, al: 'center', a: mb.a });
-  }
-  const tk = rv(lt, 5.4); txt('No API key. No database. No LLM needed to store or search.', 960, 975, { size: 36, w: 750, al: 'center', a: tk.a, dy: tk.dy });
-  footnote('Mem0 open source: LLM + embedding API (OpenAI by default) and a vector database (Qdrant by default). Graphiti: Neo4j or FalkorDB plus an LLM API key. Mneme can optionally use your own LLM to extract facts.', seg(lt, 1, 1.6), 1045);
+  if (isMe) { stamp(cx + 260, top + 180, 'DONE', C.green, seg(lt, 8.7, 9.0), -.12, 36); txt('No API key, no database, no LLM to store or search', cx, top + h + 50, { size: 26, w: 600, c: C.dim, al: 'center', a: seg(lt, 9.0, 9.4) }); txt('(fact extraction with your own LLM is optional)', cx, top + h + 86, { size: 22, w: 500, c: C.foot, al: 'center', a: seg(lt, 9.0, 9.4) }); }
+  // counter 4 -> 2 -> 1
+  const cnt = [4, 2, 1][stage];
+  txt('THINGS TO SET UP', 1640, 330, { size: 18, w: 800, ls: 3, c: C.dim, al: 'center', a: pa });
+  txt(String(cnt), 1640, 470, { size: 130, w: 800, mono: true, al: 'center', c: isMe ? C.cyan : C.warm, a: pa, glow: isMe ? hexA(C.cyan, .6) : undefined });
+  txt('4 → 2 → 1', 1640, 530, { size: 26, w: 700, mono: true, al: 'center', c: C.dim, a: pa * seg(lt, 8.4, 8.8) });
+  const tk = rv(lt, 9.8); txt('From four moving parts to one package.', 960, 990, { size: 36, w: 750, al: 'center', a: tk.a, dy: tk.dy });
+  footnote('As documented: Mem0 open source uses an LLM and an embedding API (OpenAI by default) and a vector database (Qdrant by default); Graphiti needs Neo4j or FalkorDB plus an LLM API key.', seg(lt, 1, 1.6), 1045);
 }
 
 /* ---------- 11: code ---------- */
@@ -1106,8 +1150,8 @@ function sceneEnd(lt) {
 
 /* ---------- MOCKUPS (?mock=<id>): variations for the owner to choose from ---------- */
 function mockTag(id, note, t) { txt('MOCKUP ' + id.toUpperCase(), 1800, 40, { size: 18, w: 800, ls: 4, c: C.amber, al: 'right' }); txt(note, 1800, 66, { size: 18, w: 500, c: C.foot, al: 'right' }); }
-function bell(x, y, s, ring, t, col) {
-  ctx.save(); ctx.translate(x, y); ctx.rotate(ring * Math.sin(t * 30 + x) * .25); A(.25 + .75 * ring);
+function bell(x, y, s, ring, t, col, al = 1) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(ring * Math.sin(t * 30 + x) * .25); A((.25 + .75 * ring) * al);
   ctx.fillStyle = ring > .05 ? col : 'rgba(130,170,255,0.25)'; ctx.beginPath(); ctx.moveTo(-s * .7, s * .5); ctx.quadraticCurveTo(-s * .65, -s * .7, 0, -s * .75); ctx.quadraticCurveTo(s * .65, -s * .7, s * .7, s * .5); ctx.closePath(); ctx.fill();
   ctx.fillRect(-s * .85, s * .45, s * 1.7, s * .18); ctx.beginPath(); ctx.arc(0, s * .75, s * .16, 0, 7); ctx.fill();
   if (ring > .05) { ctx.strokeStyle = col; ctx.lineWidth = 2; for (const sg of [-1, 1]) { ctx.beginPath(); ctx.arc(0, 0, s * 1.05, sg < 0 ? Math.PI * .85 : -Math.PI * .15, sg < 0 ? Math.PI * 1.15 : Math.PI * .15); ctx.stroke(); } }
@@ -1286,8 +1330,8 @@ window.renderFrame = renderFrame;
 /* ---------- scene index (review mode) ---------- */
 const REVIEW_SCENES = [
   ['Hook: the companion forgets', S.hook], ['Speed: right memory in 3.6 ms', S.speed], ['Live companion test', S.live],
-  ['8× less reading, no accuracy lost', S.acc], ['% right and reading vs competitors', S.tok], ['Search latency vs competitors', S.lat],
-  ['Accuracy vs own baseline (competitors)', S.cacc], ['Faster every release', S.rel], ['Trust: five frames', S.trust],
+  ['Same answers, 8× less reading (our run)', S.acc], ['Published figures: % right and reading', S.tok], ['Search latency vs competitors', S.lat],
+  ['Wrong answers vs own whole chat', S.cacc], ['Faster every release', S.rel], ['Trust: none · superseded · forget · files · local', S.trust],
   ['What it takes to run', S.foot], ['Two lines of code', S.code], ['Ending: back to Mneme', S.end]];
 const sceneEndT = i => i + 1 < REVIEW_SCENES.length ? REVIEW_SCENES[i + 1][1] : DUR;
 const sceneAt = t => { let i = 0; while (i + 1 < REVIEW_SCENES.length && REVIEW_SCENES[i + 1][1] <= t + 1e-6) i++; return i; };
