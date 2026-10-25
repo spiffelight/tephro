@@ -26,10 +26,10 @@ const ORDER = ['hook', 'speed', 'live', 'acc', 'lat', 'cacc', 'rel', 'trust', 'f
 const DS = { hook: 9, speed: 15, live: 14, acc: 15, lat: 19, cacc: 11, rel: 74.4, trust: 22.5, foot: 12, code: 7, end: 15 };
 const F = { hook: 1, speed: 1.05, live: 1.1, acc: 1.05, lat: 1.05, cacc: 1.05, rel: 1, trust: 1.1, foot: 1.05, code: 1.3, end: 1 };
 /* Comparison numbers still being measured. 0 = show "pending" on screen. */
-const MEM0_LOCAL_SEARCH_MS = 103;   // Mem0 run locally on this PC, typical (median) search, ms (our run; provisional)
-const MEM0_SAME_SETUP_ACC = 0;      // Mem0 under our identical LoCoMo setup, % answers right
-const MEM0_SAME_SETUP_TOKENS = 0;   // Mem0 under our identical setup, words (tokens) of reading per question
-const MEM0_ADD_S = 4.6;             // Mem0 run on this PC: seconds per save (LLM add/update/duplicate decision), our run
+const MEM0_LOCAL_SEARCH_MS = 156;   // Mem0 run locally on this PC, typical (median) search, ms (full run, 300 questions)
+const MEM0_SAME_SETUP_ACC = 83.0;   // Mem0 under our identical LoCoMo setup, % answers right (full run)
+const MEM0_SAME_SETUP_TOKENS = 2093; // Mem0 under our identical setup, words (tokens) of reading per question (full run)
+const MEM0_ADD_S = 4.8;             // Mem0 run on this PC: seconds per save (LLM add/update/duplicate decision), full run average
 const S = {}; let _acc = 0; for (const k of ORDER) { S[k] = Math.round(_acc * 100) / 100; _acc += DS[k] * F[k]; }
 const DUR = Math.round(_acc * 100) / 100;
 const T = (k, local) => S[k] + local * F[k];   // scene-local time -> global time
