@@ -1,6 +1,6 @@
 ﻿# Mneme showcase video
 
-`mneme-showcase.mp4`: 1920x1080, 30 fps, no audio. The current source is 3 min 15 s; the MP4 on disk
+`mneme-showcase.mp4`: 1920x1080, 30 fps, no audio. The current source is 3 min 26 s; the MP4 on disk
 is from the earlier 2 min 14 s cut until it is re-rendered.
 
 ## Files
@@ -28,7 +28,7 @@ same timeline as the MP4 with controls on top:
 | L | loop the current scene |
 | H | hide or show all controls for a clean frame |
 
-The top-left label names the scene, e.g. "Scene 6 / 12: Search latency vs competitors (1:09.7–1:29.5)",
+The top-left label names the scene, e.g. "Scene 6 / 12: Search latency vs competitors (1:14.6–1:35.5)",
 so feedback can say "scene 6: make the bars bigger". The list on the right jumps to a scene on click;
 the bar at the bottom is a scrubber with numbered scene markers. Scenes cross-fade for 0.5 s, so the
 first half second of a scene still shows the end of the previous one. Add `&t=70` to the URL to open
@@ -54,22 +54,27 @@ Set `CHROME_PATH` or pass `--chrome <path>` if Chrome is somewhere else.
 
 Each scene is authored on its own clock (`DS`, seconds) and played `F` times slower; both tables are
 at the top of the script, and the start times (`S`) are computed from them. To slow down or speed up
-one scene, change its `F`. The current source runs 3:15:
+one scene, change its `F`. The current source runs 3:26.
 
-| # | Time | Scene |
-|---|---|---|
-| 1 | 0:00–0:09 | Hook: the companion forgets the user and invents a brother; "Mneme fixes that." |
-| 2 | 0:09–0:23 | Speed: the mascot zips through THE GALAXY (vector space, keyword threads, time axis) of 100,000 memories; "Finds the right memory in 3.6 ms", ≈ 25 searches in one blink; 4.8 ms / 0.85 ms in small print |
-| 3 | 0:23–0:37 | Live test: a regular LLM searching on its own (mostly misses) → Mneme's memory block slides in → one gauge: grey 42%, cyan fills to 75–80%, red slice "wrong memory: only 2–7%" |
-| 4 | 0:37–0:51 | "8× less reading. No accuracy lost.": Mneme vs whole chat (21,183 → 2,572 words, 78.3% → 79.7%) next to Mem0 vs full context from the Mem0 paper (26,031 → 1,764, 72.9% → 66.9%) |
-| 5 | 0:51–1:10 | % right first (whole chat, then the seven published systems), then their reading, then our % right, then our reading (mascot streak to 2,572 ≈ 8× and 639 ≈ 33×) |
-| 6 | 1:10–1:30 | Latency: the camera follows LangMem's bar out to 59.8 s, zooms out to show Zep 632 ms and Mem0 200 ms, settles on 0–700 ms, dives ×700 to Mneme 0.28 ms; "UNDER 1 ms", 4.8 ms at 100k, ≈ 700× ticker |
-| 7 | 1:30–1:42 | Accuracy vs each setup's own whole-chat baseline, with a "measurement range (±4.6 pts)" band |
-| 8 | 1:42–2:13 | Faster every release: text → point in the galaxy (44 ms → µs); opening 50,000 notes (scrolling file tree, 4.6 s → 1.6 s, then lightning searches); outside edits (135 → 6 ms, delete ~1 ms); growing memory (our bars, then the camera pans up to the competitors' height); double-checks (interim, see mockups dc-*) |
-| 9 | 2:13–2:40 | Trust, five frames in the galaxy: a wave of searches finds "none"; a correction replaces the old fact (95%); forget (targets marked red and removed, "3 memories deleted in about 6 ms"); a slow trip to one dot that opens `anna.md`; runs on your PC |
-| 10 | 2:40–2:51 | What it takes to run (interim, see mockups fp-*): LLM API key, embedding API key (Mem0), vector or graph database, LLM calls vs. one package |
-| 11 | 2:51–3:00 | "Two lines. That's the integration." |
-| 12 | 3:00–3:15 | Ending: starts on the mascot and title, zooms out to reveal THE galaxy as a map, "What was that memory thing called?", a precise path back to Mneme, the title pops up again; tagline, `CTA_LINE`, sources, wink |
+Every comparison shows "The norm" first (grey, amber for competitors, red for error rates), then drops a
+copy of its bar into the "Mneme" row and morphs it to our value (`normBar` in the script). Comparison
+numbers still being measured are constants at the top of the script: `MEM0_LOCAL_SEARCH_MS` (103,
+provisional), `MEM0_SAME_SETUP_ACC` and `MEM0_SAME_SETUP_TOKENS` (0 shows "pending" on screen).
+
+| # | Time | Scene | The norm used |
+|---|---|---|---|
+| 1 | 0:00–0:09 | Hook: the companion forgets the user and invents a brother; "Mneme fixes that." | none |
+| 2 | 0:09–0:25 | Speed: the mascot zips through THE GALAXY; "Finds the right memory in 3.6 ms" across 100,000 memories; then the norm's 103 ms bar shrinks to Mneme's 0.18 ms (≈ 570×) | Mem0 run locally on this PC (`MEM0_LOCAL_SEARCH_MS`) |
+| 3 | 0:25–0:40 | Live test: a regular LLM searching on its own → Mneme's memory block → red "missed" bar 58% shrinks to 20–25%; right memory 42% → 75–80% | regular LLM searching on its own |
+| 4 | 0:40–0:56 | Same answers, 8× less reading (our run): reading 21,183 → 2,572 / 639; wrong answers 21.7% → 20.3% (top 10) / 19.0% (top 20); Mem0 same-setup rows show "pending" | reading the whole chat; Mem0 same setup (pending) |
+| 5 | 0:56–1:15 | Published figures: % right, then reading, for the seven systems in the Mem0 paper, then ours | the whole chat (row labelled "The norm") |
+| 6 | 1:15–1:36 | Latency: camera follows LangMem to 59.8 s, zooms out (Zep 632 ms, Mem0 200 ms, Mem0 on this PC 103 ms), the norm's bar drops into Mneme's row and shrinks, dive ×700 to 0.18 ms; "UNDER 1 ms", 3.6 ms at 100k, ≈ 570× ticker | Mem0 on this PC; hosted figures as published |
+| 7 | 1:36–1:48 | Wrong answers, each setup vs its own whole chat: dashed red norm bar, then the memory bar morphs (Zep 27.10 → 24.86, Mem0 graph → 31.56, Mem0 → 33.12, Mneme 21.7 → 20.3 / 19.0) | each setup's own whole-chat run (published) |
+| 8 | 1:48–2:21 | Faster every release: text → vector (44 ms → µs); opening 50,000 notes (4.6 s → 1.6 s, then lightning searches); edits (135 → 6 ms, delete ~1 ms); growing memory (competitors' published p95 as the ceiling); double-checks (109 → 36 false alarms, corrections 90% → 95%) | transformer model; earlier Mneme; plain similarity check |
+| 9 | 2:21–2:48 | Trust: "none"; superseded facts on the time axis (search points at the past "Bergen", moves along the timeline to the present "Oslo", answer pops; 95% caught); forget (3 memories, ~6 ms); `anna.md`; runs on your PC | none (no honest baseline) |
+| 10 | 2:48–3:02 | What it takes to run: one checklist morphing Mem0 (4 items) → Zep/Graphiti (2) → Mneme (1, DONE) | open-source setups as documented |
+| 11 | 3:02–3:11 | "Two lines. That's the integration." | none |
+| 12 | 3:11–3:26 | Ending: zoom out from Mneme to THE galaxy, "What was that memory thing called?", path back, title, `CTA_LINE`, wink | none |
 
 `CTA_LINE` (top of the script) sets the end card's call-to-action line. Default: "MIT licensed · Runs on your PC".
 
@@ -81,6 +86,9 @@ of them live with `mneme-showcase.html?mock=<id>` (for example `?mock=dc-a`; it 
 - `dc-a/b/c`: scene 8 "double-checks" as false alarms vs real alarms, vanishing pop-ups, or a signal-vs-noise equalizer.
 - `sf-a/b/c`: a new "superseded facts" scene as a was → now link, a timeline stack, or a search path that skips the old fact.
 - `fp-a/b/c`: an honest "what it takes to run" as a setup checklist, a what-has-to-be-running diagram, or the hops to save one memory.
+
+Applied in the main cut: dc-a as a side-by-side norm vs Mneme (scene 8), sf-b's timeline with sf-c's
+search logic (scene 9, frame 2), and fp-a as a single 4 → 2 → 1 checklist morph (scene 10).
 
 ## Numbers and sources
 
