@@ -1,0 +1,30 @@
+{
+ "full": {
+  "accuracy": 0.847,
+  "by_category": {
+   "1": 0.691,
+   "2": 0.873,
+   "3": 0.5,
+   "4": 0.927
+  },
+  "avg_prompt_tokens": 5844,
+  "context_ms_p50_p95": [
+   0.4,
+   0.47
+  ]
+ },
+ "compact": {
+  "accuracy": 0.733,
+  "by_category": {
+   "1": 0.545,
+   "2": 0.714,
+   "3": 0.5,
+   "4": 0.829
+  },
+  "avg_prompt_tokens": 1479,
+  "context_ms_p50_p95": [
+   0.21,
+   0.26
+  ]
+ }
+}

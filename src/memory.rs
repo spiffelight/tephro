@@ -42,6 +42,8 @@ pub struct Config {
     /// user will refer to them ("what did Juliette say about...").
     pub log_user_name: String,
     pub log_assistant_name: String,
+    /// Write absolute dates after relative ones in logged chat ("yesterday (7 May 2023)").
+    pub resolve_dates: bool,
     /// Obsidian handling: `None` detects it (a `.obsidian/` folder in the vault).
     pub obsidian: Option<bool>,
     /// In an Obsidian vault, the folder Mneme writes its own notes into, so the user's
@@ -72,6 +74,7 @@ impl Default for Config {
             similar: 0.6,
             log_user_name: "User".into(),
             log_assistant_name: "Assistant".into(),
+            resolve_dates: true,
             obsidian: None,
             mneme_folder: "Mneme".into(),
             alias_min_corrections: 2,
@@ -195,6 +198,13 @@ pub struct Recall {
     pub timing_us: u64,
 }
 
+impl Recall {
+    /// No search was run (e.g. zero items asked for).
+    pub fn empty() -> Self {
+        Recall { status: Status::None, turn_id: String::new(), items: Vec::new(), none_p: 1.0, margin: 0.0, pool_size: 0, research_left: 0, inject_block: None, timing_us: 0 }
+    }
+}
+
 /// Hard filters the host asked for.
 #[derive(Clone, Debug, Default)]
 pub struct Filters {
@@ -202,6 +212,9 @@ pub struct Filters {
     /// A person, place or thing; matches notes that are it or mention it.
     pub about: Option<String>,
     pub note_type: Option<NoteType>,
+    /// `Some(true)`: only chat-log (transcript) memories; `Some(false)`: everything else.
+    /// Searched separately, short facts can't crowd the transcript out of the pool.
+    pub transcript: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -523,6 +536,10 @@ pub struct Mneme {
     dead: Bits,
     /// Per note type, the rows of notes of that type (for the hard `type` filter).
     type_rows: [Bits; 5],
+    /// Rows of transcript (chat-log) notes, for `Filters::transcript`.
+    tx_rows: Bits,
+    /// Transcript notes per conversation in time order, for `neighbours`.
+    chats: HashMap<String, Vec<(DateTime<Utc>, u32)>>,
     slots: HashMap<(String, String), Vec<u32>>,
     /// (created, note) sorted by time, for the recency channel.
     by_created: Vec<(DateTime<Utc>, u32)>,
@@ -617,6 +634,8 @@ impl Mneme {
             mentions: HashMap::new(),
             dead: Bits::default(),
             type_rows: Default::default(),
+            tx_rows: Bits::default(),
+            chats: HashMap::new(),
             slots: HashMap::new(),
             by_created: Vec::new(),
             vault: None,
@@ -1059,6 +1078,7 @@ impl Mneme {
             for (k, b) in self.type_rows.iter_mut().enumerate() {
                 b.push(k == t);
             }
+            self.tx_rows.push(note.source == Source::Transcript);
             rows.push(row);
         }
         if register_alias && (note.note_type == NoteType::Entity || !note.aliases.is_empty()) {
@@ -1087,6 +1107,11 @@ impl Mneme {
         }
         if let Some(p) = &note.path {
             self.by_path.insert(p.clone(), idx);
+        }
+        if let (Source::Transcript, Some(conv), Some(c)) = (note.source, note.tags.get(1), note.created) {
+            let list = self.chats.entry(conv.clone()).or_default();
+            let at = list.partition_point(|(t, _)| *t <= c);
+            list.insert(at, (c, idx));
         }
         if self.obsidian {
             // `[[Name]]` resolves to a note by file name (Obsidian's rule) or title.
@@ -1140,6 +1165,9 @@ impl Mneme {
             self.by_id.remove(&id);
         }
         self.by_title.retain(|_, i| *i != idx);
+        if let Some(list) = self.notes[idx as usize].note.tags.get(1).and_then(|c| self.chats.get_mut(c)) {
+            list.retain(|(_, i)| *i != idx);
+        }
         if had_aliases {
             self.alias.remove_owner(idx);
             self.alias.build();
@@ -1188,13 +1216,18 @@ impl Mneme {
         out
     }
 
-    fn mask(&self, hidden: &HashSet<u32>, note_type: Option<NoteType>) -> Cow<'_, Bits> {
-        if hidden.is_empty() && note_type.is_none() {
+    fn mask(&self, hidden: &HashSet<u32>, note_type: Option<NoteType>, transcript: Option<bool>) -> Cow<'_, Bits> {
+        if hidden.is_empty() && note_type.is_none() && transcript.is_none() {
             return Cow::Borrowed(&self.dead);
         }
         let mut m = self.dead.clone();
         if let Some(t) = note_type {
             m.or_not(&self.type_rows[type_ix(t)]);
+        }
+        match transcript {
+            Some(true) => m.or_not(&self.tx_rows),
+            Some(false) => m.or(&self.tx_rows),
+            None => {}
         }
         for i in hidden {
             self.notes[*i as usize].rows.iter().for_each(|r| m.set(*r as usize));
@@ -1217,11 +1250,15 @@ impl Mneme {
         let mut prof = Prof::start();
         let hidden = self.hidden(opts);
         let want_type = opts.filters.note_type;
+        let want_tx = opts.filters.transcript;
         let visible = |i: u32| {
             let n = &self.notes[i as usize];
-            !n.deleted && !hidden.contains(&i) && want_type.is_none_or(|t| n.note.note_type == t)
+            !n.deleted
+                && !hidden.contains(&i)
+                && want_type.is_none_or(|t| n.note.note_type == t)
+                && want_tx.is_none_or(|tx| (n.note.source == Source::Transcript) == tx)
         };
-        let mask = self.mask(&hidden, want_type);
+        let mask = self.mask(&hidden, want_type, want_tx);
         // Scan deeper on large vaults: at 50k notes the right note is in the top 64
         // passages of either channel only ~60% of the time, but in the top 1000 ~90%.
         let depth = self.cfg.scan_k.max((self.vecs.len() / 50).min(1000));
@@ -1719,7 +1756,7 @@ impl Mneme {
             }
         }
         let hidden = self.hidden(opts);
-        let mask = self.mask(&hidden, opts.filters.note_type);
+        let mask = self.mask(&hidden, opts.filters.note_type, opts.filters.transcript);
         let gold: HashSet<u32> = gold.iter().filter_map(|g| self.by_id.get(g).copied()).collect();
         let note_rank = |rows: Vec<u32>| {
             let mut seen = HashSet::new();
@@ -1984,12 +2021,29 @@ impl Mneme {
             return Ok(None);
         }
         let at = at.unwrap_or_else(|| (self.clock)());
+        let text = if self.cfg.resolve_dates { crate::timeparse::annotate_dates(text, at) } else { text.to_string() };
         let buf = self.log.entry(conv.to_string()).or_default();
-        buf.push(LogTurn { role, text: text.to_string(), at });
+        buf.push(LogTurn { role, text, at });
         let full = buf.iter().map(|t| t.text.len()).sum::<usize>() >= self.cfg.passage_chars;
         let id = if full { self.flush_log(conv)? } else { None };
         self.save_log_buffer()?;
         Ok(id)
+    }
+
+    /// Transcript notes next to `id` in its conversation (up to `n` before and after), in
+    /// time order and including `id` itself. Answers often span neighbouring turns.
+    pub fn neighbours(&self, id: &str, n: usize) -> Vec<String> {
+        let Some(&idx) = self.by_id.get(id) else { return Vec::new() };
+        let note = &self.notes[idx as usize].note;
+        let Some(list) = note.tags.get(1).filter(|_| note.source == Source::Transcript).and_then(|c| self.chats.get(c)) else {
+            return vec![id.to_string()];
+        };
+        let Some(pos) = list.iter().position(|(_, i)| *i == idx) else { return vec![id.to_string()] };
+        list[pos.saturating_sub(n)..(pos + n + 1).min(list.len())]
+            .iter()
+            .filter(|(_, i)| !self.notes[*i as usize].deleted)
+            .map(|(_, i)| self.notes[*i as usize].note.id.clone())
+            .collect()
     }
 
     /// Discard a conversation's buffered turns without writing them (the user asked for
