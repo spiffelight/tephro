@@ -41,7 +41,36 @@ def turn(conv, history, user_text):
     return reply
 ```
 
-That's the whole integration. Optionally give the model the memory tools as well, so it can
+That's the whole integration.
+
+### Choosing a mode
+
+`context()` has two modes. Pick by how much your model can read per turn:
+
+| Mode | What goes in the prompt | LoCoMo accuracy | Reading per question |
+|---|---|---|---|
+| `mode="full"` (default) | 5 saved facts + 10 chat excerpts, each with the turn before and after | **84.7%** | ≈5,800 tokens |
+| `mode="compact"` | the 10 best chat excerpts only | 79.7% | **≈2,600 tokens** |
+
+```python
+ctx = mem.context(conv, messages)                  # full (default): most accurate
+ctx = mem.context(conv, messages, mode="compact")  # less than half the reading
+```
+
+- **For comparison:** pasting the whole conversation reads about 21,000 tokens and scores
+  78.3%. So `compact` matches it at 8× less reading, and `full` beats it at 3.6× less.
+- **Tuning:** `full` takes `facts=`, `chunks=` and `neighbours=` (defaults 5, 10, 1).
+- **When `compact` fits:** small local models with short context windows, or when every
+  token costs money.
+- **Facts need extraction:** saved facts only exist if you pass `llm=` to `after_turn`.
+  Without it, `full` is chat excerpts with neighbours.
+- **Dates:** in both modes, relative dates in the chat log are written out when saved
+  ("yesterday" becomes "yesterday (7 May 2023)"). That alone lifted time questions from
+  67% to 84%.
+
+### Model tools
+
+Optionally give the model the memory tools as well, so it can
 search again, save, correct and forget on request:
 
 ```python
@@ -88,7 +117,7 @@ The Python methods, HTTP routes and MCP tools are the same operations (`mneme::a
 
 | Operation | Input | Returns |
 |---|---|---|
-| `context` | `conv`, `turns[{role, text}]` (the last few, ending with the user's message), `k`, `context_since`, `as_of` | `block` for the system prompt, `turn_id`, `status`, `none_p`, `items` |
+| `context` | `conv`, `turns[{role, text}]` (the last few, ending with the user's message), `mode` (`full` · `compact` · `shortlist`), `facts`, `chunks`, `neighbours`, `k`, `context_since`, `as_of` | `block` for the system prompt, `turn_id`, `status`, `none_p`, `items`, `excerpts` |
 | `log` | `conv`, `turns[{role, text, at?}]` | ids of transcript notes written |
 | `extract_prompt` | `turns`, `user_name`, `assistant_name`, `max` | `prompt` for your LLM (which memories to save, with possibly related existing ones so updates supersede) |
 | `apply_extraction` | `answer` (the LLM's reply), `as_of` | what was stored; replays are deduplicated |
@@ -100,7 +129,7 @@ In Python, `after_turn` is `log` plus, with `llm=`, `extract_prompt` and `apply_
 
 | Tool | Input | Returns |
 |---|---|---|
-| `recall` | `query`, `k`, `exclude[]`, `round`, `conv`, `when`, `about`, `type`, `as_of` | `status`, `items[{id, title, text, p, why[], in_context, source, created, valid_from/to}]`, `none_p`, `margin`, `research_left`, `turn_id` |
+| `recall` | `query`, `k`, `exclude[]`, `round`, `conv`, `when`, `about`, `type`, `transcript` (true: chat log only, false: saved memories only), `as_of` | `status`, `items[{id, title, text, p, why[], in_context, source, created, valid_from/to}]`, `none_p`, `margin`, `research_left`, `turn_id` |
 | `get` | `ids[]` | the full text of each memory |
 | `remember` | `title`, `body`, `type`, `source`, `aliases[]`, `slot{subject, attribute, value}`, `when`, `valid_from`, `op_id`, `supersedes` | `id`, `relation`, `related[]`, `similar[{id, title, score}]` |
 | `forget` | `id` | `purged_from[]`, `convs_to_rebuild[]` |
@@ -126,7 +155,7 @@ after subtracting the vault's mean vector.
 | `remember`, 100k memories | p50 0.85 ms in memory; about 7 ms with the safe file write |
 | Live companion test (DeepSeek, 100 real labelled turns) | replies used the right memory 75–80% of the time with `context` each turn, against 42% when the model had to search on its own; a wrong memory on 2–7% of turns |
 | Corrections caught by `similar` | 95% |
-| LoCoMo public benchmark | 79.7% answer accuracy, on par with pasting the whole conversation (78.3%) at 8× fewer tokens; see below |
+| LoCoMo public benchmark | **84.7%** answer accuracy (default mode), ahead of Mem0 under the same setup (83.0%) and of pasting the whole conversation (78.3%); 79.7% in compact mode at 8× less reading than the whole chat; see below |
 
 Details and every negative result: [TRAINING.md](TRAINING.md) §8.
 
@@ -137,17 +166,35 @@ The setup: 10 conversations of about 27 sessions each, ingested turn by turn thr
 (`deepseek-flash`), and a separate DeepSeek call judged each answer. 300 questions from
 categories 1–4 were sampled, stratified by category.
 
+Current package, `Memory.context` as shipped ([eval/locomo_modes.py](eval/locomo_modes.py)):
+
+| What the reader gets | Answer accuracy | Multi-hop | Time | Open | Single-hop | Prompt tokens |
+|---|---|---|---|---|---|---|
+| **Mneme `full` (default)** | **84.7%** | 69.1 | 87.3 | 50.0 | 92.7 | 5,844 |
+| Mneme `compact` | 79.7% | 58.2 | 81.0 | 44.4 | 90.2 | 2,644 |
+| The full conversation | 78.3% | 65.5 | 63.5 | 50.0 | 91.5 | 21,183 |
+
+How `full` got there: each idea was added one at a time on the same questions
+([eval/locomo_ladder.py](eval/locomo_ladder.py)):
+1. Baseline: 79.7%.
+2. Neighbouring chunks: 80.3%.
+3. Relative dates written out: 84.3%.
+4. Facts and chunks searched separately (5 + 10): 86.3% in the prototype, 84.7% through the
+   package. The difference is within noise.
+5. A cross-encoder reranker on top: 85.7%, at about 600 ms per question, so it was dropped.
+
+Earlier measurements (before these changes):
+
 | What the reader gets | Answer accuracy | Prompt tokens per question |
 |---|---|---|
-| **Mneme: top 10 transcript memories** | **79.7%** | 2,572 |
+| Mneme: top 10 transcript memories | 79.7% | 2,572 |
 | Mneme: transcript plus LLM-extracted facts | 78.0% | **639** |
 | The full conversation | 78.3% | 21,183 |
 | BM25 keyword search, top 10 of the same chunks | 77.3% | 2,322 |
 | Mneme: top 20 transcript memories | **81.0%** | 5,087 |
 | Mneme: transcript plus facts, top 20 | 79.3% | 1,137 |
 
-Twenty memories help multi-hop questions most (0.56 → 0.64). `context` defaults to `k=8`;
-pass `k=16` to `k=20` if your model's context window allows it.
+Twenty memories help multi-hop questions most (0.56 → 0.64).
 
 Retrieval on all 1,536 category 1–4 questions:
 
@@ -170,21 +217,22 @@ We ran [Mem0](https://github.com/mem0ai/mem0) open source (v2.2.1) ourselves:
   added two at a time with the session date.
 - **Script:** [eval/mem0_locomo.py](eval/mem0_locomo.py).
 
-| | Mem0 | Mneme (top 10) | Mneme (top 20) | Mneme + extracted facts |
-|---|---|---|---|---|
-| Answers right | **83.0%** | 79.7% | 81.0% | 78.0% |
-| Reading per question (tokens) | 2,093 | 2,572 | 5,087 | **639** |
-| Search, median / p95 | 156 / 288 ms | **0.18 / 0.28 ms** | | |
-| Cost to store the 10 conversations | 6,022 LLM-driven saves, 4.8 s each (≈8 h of LLM work) | milliseconds per turn, no LLM | | 2 LLM calls per session |
+| | Mem0 | Mneme `full` (default) | Mneme `compact` |
+|---|---|---|---|
+| Answers right | 83.0% | **84.7%** | 79.7% |
+| Multi-hop / time / open / single-hop | 67.3 / 87.3 / 38.9 / 91.5 | 69.1 / 87.3 / 50.0 / 92.7 | 58.2 / 81.0 / 44.4 / 90.2 |
+| Reading per question (tokens) | **2,093** | 5,844 | 2,644 |
+| Building the memory block / search | 156 ms median (288 ms p95) | **0.40 ms** (0.47 ms p95) | **0.22 ms** |
+| Cost to store the 10 conversations | 6,022 LLM-driven saves, 4.8 s each (≈8 h of LLM work) | no LLM for the chat log; 2 LLM calls per session for facts (≈2 min in total, in parallel) | no LLM at all |
 
-- **Accuracy:** Mem0 is about 2–3 points more accurate, which is within the ±4.6-point
-  noise of 300 questions. Its lead is clearest on multi-hop questions (67% vs 56–64%).
-- **Cost of that lead:** Mem0 spends an LLM call and several seconds on every message it
-  stores.
-- **Mneme's side:** it needs no LLM to store or search, searches about 870× faster, and
-  with extracted facts reads 3× less per question at 78%.
-- **The trade-off:** a few points of accuracy against hours of LLM calls, an API key and
-  150 ms per search.
+- **Accuracy:** in its default mode Mneme is 1.7 points ahead of Mem0, within the
+  ±4.6-point noise of 300 questions. It's level or ahead in every question category.
+- **What Mem0 does better:** it reads less per question, 2.8× less than `full`, because its
+  LLM condenses memories when it saves them.
+- **Where the gap is large:** speed (about 390× faster) and the cost of building memory
+  (minutes of optional LLM calls instead of hours of mandatory ones).
+- **`compact`:** reads about as much as Mem0 and trails it by 3 points. It needs no LLM
+  at all.
 
 ### Next to other memory systems
 
@@ -284,8 +332,10 @@ Six ideas carry the numbers above. Each was measured (see [TRAINING.md](TRAINING
    - That makes them 4× smaller, and the scan is bound by memory bandwidth, so 100,000
      memories search in about 3 ms on one core ([src/index.rs](src/index.rs)).
 4. **Knowing when to say "none".**
-   - Candidates compete in a softmax against an explicit "nothing matches" option, with
-     weights fitted on labelled real conversations and calibrated.
+   - Candidates compete in a softmax against an explicit "nothing matches" option.
+     Defaults are hand-set; experimental weights were fitted on AI-labelled real
+     conversations. The isolated Hindsight comparison used built-in defaults, not those
+     fitted parameters. Softmax alone does not guarantee calibration.
    - When "none" wins, the companion is told so instead of being handed a weak guess
      ([src/decision.rs](src/decision.rs)).
 5. **The MFT idea.**

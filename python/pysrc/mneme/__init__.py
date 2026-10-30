@@ -145,15 +145,21 @@ class Memory:
         self.close()
 
     # -- each turn ------------------------------------------------------------
-    def context(self, conv: str, messages: Iterable[Any], k: int = 8, as_of: Optional[str] = None,
-                context_since: Optional[str] = None) -> Context:
+    def context(self, conv: str, messages: Iterable[Any], mode: str = "full", k: int = 8, as_of: Optional[str] = None,
+                context_since: Optional[str] = None, facts: int = 5, chunks: int = 10, neighbours: int = 1) -> Context:
         """Search memory for the latest user message (with the turns before it as context).
         Returns a `Context` whose `.block` goes in the system prompt for this turn.
         `context_since` (ISO time) is when the turns the model still sees began; by default
-        the first time this process saw `conv`. Transcript from after it is left out."""
+        the first time this process saw `conv`. Transcript from after it is left out.
+
+        `mode="full"` (default): the top `facts` saved memories plus the top `chunks`
+        chat excerpts with `neighbours` before and after each, in full text (most accurate).
+        `mode="compact"`: only the top `chunks` chat excerpts (less than half the reading).
+        `mode="shortlist"`: `k` short snippets with ids, for a model that picks and `get`s."""
         if context_since is None and as_of is None:
             context_since = self._conv_start.setdefault(conv, _now())
-        r = self.call("context", conv=conv, turns=_turns(messages)[-3:], k=k, as_of=as_of, context_since=context_since)
+        r = self.call("context", conv=conv, turns=_turns(messages)[-3:], mode=mode, k=k, as_of=as_of, context_since=context_since,
+                      facts=facts, chunks=chunks, neighbours=neighbours)
         return Context(r["block"], r["turn_id"], r["status"], r["none_p"], r["items"])
 
     def log(self, conv: str, messages: Iterable[Any]) -> list:

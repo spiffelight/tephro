@@ -994,6 +994,7 @@ dependencies = [
  "notify",
  "rand 0.8.8",
  "rayon",
+ "regex",
  "serde",
  "serde_json",
  "serde_yaml",

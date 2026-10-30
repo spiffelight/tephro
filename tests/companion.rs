@@ -110,3 +110,63 @@ fn log_operation_takes_openai_style_messages() {
     let tools = call(&mut m, "openai_tools", &json!({})).unwrap();
     assert!(tools.as_array().unwrap().iter().all(|t| t["type"] == "function"));
 }
+
+#[test]
+fn logged_turns_get_absolute_dates() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = open(dir.path());
+    let at = Utc.with_ymd_and_hms(2023, 5, 8, 13, 56, 0).unwrap();
+    m.log_turn("c1", Role::User, "I went to the support group yesterday.", Some(at)).unwrap();
+    let id = m.flush_logs().unwrap().remove(0);
+    assert!(m.note(&id).unwrap().body.contains("yesterday (7 May 2023)"), "{}", m.note(&id).unwrap().body);
+}
+
+#[test]
+fn full_context_keeps_chat_excerpts_and_their_neighbours_next_to_facts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = open(dir.path());
+    // Many short facts about the topic: in one mixed search they would fill the pool.
+    for i in 0..40 {
+        call(&mut m, "remember", &json!({"title": format!("Pottery fact {i}"), "body": format!("Sam likes pottery class number {i}.")})).unwrap();
+    }
+    let t0 = Utc.with_ymd_and_hms(2026, 3, 1, 18, 0, 0).unwrap();
+    let lines = [
+        "We talked about the weather and the rain all week long, nothing special happening at all.",
+        "Then Sam said the pottery class teacher Mirela praised the blue vase with the crackle glaze.",
+        "Sam also mentioned the kiln broke the following Tuesday and the class moved to Thursdays.",
+    ];
+    let mut chunk_ids = Vec::new();
+    for (k, l) in lines.iter().enumerate() {
+        for j in 0..12 {
+            m.log_turn("c1", Role::User, &format!("{l} ({k}.{j})"), Some(t0 + Duration::minutes((k * 12 + j) as i64))).unwrap();
+        }
+        chunk_ids.extend(m.flush_logs().unwrap());
+    }
+    assert_eq!(chunk_ids.len(), 3);
+    let c = call(&mut m, "context", &json!({"conv": "c2", "turns": [{"role": "user", "text": "what did Mirela say about the vase?"}]})).unwrap();
+    let block = c["block"].as_str().unwrap();
+    assert!(block.contains("## Saved memories") && block.contains("## From earlier conversations"), "{block}");
+    let ex: Vec<String> = c["excerpts"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    assert!(ex.contains(&chunk_ids[1]), "the matching excerpt is included");
+    assert!(ex.contains(&chunk_ids[0]) && ex.contains(&chunk_ids[2]), "with its neighbours: {ex:?}");
+    // Compact mode: chat excerpts only, no neighbours, no facts.
+    let c = call(&mut m, "context", &json!({"conv": "c2", "mode": "compact", "turns": [{"role": "user", "text": "what did Mirela say about the vase?"}]})).unwrap();
+    assert!(!c["block"].as_str().unwrap().contains("## Saved memories"));
+    assert!(c["excerpts"].as_array().unwrap().iter().any(|v| v == &json!(chunk_ids[1])));
+    // Shortlist mode still gives the short mixed list.
+    let c = call(&mut m, "context", &json!({"conv": "c2", "mode": "shortlist", "turns": [{"role": "user", "text": "what did Mirela say about the vase?"}]})).unwrap();
+    assert!(c["excerpts"].is_null() && c["items"].as_array().unwrap().len() <= 8);
+}
+
+#[test]
+fn recall_can_search_only_the_chat_log_or_only_memories() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = open(dir.path());
+    call(&mut m, "remember", &json!({"title": "Bike", "body": "Sam's bike is a red road bike."})).unwrap();
+    m.log_turn("c1", Role::User, "My red road bike got a flat tyre on the bridge today.", None).unwrap();
+    m.flush_logs().unwrap();
+    let mut only = |tx: bool| call(&mut m, "recall", &json!({"query": "red road bike", "transcript": tx})).unwrap()["items"].as_array().unwrap().iter().map(|i| i["source"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let (tx, mem) = (only(true), only(false));
+    assert!(tx.iter().all(|s| s == "transcript") && !tx.is_empty(), "{tx:?}");
+    assert!(mem.iter().all(|s| s != "transcript") && !mem.is_empty(), "{mem:?}");
+}
