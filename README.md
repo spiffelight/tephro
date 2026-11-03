@@ -310,8 +310,9 @@ questions written by DeepSeek:
 ## How it works
 
 Experimental branch: [stigmergic feedback traces and reservoir ranking](EXPERIMENTAL.md)
-are available as independent, opt-in switches. They have not demonstrated a
-retrieval gain; the linked notes include the negative ablation result and runner.
+are available as independent, opt-in switches. [LoCoMo feedback-holdout tests](eval/ADAPTIVE_RESULTS.md)
+show a small top-1 evidence-retrieval gain; the reservoir still fails the targeted
+delayed-context test. Both results and reproducible runners are included.
 
 Six ideas carry the numbers above. Each was measured (see [TRAINING.md](TRAINING.md)).
 

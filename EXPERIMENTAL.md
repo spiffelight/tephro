@@ -1,8 +1,9 @@
 # Stigmergy and reservoir ranking experiment
 
 This branch tests two small, independent additions to Mneme's existing retrieval
-engine. Both are **off by default**. No improvement on a real memory benchmark has
-been established. Candidate generation, hard filters, and the baseline probability
+engine. Both are **off by default**. LoCoMo evidence retrieval shows a small
+feedback-conditioned top-1 gain, while the reservoir fails a controlled temporal
+retrieval task; see [evaluation results](eval/ADAPTIVE_RESULTS.md). Candidate generation, hard filters, and the baseline probability
 of NONE stay as they are; this experiment redistributes probability among the
 existing candidates.
 
@@ -125,8 +126,9 @@ Recorded outputs: [hashing](eval/results/adaptive_synthetic.json) and
 local release run with ten test cases and concurrent build activity; they are not
 reliable performance estimates.
 
-Before considering defaults, run a larger chronological companion or LoCoMo
-evaluation with the real embedder and explicit feedback labels. Measure topic
+The [LoCoMo holdout and controlled mechanism tests](eval/ADAPTIVE_RESULTS.md)
+supplement this initial synthetic result. Before considering defaults, extend
+evaluation to chronological companion use, unseen conversations and answer quality. Measure topic
 switches, stale corrections, unrelated turns, answer quality, confidence and
 latency as well as ranking. The current reservoir adds up to 32 turn embeddings
 per search; in `full` mode facts and transcripts each build the reservoir. That

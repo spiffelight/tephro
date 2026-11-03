@@ -1,0 +1,153 @@
+{
+  "protocol": "Controlled mechanism probe, not language accuracy. Unit-vector embedder; baseline cosine-z and inverse rank weights zeroed to create ties; tie-aware credit. Opposite cue order has the same bag of words and an identical suffix. Training delay is five, held-out phrasing maps to the same controlled query vector. Other delays measure window sensitivity, not generalization to natural language. Context/correction trials use standalone recall and therefore test stigmergy only.",
+  "results": [
+    {
+      "contextual_feedback_top1": 0.5,
+      "correction_top1": 0.5,
+      "initial_positive_margin": 0.0,
+      "mode": "baseline",
+      "none_preserved_during_correction": true,
+      "outside_reservoir_window_identical": true,
+      "reservoir_delay_sweep": [
+        {
+          "delay_turns": 0,
+          "tie_aware_top1": 1.0
+        },
+        {
+          "delay_turns": 5,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 10,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 20,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 31,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 40,
+          "tie_aware_top1": 0.5
+        }
+      ],
+      "same_bag_reversed_order_margin_delta": 0.0,
+      "trace_gap_after_365_days": 0.0,
+      "unchanged_after_50_reads": true
+    },
+    {
+      "contextual_feedback_top1": 1.0,
+      "correction_top1": 1.0,
+      "initial_positive_margin": 0.0698753371834755,
+      "mode": "stigmergy",
+      "none_preserved_during_correction": true,
+      "outside_reservoir_window_identical": true,
+      "reservoir_delay_sweep": [
+        {
+          "delay_turns": 0,
+          "tie_aware_top1": 1.0
+        },
+        {
+          "delay_turns": 5,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 10,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 20,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 31,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 40,
+          "tie_aware_top1": 0.5
+        }
+      ],
+      "same_bag_reversed_order_margin_delta": 0.0,
+      "trace_gap_after_365_days": 0.0,
+      "unchanged_after_50_reads": true
+    },
+    {
+      "contextual_feedback_top1": 0.5,
+      "correction_top1": 0.5,
+      "initial_positive_margin": 0.0,
+      "mode": "reservoir",
+      "none_preserved_during_correction": true,
+      "outside_reservoir_window_identical": true,
+      "reservoir_delay_sweep": [
+        {
+          "delay_turns": 0,
+          "tie_aware_top1": 1.0
+        },
+        {
+          "delay_turns": 5,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 10,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 20,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 31,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 40,
+          "tie_aware_top1": 0.5
+        }
+      ],
+      "same_bag_reversed_order_margin_delta": -0.0000136643648147583,
+      "trace_gap_after_365_days": 0.0,
+      "unchanged_after_50_reads": true
+    },
+    {
+      "contextual_feedback_top1": 1.0,
+      "correction_top1": 1.0,
+      "initial_positive_margin": 0.0698753371834755,
+      "mode": "both",
+      "none_preserved_during_correction": true,
+      "outside_reservoir_window_identical": true,
+      "reservoir_delay_sweep": [
+        {
+          "delay_turns": 0,
+          "tie_aware_top1": 1.0
+        },
+        {
+          "delay_turns": 5,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 10,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 20,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 31,
+          "tie_aware_top1": 0.5
+        },
+        {
+          "delay_turns": 40,
+          "tie_aware_top1": 0.5
+        }
+      ],
+      "same_bag_reversed_order_margin_delta": -0.0000136643648147583,
+      "trace_gap_after_365_days": 0.0,
+      "unchanged_after_50_reads": true
+    }
+  ]
+}
