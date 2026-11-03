@@ -11,6 +11,7 @@ pub mod bert;
 pub mod bm25;
 pub mod decision;
 pub mod embed;
+pub mod experimental;
 pub mod index;
 pub mod juliette;
 pub mod memory;
@@ -23,8 +24,10 @@ pub mod timeparse;
 
 pub use decision::DecisionParams;
 pub use embed::{Embedder, HashEmbedder, StaticEmbedder};
+pub use experimental::ExperimentConfig;
 pub use memory::{
     Candidate, Config, Explained, Feedback, Filters, Forgotten, Mneme, NewNote, OpenReport, QueryOpts, Recall, RecallItem,
     RefitReport, Relation, Remembered, Role, Similar, Status, SyncReport, Turn,
 };
 pub use note::{Note, NoteType, Slot, Source, TimeSpan};
+

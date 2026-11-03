@@ -1,0 +1,788 @@
+{
+  "description": "Synthetic mechanism probe: a topic cue lies outside the baseline five-turn window. Train and test use different final questions. This is not a quality benchmark.",
+  "notes": [
+    {
+      "id": "cycling",
+      "title": "Weekend plans cycling",
+      "body": "Weekend plans: cycling with Mira along the river on Saturday."
+    },
+    {
+      "id": "pottery",
+      "title": "Weekend plans pottery",
+      "body": "Weekend plans: pottery with Noor at the studio on Sunday."
+    },
+    {
+      "id": "hiking",
+      "title": "Weekend plans hiking",
+      "body": "Weekend plans: hiking with Anna through the forest on Friday."
+    },
+    {
+      "id": "music",
+      "title": "Weekend plans music",
+      "body": "Weekend plans: music with Leo at the concert on Thursday."
+    }
+  ],
+  "train": [
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "cycling"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "What were the weekend plans?"
+        }
+      ],
+      "gold": "cycling"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "cycling"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "Tell me about those weekend plans."
+        }
+      ],
+      "gold": "cycling"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "cycling"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "Who was coming for the weekend plans?"
+        }
+      ],
+      "gold": "cycling"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "pottery"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "What were the weekend plans?"
+        }
+      ],
+      "gold": "pottery"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "pottery"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "Tell me about those weekend plans."
+        }
+      ],
+      "gold": "pottery"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "pottery"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "Who was coming for the weekend plans?"
+        }
+      ],
+      "gold": "pottery"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "hiking"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "What were the weekend plans?"
+        }
+      ],
+      "gold": "hiking"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "hiking"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "Tell me about those weekend plans."
+        }
+      ],
+      "gold": "hiking"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "hiking"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "Who was coming for the weekend plans?"
+        }
+      ],
+      "gold": "hiking"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "music"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "What were the weekend plans?"
+        }
+      ],
+      "gold": "music"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "music"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "Tell me about those weekend plans."
+        }
+      ],
+      "gold": "music"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "music"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "Who was coming for the weekend plans?"
+        }
+      ],
+      "gold": "music"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "space physics"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "Explain quantum chromodynamics lattice gauge theory."
+        }
+      ],
+      "gold": null
+    }
+  ],
+  "test": [
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "cycling"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "Remind me of the weekend plans please."
+        }
+      ],
+      "gold": "cycling"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "cycling"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "When were the weekend plans happening?"
+        }
+      ],
+      "gold": "cycling"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "pottery"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "Remind me of the weekend plans please."
+        }
+      ],
+      "gold": "pottery"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "pottery"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "When were the weekend plans happening?"
+        }
+      ],
+      "gold": "pottery"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "hiking"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "Remind me of the weekend plans please."
+        }
+      ],
+      "gold": "hiking"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "hiking"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "When were the weekend plans happening?"
+        }
+      ],
+      "gold": "hiking"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "music"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "Remind me of the weekend plans please."
+        }
+      ],
+      "gold": "music"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "music"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "When were the weekend plans happening?"
+        }
+      ],
+      "gold": "music"
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "unrelated topic"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "How do I solve a differential equation?"
+        }
+      ],
+      "gold": null
+    },
+    {
+      "turns": [
+        {
+          "role": "user",
+          "text": "unrelated topic"
+        },
+        {
+          "role": "assistant",
+          "text": "I am listening."
+        },
+        {
+          "role": "assistant",
+          "text": "Tell me a little more."
+        },
+        {
+          "role": "assistant",
+          "text": "Let us think about that."
+        },
+        {
+          "role": "assistant",
+          "text": "We can work through it."
+        },
+        {
+          "role": "assistant",
+          "text": "What would you like to know?"
+        },
+        {
+          "role": "user",
+          "text": "Explain quantum chromodynamics lattice gauge theory."
+        }
+      ],
+      "gold": null
+    }
+  ]
+}

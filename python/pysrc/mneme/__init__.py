@@ -83,6 +83,7 @@ class Context:
     status: str
     none_p: float
     items: list = field(default_factory=list)
+    fact_turn_id: Optional[str] = None
 
     def __str__(self) -> str:
         return self.block
@@ -125,13 +126,17 @@ class Memory:
         self.user_name, self.assistant_name = user_name, assistant_name
         self._conv_start: dict = {}
         self._since_extract: dict = {}
+        self._reservoir_enabled = False
 
     # -- plumbing -------------------------------------------------------------
     def call(self, op: str, **args) -> Any:
         """Run any operation of `mneme::api` by name (see README)."""
         args = {k: v for k, v in args.items() if v is not None}
         try:
-            return json.loads(self._core.call(op, json.dumps(args, default=str)))
+            result = json.loads(self._core.call(op, json.dumps(args, default=str)))
+            if op == "configure_experiment":
+                self._reservoir_enabled = result["reservoir"]
+            return result
         except RuntimeError as e:
             raise MnemeError(str(e)) from None
 
@@ -158,9 +163,10 @@ class Memory:
         `mode="shortlist"`: `k` short snippets with ids, for a model that picks and `get`s."""
         if context_since is None and as_of is None:
             context_since = self._conv_start.setdefault(conv, _now())
-        r = self.call("context", conv=conv, turns=_turns(messages)[-3:], mode=mode, k=k, as_of=as_of, context_since=context_since,
+        window = 32 if self._reservoir_enabled else 3
+        r = self.call("context", conv=conv, turns=_turns(messages)[-window:], mode=mode, k=k, as_of=as_of, context_since=context_since,
                       facts=facts, chunks=chunks, neighbours=neighbours)
-        return Context(r["block"], r["turn_id"], r["status"], r["none_p"], r["items"])
+        return Context(r["block"], r["turn_id"], r["status"], r["none_p"], r["items"], r.get("fact_turn_id"))
 
     def log(self, conv: str, messages: Iterable[Any]) -> list:
         """Add chat turns to the conversation's transcript memory. Returns ids of notes written."""
@@ -229,6 +235,13 @@ class Memory:
     def feedback(self, turn_id: str, **kw) -> dict:
         return self.call("feedback", turn_id=turn_id, **kw)
 
+    def configure_experiment(self, *, stigmergy: bool = False, reservoir: bool = False) -> dict:
+        """Enable process-local adaptive ranking; resets prior experimental learning.
+
+        Both switches default off. Call feedback() to teach it; reading alone never learns.
+        """
+        return self.call("configure_experiment", stigmergy=stigmergy, reservoir=reservoir)
+
     def drop_log(self, conv: str) -> None:
         """Discard a conversation's not-yet-written turns (a private chat, or a forget request)."""
         self.call("drop_log", conv=conv)
@@ -239,3 +252,4 @@ class Memory:
 
     def stats(self) -> dict:
         return self.call("stats")
+

@@ -240,6 +240,11 @@ pub fn call(m: &mut Mneme, name: &str, a: &Value) -> Result<Value> {
         "extract_prompt" => extract_prompt(m, a)?,
         "apply_extraction" => apply_extraction(m, a)?,
         "stats" => serde_json::to_value(m.stats())?,
+        "configure_experiment" => {
+            let config = serde_json::from_value::<crate::ExperimentConfig>(a.clone())?;
+            m.configure_experiment(config);
+            json!({"ok": true, "stigmergy": config.stigmergy, "reservoir": config.reservoir})
+        },
         "tools" => tools(),
         "openai_tools" => openai_tools(),
         "instructions" => json!(INSTRUCTIONS),
@@ -282,6 +287,7 @@ fn context(m: &mut Mneme, a: &Value) -> Result<Value> {
     let mut r = m.resolve(conv, &turns(a)?, &resolve_opts(a));
     // Transcript of the live conversation is already in the model's history.
     r.items.retain(|it| !(it.in_context && it.source == Source::Transcript.as_str()));
+    m.limit_adaptive_feedback(&r.turn_id, &r.items);
     let mut block = format!(
         "# Memory for this turn\nMneme searched long-term memory for this message (turn_id {}, status {}, none_p {:.2}). \
 These are candidates, not facts about this turn: use one only if it is clearly what the user means; \
@@ -334,10 +340,11 @@ fn context_full(m: &mut Mneme, a: &Value) -> Result<Value> {
         filters: Filters { transcript: Some(tx), ..Default::default() },
         ..Default::default()
     };
-    let facts = if n_facts > 0 { m.recall(&query, &opts(n_facts, false)) } else { Recall::empty() };
-    let mut chunks = m.recall(&query, &opts(n_chunks, true));
+    let facts = if n_facts > 0 { m.recall_with_context(&query, &ts, &opts(n_facts, false)) } else { Recall::empty() };
+    let mut chunks = m.recall_with_context(&query, &ts, &opts(n_chunks, true));
     // Transcript of the live conversation is already in the model's history.
     chunks.items.retain(|it| !it.in_context);
+    m.limit_adaptive_feedback(&chunks.turn_id, &chunks.items);
     let mut ids: Vec<String> = Vec::new();
     for it in &chunks.items {
         for id in m.neighbours(&it.id, n_nb) {
@@ -459,3 +466,4 @@ fn apply_extraction(m: &mut Mneme, a: &Value) -> Result<Value> {
     }
     Ok(json!({"stored": out}))
 }
+

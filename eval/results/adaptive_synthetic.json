@@ -1,0 +1,51 @@
+{
+  "dataset": "eval/adaptive_fixture.json",
+  "embedder": "hashing",
+  "results": [
+    {
+      "answerable": 8,
+      "false_injections": 0,
+      "max_none_probability_drift": 0.0,
+      "mode": "baseline",
+      "mrr": 0.5208333333333333,
+      "none_cases": 2,
+      "p50_us": 23.515,
+      "p95_us": 62.204,
+      "top1": 0.25
+    },
+    {
+      "answerable": 8,
+      "false_injections": 0,
+      "max_none_probability_drift": 0.0,
+      "mode": "stigmergy",
+      "mrr": 0.5208333333333333,
+      "none_cases": 2,
+      "p50_us": 276.91700000000003,
+      "p95_us": 402.255,
+      "top1": 0.25
+    },
+    {
+      "answerable": 8,
+      "false_injections": 0,
+      "max_none_probability_drift": 0.0,
+      "mode": "reservoir",
+      "mrr": 0.5208333333333333,
+      "none_cases": 2,
+      "p50_us": 43.315,
+      "p95_us": 64.988,
+      "top1": 0.25
+    },
+    {
+      "answerable": 8,
+      "false_injections": 0,
+      "max_none_probability_drift": 0.0,
+      "mode": "both",
+      "mrr": 0.5208333333333333,
+      "none_cases": 2,
+      "p50_us": 219.49099999999999,
+      "p95_us": 510.989,
+      "top1": 0.25
+    }
+  ],
+  "train_passes": 10
+}

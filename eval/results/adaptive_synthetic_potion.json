@@ -1,0 +1,51 @@
+{
+  "dataset": "eval/adaptive_fixture.json",
+  "embedder": "/workspace/mneme-model-cache/potion-base-8M",
+  "results": [
+    {
+      "answerable": 8,
+      "false_injections": 0,
+      "max_none_probability_drift": 0.0,
+      "mode": "baseline",
+      "mrr": 0.5208333333333333,
+      "none_cases": 2,
+      "p50_us": 26.469,
+      "p95_us": 367.112,
+      "top1": 0.25
+    },
+    {
+      "answerable": 8,
+      "false_injections": 0,
+      "max_none_probability_drift": 0.0,
+      "mode": "stigmergy",
+      "mrr": 0.5208333333333333,
+      "none_cases": 2,
+      "p50_us": 167.963,
+      "p95_us": 197.607,
+      "top1": 0.25
+    },
+    {
+      "answerable": 8,
+      "false_injections": 0,
+      "max_none_probability_drift": 0.0,
+      "mode": "reservoir",
+      "mrr": 0.5208333333333333,
+      "none_cases": 2,
+      "p50_us": 74.35199999999999,
+      "p95_us": 99.80999999999999,
+      "top1": 0.25
+    },
+    {
+      "answerable": 8,
+      "false_injections": 0,
+      "max_none_probability_drift": 0.0,
+      "mode": "both",
+      "mrr": 0.5208333333333333,
+      "none_cases": 2,
+      "p50_us": 204.888,
+      "p95_us": 235.754,
+      "top1": 0.25
+    }
+  ],
+  "train_passes": 10
+}

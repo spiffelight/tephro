@@ -309,6 +309,10 @@ questions written by DeepSeek:
 
 ## How it works
 
+Experimental branch: [stigmergic feedback traces and reservoir ranking](EXPERIMENTAL.md)
+are available as independent, opt-in switches. They have not demonstrated a
+retrieval gain; the linked notes include the negative ablation result and runner.
+
 Six ideas carry the numbers above. Each was measured (see [TRAINING.md](TRAINING.md)).
 
 1. **Coordinates.**
@@ -429,3 +433,4 @@ Design history: [CONCEPT.md](CONCEPT.md), [ARCHITECTURE.md](ARCHITECTURE.md) and
 ## License
 
 MIT
+

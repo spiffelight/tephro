@@ -12,6 +12,7 @@ use crate::alias::AliasIndex;
 use crate::bm25::Bm25;
 use crate::decision::{self, DecisionParams, Example, NF, NN};
 use crate::embed::{fnv1a, l2_normalize, Embedder};
+use crate::experimental::{self, AdaptiveRanker, ExperimentConfig, WIDTH};
 use crate::index::{Bits, VecIndex};
 use crate::note::{parse_note, Note, NoteType, Slot, Source, TimeSpan};
 use crate::store::{FeedbackRow, ParamsFile, Shown, SnapEntry, Store};
@@ -58,6 +59,8 @@ pub struct Config {
     /// With a reranker: how many first-stage notes it re-scores before the pool is cut.
     pub rerank_depth: usize,
     pub params: DecisionParams,
+    /// Process-local adaptive ranking experiments; disabled by default.
+    pub experiment: ExperimentConfig,
 }
 
 impl Default for Config {
@@ -82,6 +85,7 @@ impl Default for Config {
             alias_ttl_days: 90,
             rerank_depth: 300,
             params: DecisionParams::default(),
+            experiment: ExperimentConfig::default(),
         }
     }
 }
@@ -497,6 +501,13 @@ struct Pending {
     none_p: f32,
     /// The query's rarest words, kept in memory only, for alias learning on correction.
     terms: Vec<String>,
+    adaptive: Option<AdaptivePending>,
+}
+
+struct AdaptivePending {
+    query: Vec<f32>,
+    /// Only candidates actually returned to the caller may teach the readout.
+    shown: Vec<(String, Option<[f32; WIDTH]>)>,
 }
 
 #[derive(Default)]
@@ -521,6 +532,7 @@ const SNIPPET_CHARS: usize = 400;
 
 pub struct Mneme {
     cfg: Config,
+    adaptive: AdaptiveRanker,
     embedder: Box<dyn Embedder>,
     notes: Vec<NoteRec>,
     by_id: HashMap<String, u32>,
@@ -623,6 +635,7 @@ impl Mneme {
         Self {
             vecs: VecIndex::new(dim, cfg.int8_threshold),
             cfg,
+            adaptive: AdaptiveRanker::default(),
             embedder,
             notes: Vec::new(),
             by_id: HashMap::new(),
@@ -1135,6 +1148,7 @@ impl Mneme {
         }
         rec.deleted = true;
         let id = rec.note.id.clone();
+        self.adaptive.forget(&id);
         for r in rec.rows.clone() {
             self.dead.set(r as usize);
             self.vecs.zero_row(r as usize);
@@ -1184,6 +1198,8 @@ impl Mneme {
         let mut guard = self.pending.lock().unwrap();
         for p in guard.1.values_mut() {
             p.shown.retain(|s| s.id != id);
+            // Queries and reservoir features can contain information about this note.
+            p.adaptive = None;
         }
         convs.sort();
         convs
@@ -1567,7 +1583,7 @@ impl Mneme {
         order.push(turn_id.to_string());
         map.insert(
             turn_id.to_string(),
-            Pending { conv: opts.conv.clone(), at: opts.now.unwrap_or_else(|| (self.clock)()), shown, g: g.to_vec(), none_p, terms: Vec::new() },
+            Pending { conv: opts.conv.clone(), at: opts.now.unwrap_or_else(|| (self.clock)()), shown, g: g.to_vec(), none_p, terms: Vec::new(), adaptive: None },
         );
         while order.len() > PENDING_MAX {
             let old = order.remove(0);
@@ -1671,18 +1687,101 @@ impl Mneme {
         Ok(())
     }
 
+    /// Set independent experiment switches and discard all previous adaptive learning.
+    /// This is a host operation; it is deliberately absent from the model tools.
+    pub fn configure_experiment(&mut self, config: ExperimentConfig) {
+        self.cfg.experiment = config;
+        self.adaptive = AdaptiveRanker::default();
+        for pending in self.pending.lock().unwrap().1.values_mut() {
+            pending.adaptive = None;
+        }
+    }
+
+    /// Adjust the conditional candidate distribution, keeping P(NONE) exactly fixed.
+    /// A cold readout is an exact no-op. Existing filters and candidate pools still apply.
+    fn adapt_candidates(&self, candidates: &mut [Candidate], query: &[f32], state: Option<&[f32; WIDTH]>, now: DateTime<Utc>) {
+        let cfg = self.cfg.experiment;
+        if !cfg.enabled() { return; }
+        let mut weights = Vec::with_capacity(candidates.len());
+        let mut changed = false;
+        let mass: f32 = candidates.iter().map(|c| c.p).sum();
+        for c in candidates.iter_mut() {
+            let trace = if cfg.stigmergy { self.adaptive.trace_score(&c.id, query, now) } else { 0.0 };
+            let reservoir = state.map_or(0.0, |s| {
+                self.adaptive.reservoir_score(&experimental::features(s, &self.vecs.row_f32(c.best_row as usize)), now)
+            });
+            if trace != 0.0 { c.why.push(format!("stigmergy:{trace:+.3}")); }
+            if reservoir != 0.0 { c.why.push(format!("reservoir:{reservoir:+.3}")); }
+            let offset = (trace + reservoir).clamp(-0.5, 0.5);
+            changed |= offset != 0.0;
+            weights.push(c.p * offset.exp());
+        }
+        if changed {
+            let sum: f32 = weights.iter().sum();
+            if sum > 0.0 {
+                for (c, weight) in candidates.iter_mut().zip(weights) { c.p = mass * weight / sum; }
+                candidates.sort_by(|a, b| b.p.total_cmp(&a.p));
+            }
+        }
+    }
+
+    fn adaptive_pending(&self, recall: &Recall, candidates: &[Candidate], query: Vec<f32>, state: Option<&[f32; WIDTH]>) {
+        if !self.cfg.experiment.enabled() { return; }
+        let shown = candidates.iter().take(recall.items.len()).map(|c| {
+            let features = state.map(|s| experimental::features(s, &self.vecs.row_f32(c.best_row as usize)));
+            (c.id.clone(), features)
+        }).collect();
+        if let Some(p) = self.pending.lock().unwrap().1.get_mut(&recall.turn_id) {
+            p.adaptive = Some(AdaptivePending { query, shown });
+        }
+    }
+
+    pub(crate) fn limit_adaptive_feedback(&self, turn_id: &str, items: &[RecallItem]) {
+        if !self.cfg.experiment.enabled() { return; }
+        if let Some(p) = self.pending.lock().unwrap().1.get_mut(turn_id) {
+            if let Some(a) = &mut p.adaptive {
+                a.shown.retain(|(id, _)| items.iter().any(|i| &i.id == id));
+            }
+        }
+    }
+
     /// Read path 1: the host LLM wrote the query itself.
     pub fn recall(&self, query: &str, opts: &QueryOpts) -> Recall {
         self.explain_recall(query, opts).recall
     }
 
     pub fn explain_recall(&self, query: &str, opts: &QueryOpts) -> Explained {
+        self.explain_contextual_recall(query, &[], opts)
+    }
+
+    /// Keep the explicit retrieval query, while using turns for the optional reservoir.
+    pub fn recall_with_context(&self, query: &str, turns: &[Turn], opts: &QueryOpts) -> Recall {
+        self.explain_contextual_recall(query, turns, opts).recall
+    }
+
+    fn reservoir_state(&self, turns: &[Turn]) -> Option<[f32; WIDTH]> {
+        if !self.cfg.experiment.reservoir || turns.is_empty() { return None; }
+        // Rebuild oldest first: no hidden session state or duplicate-read effects.
+        let window = &turns[turns.len().saturating_sub(32)..];
+        let texts: Vec<String> = window.iter().map(|t| t.text.clone()).collect();
+        let vectors = self.embedder.embed_queries(&texts);
+        let mut state = [0.0; WIDTH];
+        for (turn, vector) in window.iter().zip(vectors) {
+            experimental::advance(&mut state, &vector, if turn.role == Role::User { 1.0 } else { 0.6 });
+        }
+        Some(state)
+    }
+
+    fn explain_contextual_recall(&self, query: &str, turns: &[Turn], opts: &QueryOpts) -> Explained {
         let t = Instant::now();
         let q = self.embedder.embed_query(query);
         let q2 = self.rerank.as_ref().map(|(r, _)| r.embed_query(query));
         let words = text::words(query);
-        let (cands, none_p, g) = self.score(&q, q2.as_deref(), &words, query, query, opts);
+        let (mut cands, none_p, g) = self.score(&q, q2.as_deref(), &words, query, query, opts);
+        let state = self.reservoir_state(turns);
+        self.adapt_candidates(&mut cands, &q, state.as_ref(), opts.now.unwrap_or_else(|| (self.clock)()));
         let recall = self.decide(&cands, none_p, &g, opts, t);
+        self.adaptive_pending(&recall, &cands, q, state.as_ref());
         self.set_pending_terms(&recall.turn_id, &words);
         Explained { recall, candidates: cands, none_p, g }
     }
@@ -1726,8 +1825,11 @@ impl Mneme {
             alias_text.push('\n');
             alias_text.push_str(prev);
         }
-        let (cands, none_p, g) = self.score(&q, q2.as_deref(), &words, &alias_text, &current.text, opts);
+        let state = self.reservoir_state(turns);
+        let (mut cands, none_p, g) = self.score(&q, q2.as_deref(), &words, &alias_text, &current.text, opts);
+        self.adapt_candidates(&mut cands, &q, state.as_ref(), opts.now.unwrap_or_else(|| (self.clock)()));
         let recall = self.decide(&cands, none_p, &g, opts, t);
+        self.adaptive_pending(&recall, &cands, q, state.as_ref());
         self.set_pending_terms(&recall.turn_id, &text::words(&current.text));
         Explained { recall, candidates: cands, none_p, g }
     }
@@ -1811,6 +1913,19 @@ impl Mneme {
         }
         let used: Vec<String> = fb.used.iter().chain(fb.correct.iter()).cloned().collect();
         self.touch_learned(&p, &used)?;
+        if let Some(adaptive) = &p.adaptive {
+            for (id, features) in &adaptive.shown {
+                let target = if fb.correct_none || fb.rejected.contains(id) { -1.0 }
+                    else if used.contains(id) { 1.0 } else { continue };
+                if !self.by_id.contains_key(id) { continue; }
+                if self.cfg.experiment.stigmergy {
+                    self.adaptive.deposit(id, &adaptive.query, target, p.at);
+                }
+                if let Some(features) = features.filter(|_| self.cfg.experiment.reservoir) {
+                    self.adaptive.learn(&features, target, p.at);
+                }
+            }
+        }
         if let Some(store) = &self.store {
             store.append_feedback(&FeedbackRow {
                 turn_id: turn_id.to_string(),
@@ -2175,6 +2290,7 @@ impl Mneme {
             purged.push("aliases".into());
         }
         let convs = self.unindex(idx);
+        if self.cfg.experiment.enabled() { purged.push("experimental_state".into()); }
         if !convs.is_empty() {
             purged.push("sessions".into());
         }
@@ -2498,3 +2614,4 @@ pub fn load_dir(root: &Path) -> Result<Vec<Note>> {
     }
     Ok(notes)
 }
+

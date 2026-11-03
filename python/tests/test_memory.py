@@ -34,6 +34,34 @@ def test_remember_then_context_finds_it(mem):
     assert ctx.items and ctx.items[0]["id"] == r["id"]
 
 
+def test_experimental_feedback_and_switch_reset(mem):
+    saved = mem.remember("Dog", "Sam's dog is a beagle called Pixel.", type="fact")
+    assert mem.configure_experiment(stigmergy=True, reservoir=True)["ok"]
+    ctx = mem.context("experiment", [("user", "Tell me about Pixel")])
+    assert ctx.fact_turn_id
+    mem.feedback(ctx.fact_turn_id, used=[saved["id"]])
+    again = mem.context("other", [("user", "Tell me about Pixel")])
+    assert any(tag.startswith("stigmergy:") for item in again.items for tag in item["why"])
+    assert mem.configure_experiment()["reservoir"] is False
+
+
+def test_reservoir_switch_controls_python_history_window(mem, monkeypatch):
+    turns = [("user", f"message {i}") for i in range(40)]
+    original = mem.call
+    seen = []
+    def capture(op, **args):
+        if op == "context":
+            seen.append(len(args["turns"]))
+        return original(op, **args)
+    monkeypatch.setattr(mem, "call", capture)
+    mem.context("base", turns)
+    mem.call("configure_experiment", reservoir=True)
+    mem.context("enabled", turns)
+    mem.configure_experiment()
+    mem.context("disabled", turns)
+    assert seen == [3, 32, 3]
+
+
 def test_after_turn_logs_and_extracts(mem):
     llm = fake_llm(json.dumps({"memories": [{"title": "Sister", "body": "Sam's sister Anna lives in Oslo.", "type": "fact"}]}))
     out = mem.after_turn("c1", "My sister Anna lives in Oslo", "Oh nice, Oslo is lovely!", llm=llm)
@@ -92,3 +120,4 @@ def test_context_leaves_out_the_live_conversation_transcript(mem):
     convs = [it["title"] for it in ctx.items]
     assert ctx.items, "the old conversation is found"
     assert all("2026-01-01" in t for t in convs), convs
+
