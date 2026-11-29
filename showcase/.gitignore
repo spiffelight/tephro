@@ -1,4 +1,0 @@
-node_modules/
-frames/
-# Rendered output (48 MB); re-render with `node render.mjs`
-*.mp4

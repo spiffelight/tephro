@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import live_deepseek as L
-from mneme import Memory
+from tephro import Memory
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "datasets" / "obsidian-help" / "en"

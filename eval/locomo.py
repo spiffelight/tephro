@@ -5,10 +5,10 @@ Ingests each conversation through the Python package exactly as a companion app 
 session), then measures:
 
 1. Retrieval, all category 1-4 questions, no LLM: are the turns the answer comes from
-   (LoCoMo's evidence ids) inside the top-k retrieved memories? Mneme vs a BM25 baseline
+   (LoCoMo's evidence ids) inside the top-k retrieved memories? Tephro vs a BM25 baseline
    over the same transcript chunks.
-2. Answer accuracy on a stratified sample: DeepSeek answers from (a) Mneme transcript
-   memory, (b) Mneme transcript + extracted facts, (c) BM25 chunks, (d) the full
+2. Answer accuracy on a stratified sample: DeepSeek answers from (a) Tephro transcript
+   memory, (b) Tephro transcript + extracted facts, (c) BM25 chunks, (d) the full
    conversation (upper bound); a separate DeepSeek call judges each answer against the
    gold answer (CORRECT / WRONG), as in the usual LLM-as-judge LoCoMo setup.
 
@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import live_deepseek as L  # DeepSeek client and key loading
-from mneme import Memory
+from tephro import Memory
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = ROOT / "models" / "potion-base-8M"
@@ -111,7 +111,7 @@ def note_texts(mem):
         t = p.read_text(encoding="utf-8")
         m = re.search(r"^id: ['\"]?([^'\"\n]+)", t, re.M)
         c = re.search(r"^created: ['\"]?(\d{4}-\d{2}-\d{2})", t, re.M)
-        # Same date prefix as the Mneme contexts, so the comparison is fair on time questions.
+        # Same date prefix as the Tephro contexts, so the comparison is fair on time questions.
         out[m.group(1).strip()] = f"[{c.group(1) if c else ''}] " + re.sub(r"^---.*?---\n", "", t, flags=re.S)
     return out
 
@@ -194,8 +194,8 @@ def main():
                 lat.append((time.perf_counter() - t) * 1000)
                 mn = [it["id"] for it in items]
                 b = bm.search(q["question"], args.k)
-                retrieved[(sid, q["question"])] = {"mneme": items, "bm25": b, "texts": None}
-                for name, ids in (("mneme", mn), ("bm25", b)):
+                retrieved[(sid, q["question"])] = {"tephro": items, "bm25": b, "texts": None}
+                for name, ids in (("tephro", mn), ("bm25", b)):
                     for k in (1, 5, args.k):
                         ret[name][f"all@{k}"] += gold <= set(ids[:k]) and bool(gold)
                         ret[name][f"any@{k}"] += bool(gold & set(ids[:k]))
@@ -215,7 +215,7 @@ def main():
     for c, items in sorted(by_cat.items()):
         rng.shuffle(items)
         sample += items[: round(args.qa * len(items) / len(qs))]
-    modes = args.modes or ["mneme", "bm25", "full"] + ([] if args.no_extract else ["mneme+extract"])
+    modes = args.modes or ["tephro", "bm25", "full"] + ([] if args.no_extract else ["tephro+extract"])
 
     def contexts(s, q):
         sid, conv = s["sample_id"], s["conversation"]
@@ -224,14 +224,14 @@ def main():
             texts = note_texts(mem)
             items = mem.recall(q["question"], k=args.k)["items"]
             got = {g["id"]: g["text"] for g in mem.get([i["id"] for i in items])}
-            out["mneme"] = "\n\n".join(fmt_item(i, got.get(i["id"]) or "") for i in items)
+            out["tephro"] = "\n\n".join(fmt_item(i, got.get(i["id"]) or "") for i in items)
             bm = BM25(texts).search(q["question"], args.k)
             out["bm25"] = "\n\n".join(texts[i] for i in bm)
-        if "mneme+extract" in modes:
+        if "tephro+extract" in modes:
             with Memory(args.out / "vaults" / f"{sid}-extract", model=MODEL, watch=False) as mem:
                 items = mem.recall(q["question"], k=args.k)["items"]
                 got = {g["id"]: g["text"] for g in mem.get([i["id"] for i in items])}
-                out["mneme+extract"] = "\n\n".join(fmt_item(i, got.get(i["id"]) or "") for i in items)
+                out["tephro+extract"] = "\n\n".join(fmt_item(i, got.get(i["id"]) or "") for i in items)
         out["full"] = "\n\n".join(f"[{when.date()}]\n" + "\n".join(f"{t['speaker']}: {turn_text(t)}" for t in turns)
                                   for _, when, turns in session_dates(conv))
         return out

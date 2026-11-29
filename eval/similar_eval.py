@@ -1,24 +1,23 @@
 """Does `remember`'s `similar` list catch corrections and updates, and how noisy is it?
 
-DeepSeek writes N sets of {fact, correction, update, unrelated} in the voice of notes a
-companion would save. Each is written into a copy of the vault through mneme-mcp (Juliette's
-notes stay as background). We record the score and rank of the original fact in `similar`,
-and every flag on the unrelated notes, then report recall and noise per threshold. The
-server's own threshold must be at or below the lowest one reported.
+DeepSeek writes N sets of {fact, correction, update, unrelated} in the voice of notes an
+assistant would save. Each is written into a vault through tephro-mcp. We record the score
+and rank of the original fact in `similar`, and every flag on unrelated notes, then report
+recall and noise per threshold.
 
-    python eval/similar_eval.py --vault <imported vault copy> --out <dir> [--n 40]
+    python eval/similar_eval.py --out <dir> [--vault <optional-existing-vault>] [--n 40]
 """
-import argparse, json, sys
+import argparse, json, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import live_deepseek as L
 
-GEN = """Write {n} test cases for a memory system used by an AI companion. Each case is about the
-user's life (people, places, plans, preferences, pets, work, health, hobbies; vary them widely).
-For each, write four memory notes the way a companion would save them (a short title and a
+GEN = """Write {n} test cases for a memory system used by an AI assistant. Each case is about the
+user's life or work (people, projects, places, plans, preferences, pets, health, hobbies; vary them widely).
+For each, write four memory notes the way an assistant would save them (a short title and a
 one-to-three sentence body, third person, "the user ..."):
-- "fact": something the user told the companion
+- "fact": something the user told the assistant
 - "correction": the user later says a detail in the fact was wrong; the note states the
   corrected version (vary how much text it shares with the fact: some reuse most wording,
   some are terse, some mention the old value, some don't)
@@ -29,7 +28,7 @@ Return JSON: {{"cases": [{{"fact": {{"title": "", "body": ""}}, "correction": {{
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--vault", required=True, type=Path)
+    ap.add_argument("--vault", default=None, type=Path, help="optional background vault; uses a temporary vault if omitted")
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--n", type=int, default=40)
     ap.add_argument("--model", default="deepseek-flash")
@@ -48,7 +47,10 @@ def main():
         cases = cases[: args.n]
         cache.write_text(json.dumps(cases, indent=1, ensure_ascii=False), encoding="utf-8")
 
-    mcp = L.Mcp(args.vault, L.ROOT / "models" / "potion-base-8M")
+    tmp_ctx = tempfile.TemporaryDirectory() if args.vault is None else None
+    vault_dir = Path(tmp_ctx.name) if tmp_ctx else args.vault
+
+    mcp = L.Mcp(vault_dir, L.ROOT / "models" / "potion-base-8M")
     ours = set()
 
     def rem(note):
@@ -68,13 +70,20 @@ def main():
             lat.append(ms)
             hit = next(((i + 1, s["score"]) for i, s in enumerate(r["similar"]) if s["id"] == f["id"]), None)
             if f["id"] in r["related"]:
-                hit = (0, 1.0)  # near-duplicate: listed in related instead
-            row[kind] = {"rank": hit and hit[0], "score": hit and hit[1], "relation": r["relation"],
-                         "flags": [(s["score"], s["id"] in ours) for s in r["similar"]],
-                         "flag_ids": [s["id"] for s in r["similar"]], "text": c[kind]["title"] + "\n" + c[kind]["body"]}
+                hit = (0, 1.0)
+            row[kind] = {
+                "rank": hit and hit[0],
+                "score": hit and hit[1],
+                "relation": r["relation"],
+                "flags": [(s["score"], s["id"] in ours) for s in r["similar"]],
+                "flag_ids": [s["id"] for s in r["similar"]],
+                "text": c[kind]["title"] + "\n" + c[kind]["body"],
+            }
         row["fact_id"], row["fact_text"] = f["id"], c["fact"]["title"] + "\n" + c["fact"]["body"]
         rows.append(row)
     mcp.close()
+    if tmp_ctx:
+        tmp_ctx.cleanup()
     (args.out / "similar.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
 
     n = len(rows)

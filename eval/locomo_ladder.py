@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import live_deepseek as L
 import locomo as LC
-from mneme import Memory
+from tephro import Memory
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = ROOT / "models" / "potion-base-8M"

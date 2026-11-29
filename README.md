@@ -1,431 +1,372 @@
-# Mneme
+<p align="center">
+  <h1 align="center">Tephro</h1>
+  <p align="center">
+    <strong>The SQLite of AI memory.</strong><br>
+    A fast, local, CPU-only Rust memory engine for AI apps, coding agents, and Obsidian vaults.
+  </p>
+  <p align="center">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-7c6cff.svg" alt="License: Apache 2.0"></a>
+    <img src="https://img.shields.io/badge/Engine-Pure_Rust-orange.svg" alt="Pure Rust">
+    <img src="https://img.shields.io/badge/Runtime-CPU_Only-f4c64f.svg" alt="CPU Only">
+    <img src="https://img.shields.io/badge/Bindings-Python_%7C_JS%2FTS_%7C_HTTP_%7C_MCP_%7C_Obsidian-4dd4ac.svg" alt="Bindings">
+  </p>
+</p>
 
-**Long-term memory for AI companions and chat apps that runs on the user's own PC.**
-Mneme gives your companion the memory the user means, keeps it current when facts change,
-forgets for real when asked, and says so when nothing relevant exists, so the companion
-doesn't invent shared history.
+<p align="center">
+  <img src="showcase/tephro-showcase.gif" alt="Tephro Showcase" width="760">
+</p>
+<p align="center">
+  <sub><a href="showcase/tephro-showcase.mp4">Watch full 720p video with audio (MP4)</a></sub>
+</p>
 
-- **Fast and local.** Rust engine, CPU only, no server or database to run. Searching
-  100,000 memories takes about 3–4 ms; an 8 MB embedding model is downloaded once.
-- **Built for chat.** Every conversation is kept as dated transcript memory, your own LLM
-  turns it into durable facts, and each turn gets a ready-to-use memory block for the prompt.
-- **Knows when to stay quiet.** A calibrated "none" decision. In a live test the companion
-  brought up a wrong memory on 2–7% of turns.
-- **Plain files.** Memories are Markdown notes in a folder: readable, editable (Obsidian
-  works, edits are picked up live), easy to back up. `forget` removes a memory from the
-  notes, index, logs and caches.
-- **Easy to plug in.** Python package, local HTTP server for any language, MCP server for
-  agent apps, or the Rust crate.
+---
 
-## Quickstart (Python)
+## 1. What Tephro Is & How It Works
 
-```bash
-pip install mneme-memory
+Most AI memory tools (**Mem0**, **Zep**, **Letta**) are full platforms: they ask you to run a vector or graph database, manage cloud API keys, and pay thousands of LLM calls to index conversations.
+
+**Tephro is not a platform — it is the engine.** Think **SQLite for AI memory**:
+
+* **No database. No server. Just a local folder.** Tephro runs in-process on plain CPU and stores everything inside a normal directory on disk.
+* **More accurate than feeding the entire chat.** On the LoCoMo multi-session memory benchmark (identical DeepSeek reader & judge), Tephro scores **84.7%** — ahead of Mem0 (**83.0%**) and ahead of dumping the entire 21k-token conversation (**78.3%**, where long context distracts the model).
+* **Sub-millisecond at personal scale, fast at 1,000,000 memories.** Searches `1,000` memories in **0.27 ms**, `10,000` in **0.91 ms**, `100,000` in **3.8 ms** (`25.7 MB` RAM, quantized `int8`), and scales to `1,000,000` in **~35 ms** (`~256 MB` RAM) — with **0 GPU** and **0 LLM calls** required to index.
+* **Works anywhere.** Drop it into **Python**, **Rust**, **JavaScript/TypeScript**, **HTTP**, **MCP** (Claude / Cursor / agents), or directly on an **Obsidian vault** (live `[[wikilinks]]` + backlinks without ever modifying your own notes).
+* **Clean lifecycle & provable `forget`.** Facts supersede old values cleanly when things change; deleting a memory scrubs its bytes out of files, logs, indexes, aliases, and caches before returning.
+
+### How a Turn Works (In Plain English)
+
+1. **Before your LLM replies:** Call `context()` with the conversation so far. Tephro scans your local folder in `< 1 ms` (combining meaning, exact words/stems, typos, dates, speaker attribution, and links) and returns a compact prompt block containing *only* the relevant past memories.
+2. **After your LLM replies:** Call `after_turn()`. Tephro logs the exchange with resolved absolute dates (turning `"last Tuesday"` into `"2026-03-14"`), optionally extracts durable facts via your own LLM, and updates its local index in under a millisecond.
+
+*(Want the full science behind how it achieves this on CPU? Jump to [How Tephro Actually Works: A Short Lecture](#how-tephro-actually-works-a-short-lecture) at the bottom.)*
+
+---
+
+## 2. Add Tephro to Your Project (or Let Your AI Agent Do It)
+
+### Option A — Let Your AI Coding Agent Try Tephro for Your Project
+
+If you use **Claude Code**, **Cursor**, **Antigravity**, **Codex**, or **Windsurf**, paste this prompt into your agent and let it inspect your codebase and wire Tephro in automatically:
+
+```text
+Inspect this project and evaluate adding Tephro (https://github.com/spiffelight/tephro) as our local long-term memory layer.
+1. Check whether our stack fits Python (`from tephro import Memory`), JS/TS (`sdk/js`), HTTP (`tephro-server`), Rust (`tephro` crate), or MCP (`tephro-mcp`).
+2. Prototype a minimal integration using `context()` before model calls and `after_turn()` after replies (start with `mode="compact"` for zero LLM extraction cost, or `mode="full"` for highest accuracy).
+3. Keep all memory stored in a local folder (no external vector DB) and add a small test verifying recall across two separate conversations.
 ```
 
-Until it is on PyPI, build it from this repo: `pip install maturin`, then
-`maturin develop --release` inside `python/` (with a virtualenv active).
+#### Give Any MCP Agent Local Memory in 10 Seconds
+
+Add `tephro-mcp` to your MCP client config (Claude Desktop, Cursor, Windsurf, etc.) — works with an empty folder *or* straight on an existing Obsidian vault:
+
+```json
+{
+  "mcpServers": {
+    "tephro": {
+      "command": "tephro-mcp",
+      "args": ["/path/to/your-vault"]
+    }
+  }
+}
+```
+
+---
+
+### Option B — Add It Yourself in 3 Lines
+
+#### Python *(recommended for AI apps & companions)*
+
+Install a prebuilt wheel from [GitHub Releases](../../releases) (Python ≥ 3.9, **no Rust toolchain required**), or build locally:
+
+```bash
+# From a GitHub Release wheel:
+pip install tephro-*.whl
+
+# Or from source (requires Rust):
+pip install maturin && cd python && maturin develop --release
+```
 
 ```python
-from mneme import Memory
+from tephro import Memory
 
 mem = Memory("my-vault", user_name="Sam", assistant_name="Nova")
 
 def turn(conv, history, user_text):
-    # 1. Before the reply: memory for this turn, as a block for the system prompt.
+    # 1. Before the reply: retrieve relevant memories for the system prompt.
     ctx = mem.context(conv, history + [{"role": "user", "content": user_text}])
-    reply = my_llm(system=PERSONA + "\n\n" + ctx.block,
-                   messages=history + [{"role": "user", "content": user_text}])
-    # 2. After the reply: log the exchange; your LLM picks durable facts to save.
-    mem.after_turn(conv, user_text, reply, llm=lambda prompt: my_llm_json(prompt))
+    reply = my_llm(
+        system=SYSTEM_PROMPT + "\n\n" + ctx.block,
+        messages=history + [{"role": "user", "content": user_text}],
+    )
+    # 2. After the reply: log the turn (optionally pass llm=... to extract durable facts).
+    mem.after_turn(conv, user_text, reply)
     return reply
 ```
 
-That's the whole integration.
+`Memory` is thread-safe and releases the Python GIL during Rust indexing and search, so it works cleanly inside `asyncio.to_thread` and multi-threaded web servers. See [examples/companion.py](examples/companion.py) for a complete ~60-line app.
 
-### Choosing a mode
+#### JavaScript / TypeScript + HTTP Server
 
-`context()` has two modes. Pick by how much your model can read per turn:
+Start the lightweight local HTTP server (single-vault or multi-tenant with LRU vault eviction and bearer-token auth):
 
-| Mode | What goes in the prompt | LoCoMo accuracy | Reading per question |
-|---|---|---|---|
-| `mode="full"` (default) | 5 saved facts + 10 chat excerpts, each with the turn before and after | **84.7%** | ≈5,800 tokens |
-| `mode="compact"` | the 10 best chat excerpts only | 79.7% | **≈2,600 tokens** |
+```bash
+# Single vault:
+tephro-server --vault ./my-vault --port 8765
 
-```python
-ctx = mem.context(conv, messages)                  # full (default): most accurate
-ctx = mem.context(conv, messages, mode="compact")  # less than half the reading
+# Multi-tenant SaaS / multi-user hosting:
+tephro-server --tenants-dir ./tenants --max-open-vaults 128 --token "$TEPHRO_TOKEN" --port 8765
 ```
 
-- **For comparison:** pasting the whole conversation reads about 21,000 tokens and scores
-  78.3%. So `compact` matches it at 8× less reading, and `full` beats it at 3.6× less.
-- **Tuning:** `full` takes `facts=`, `chunks=` and `neighbours=` (defaults 5, 10, 1).
-- **When `compact` fits:** small local models with short context windows, or when every
-  token costs money.
-- **Facts need extraction:** saved facts only exist if you pass `llm=` to `after_turn`.
-  Without it, `full` is chat excerpts with neighbours.
-- **Dates:** in both modes, relative dates in the chat log are written out when saved
-  ("yesterday" becomes "yesterday (7 May 2023)"). That alone lifted time questions from
-  67% to 84%.
+Connect from Node.js, Bun, Deno, or the browser using the zero-dependency typed SDK in [sdk/js/](sdk/js/):
 
-### Model tools
+```js
+import { TephroClient } from "./sdk/js/index.mjs";
 
-Optionally give the model the memory tools as well, so it can
-search again, save, correct and forget on request:
+const mem = new TephroClient({ baseUrl: "http://127.0.0.1:8765", tenant: "user_42" });
+const { block } = await mem.context("conv-1", [{ role: "user", content: "What did I say about Tokyo?" }]);
+await mem.afterTurn("conv-1", "What did I say about Tokyo?", reply);
+```
+
+#### Import Existing Chat History or Notes
+
+Bring in ChatGPT exports (`conversations.json` or `.zip`), Claude exports, JSONL transcripts, or plain Markdown folders (idempotent — safe to re-run):
+
+```bash
+tephro import ./my-vault ~/Downloads/chatgpt-export.zip --user Sam --assistant Nova
+```
+
+#### Obsidian Vault Mode *(automatic)*
+
+Point Tephro at any Obsidian vault (detected automatically via `.obsidian/`):
 
 ```python
-tools = mem.tools()                          # OpenAI format: OpenAI, DeepSeek, Ollama, llama.cpp, LM Studio
-out = mem.handle_tool_call(name, arguments, conv=conv)   # the tool message content
+mem = Memory("/path/to/MyObsidianVault")
+```
+
+* **Your notes are never rewritten.** Supersede/contradict marks go to `.tephro/marks.json`, and unknown YAML frontmatter keys are always preserved.
+* **Clean folder separation.** Tephro writes its own transcripts and extracted facts under `Tephro/` (configurable via `tephro_folder`).
+* **Graph-aware search.** Outgoing `[[wikilinks]]` and incoming backlinks receive 2-hop hub-damped spreading activation during search, and results include resolved links and attachment paths.
+* **Safe delete & live sync.** Calling `forget` on a user note moves it to Obsidian's `.trash/`. External edits in Obsidian are indexed in milliseconds.
+
+#### Rust Crate
+
+```rust
+use tephro::{Config, Memory, Tephro};
+// Open a vault directly in-process:
+let mut mem = Tephro::open("./my-vault", embedder, Config::default())?;
+```
+
+---
+
+## 3. Context Modes & Model Function Calling
+
+### Choosing a Context Mode
+
+`context()` supports three modes depending on your token budget:
+
+| Mode | What goes in the prompt | LoCoMo accuracy | Avg prompt tokens |
+|---|---|---|---|
+| `mode="full"` *(default)* | Top 5 saved facts + 10 non-overlapping chat episodes (each with ±1 neighbour chunks) | **84.7%** | ≈5,800 |
+| `mode="compact"` | Top 10 chat excerpts only (0 LLM extraction needed) | 79.7% | **≈2,600** |
+| `mode="shortlist"` | Compact candidate list with IDs & probabilities for tool-using models | — | **≈400–700** |
+
+### Giving Your Model Direct Memory Tools
+
+Expose Tephro as OpenAI-compatible function-calling tools (works with OpenAI, DeepSeek, Ollama, llama.cpp, vLLM, LM Studio):
+
+```python
+tools = mem.tools()
+out = mem.handle_tool_call(name, arguments, conv=conv)
 system_prompt += "\n\n" + mem.instructions
 ```
 
-[examples/companion.py](examples/companion.py) is a complete companion in about 60 lines.
-It works with any OpenAI-compatible endpoint (Ollama, LM Studio, llama.cpp, vLLM, DeepSeek).
+---
 
-The first `Memory(...)` downloads the default embedding model (potion-base-8M, about 30 MB)
-into `%LOCALAPPDATA%\mneme` or `~/.cache/mneme`. Pass `model=` or set `MNEME_MODEL` to use
-another copy.
+## 4. Benchmarks
 
-## Other languages: the local HTTP server
+### Accuracy & Speed Head-to-Head (LoCoMo, Identical Setup)
 
-```bash
-mneme-server path/to/vault --model models/potion-base-8M --port 7701
-```
+Evaluated on the same 300 stratified multi-session LoCoMo questions using the **exact same DeepSeek reader and judge** ([eval/mem0_locomo.py](eval/mem0_locomo.py), [eval/locomo_modes.py](eval/locomo_modes.py)):
 
-It binds to 127.0.0.1 only. Every operation is `POST /v1/<operation>` with a JSON body, and
-`GET /v1/openai_tools` returns the tool schemas. Set `MNEME_TOKEN` to require a bearer
-token. See [examples/http_client.js](examples/http_client.js).
-
-## Agent apps: the MCP server
-
-```bash
-mneme-mcp path/to/vault --model models/potion-base-8M
-```
-
-```json
-{ "mcpServers": { "mneme": { "command": "/path/to/mneme-mcp",
-  "args": ["/path/to/vault", "--model", "/path/to/models/potion-base-8M"] } } }
-```
-
-The server's `initialize` reply carries usage instructions for the model.
-
-## Operations
-
-The Python methods, HTTP routes and MCP tools are the same operations (`mneme::api`).
-
-**Each turn (host side):**
-
-| Operation | Input | Returns |
-|---|---|---|
-| `context` | `conv`, `turns[{role, text}]` (the last few, ending with the user's message), `mode` (`full` · `compact` · `shortlist`), `facts`, `chunks`, `neighbours`, `k`, `context_since`, `as_of` | `block` for the system prompt, `turn_id`, `status`, `none_p`, `items`, `excerpts` |
-| `log` | `conv`, `turns[{role, text, at?}]` | ids of transcript notes written |
-| `extract_prompt` | `turns`, `user_name`, `assistant_name`, `max` | `prompt` for your LLM (which memories to save, with possibly related existing ones so updates supersede) |
-| `apply_extraction` | `answer` (the LLM's reply), `as_of` | what was stored; replays are deduplicated |
-| `flush`, `drop_log`, `checkpoint`, `stats` | | housekeeping |
-
-In Python, `after_turn` is `log` plus, with `llm=`, `extract_prompt` and `apply_extraction`.
-
-**Model tools** (function calling):
-
-| Tool | Input | Returns |
-|---|---|---|
-| `recall` | `query`, `k`, `exclude[]`, `round`, `conv`, `when`, `about`, `type`, `transcript` (true: chat log only, false: saved memories only), `as_of` | `status`, `items[{id, title, text, p, why[], in_context, source, created, valid_from/to}]`, `none_p`, `margin`, `research_left`, `turn_id` |
-| `get` | `ids[]` | the full text of each memory |
-| `remember` | `title`, `body`, `type`, `source`, `aliases[]`, `slot{subject, attribute, value}`, `when`, `valid_from`, `op_id`, `supersedes` | `id`, `relation`, `related[]`, `similar[{id, title, score}]` |
-| `forget` | `id` | `purged_from[]`, `convs_to_rebuild[]` |
-| `feedback` | `turn_id`, `used[]`, `rejected[]`, `correct`, `correct_none` | `ok` |
-| `resolve` | `conv`, `turns`, `k`, `as_of` | like `recall`, plus `inject_block` when memory is likely (MCP only) |
-
-`relation` from `remember` is one of:
-- **`new`**
-- **`duplicate`**: the same text, slot value or `op_id`; nothing is written.
-- **`supersedes`**: a newer slot value, or an explicit `supersedes: <id>`, closes the old
-  memory and keeps it as history.
-- **`contradicts`**: another value for the same moment; both are kept and flagged.
-- **`needs_decision`**: a near-duplicate.
-
-`similar` lists up to 3 other current memories close to the new one, measured as cosine
-after subtracting the vault's mean vector.
-
-## How well it works
-
-| Measurement | Result |
-|---|---|
-| Search latency, 100k memories | p50 3.6 ms, p95 4.8 ms (one CPU core, int8 vectors) |
-| `remember`, 100k memories | p50 0.85 ms in memory; about 7 ms with the safe file write |
-| Live companion test (DeepSeek, 100 real labelled turns) | replies used the right memory 75–80% of the time with `context` each turn, against 42% when the model had to search on its own; a wrong memory on 2–7% of turns |
-| Corrections caught by `similar` | 95% |
-| LoCoMo public benchmark | **84.7%** answer accuracy (default mode), ahead of Mem0 under the same setup (83.0%) and of pasting the whole conversation (78.3%); 79.7% in compact mode at 8× less reading than the whole chat; see below |
-
-Details and every negative result: [TRAINING.md](TRAINING.md) §8.
-
-### LoCoMo (public long-conversation benchmark)
-
-The setup: 10 conversations of about 27 sessions each, ingested turn by turn through
-`Memory.log` (and `Memory.extract` for the second Mneme row). The reader is DeepSeek
-(`deepseek-flash`), and a separate DeepSeek call judged each answer. 300 questions from
-categories 1–4 were sampled, stratified by category.
-
-Current package, `Memory.context` as shipped ([eval/locomo_modes.py](eval/locomo_modes.py)):
-
-| What the reader gets | Answer accuracy | Multi-hop | Time | Open | Single-hop | Prompt tokens |
-|---|---|---|---|---|---|---|
-| **Mneme `full` (default)** | **84.7%** | 69.1 | 87.3 | 50.0 | 92.7 | 5,844 |
-| Mneme `compact` | 79.7% | 58.2 | 81.0 | 44.4 | 90.2 | 2,644 |
-| The full conversation | 78.3% | 65.5 | 63.5 | 50.0 | 91.5 | 21,183 |
-
-How `full` got there: each idea was added one at a time on the same questions
-([eval/locomo_ladder.py](eval/locomo_ladder.py)):
-1. Baseline: 79.7%.
-2. Neighbouring chunks: 80.3%.
-3. Relative dates written out: 84.3%.
-4. Facts and chunks searched separately (5 + 10): 86.3% in the prototype, 84.7% through the
-   package. The difference is within noise.
-5. A cross-encoder reranker on top: 85.7%, at about 600 ms per question, so it was dropped.
-
-Earlier measurements (before these changes):
-
-| What the reader gets | Answer accuracy | Prompt tokens per question |
-|---|---|---|
-| Mneme: top 10 transcript memories | 79.7% | 2,572 |
-| Mneme: transcript plus LLM-extracted facts | 78.0% | **639** |
-| The full conversation | 78.3% | 21,183 |
-| BM25 keyword search, top 10 of the same chunks | 77.3% | 2,322 |
-| Mneme: top 20 transcript memories | **81.0%** | 5,087 |
-| Mneme: transcript plus facts, top 20 | 79.3% | 1,137 |
-
-Twenty memories help multi-hop questions most (0.56 → 0.64).
-
-Retrieval on all 1,536 category 1–4 questions:
-
-| | Evidence in top 1 | Top 5 | Top 10 |
-|---|---|---|---|
-| Mneme | 52.0% | **82.7%** | **89.2%** |
-| BM25 | 53.9% | 79.5% | 86.2% |
-
-Search on these vaults takes 0.18 ms (median).
-
-### Head-to-head with Mem0, same setup
-
-We ran [Mem0](https://github.com/mem0ai/mem0) open source (v2.2.1) ourselves:
-- **Same questions, model and grader:** the same 300 LoCoMo questions, the same DeepSeek
-  reader, and the same grader.
-- **Mem0's configuration:** Mem0 used the same DeepSeek model and a local
-  BAAI/bge-small-en-v1.5 embedder, which is stronger than Mneme's default. It also had its
-  optional NLP extras enabled.
-- **Mem0's method:** Mem0's own LoCoMo method, with one memory per speaker and messages
-  added two at a time with the session date.
-- **Script:** [eval/mem0_locomo.py](eval/mem0_locomo.py).
-
-| | Mem0 | Mneme `full` (default) | Mneme `compact` |
-|---|---|---|---|
-| Answers right | 83.0% | **84.7%** | 79.7% |
-| Multi-hop / time / open / single-hop | 67.3 / 87.3 / 38.9 / 91.5 | 69.1 / 87.3 / 50.0 / 92.7 | 58.2 / 81.0 / 44.4 / 90.2 |
-| Reading per question (tokens) | **2,093** | 5,844 | 2,644 |
-| Building the memory block / search | 156 ms median (288 ms p95) | **0.40 ms** (0.47 ms p95) | **0.22 ms** |
-| Cost to store the 10 conversations | 6,022 LLM-driven saves, 4.8 s each (≈8 h of LLM work) | no LLM for the chat log; 2 LLM calls per session for facts (≈2 min in total, in parallel) | no LLM at all |
-
-- **Accuracy:** in its default mode Mneme is 1.7 points ahead of Mem0, within the
-  ±4.6-point noise of 300 questions. It's level or ahead in every question category.
-- **What Mem0 does better:** it reads less per question, 2.8× less than `full`, because its
-  LLM condenses memories when it saves them.
-- **Where the gap is large:** speed (about 390× faster) and the cost of building memory
-  (minutes of optional LLM calls instead of hours of mandatory ones).
-- **`compact`:** reads about as much as Mem0 and trails it by 3 points. It needs no LLM
-  at all.
-
-### Next to other memory systems
-
-Published LoCoMo numbers use different readers and judges, so raw percentages from
-different papers are not comparable. The fairest comparison is each system against the
-full-conversation baseline in its own setup, and on latency.
-
-| System | vs its own full-context baseline | Search latency p95 | Runs |
-|---|---|---|---|
-| **Mneme** | **+1.4 pts** with the top 10 (79.7 vs 78.3), **+2.7 pts** with the top 20 (81.0); DeepSeek reader and judge, 300 questions | **0.28 ms** (4.8 ms at 100k memories) | In-process, local CPU |
-| Zep | +2.2 pts (75.14 vs 72.90), Zep's own figure [2] | 0.632 s [2] | Hosted service |
-| Mem0 (graph) | −4.5 pts (68.44 vs 72.90) [1] | — | Hosted or self-hosted |
-| Mem0 | −6.0 pts (66.88 vs 72.90) [1] | ≈0.20 s [1] | Hosted or self-hosted |
-| LangMem | — | 59.82 s (p50 17.99 s) [1] | Library plus an LLM |
-| Full context | 0 | none; answering takes 17.1 s at p95 [1] | About 26k tokens per question [1] |
-
-- **Latency:** the competitor latencies are as published, for hosted services, so they
-  include the network and embedding API calls. Mneme searches in-process. That difference
-  is the point of a local memory, but it isn't a like-for-like engine benchmark.
-- **The −4.5 and −6.0 rows:** Zep disputes those Mem0-paper figures, and the Mem0 paper's
-  own Zep figure (65.99) is lower than Zep's.
-- **Our own same-setup run** (above) put Mem0 at 83.0%, above its whole-chat baseline
-  (78.3%). So the published Mem0 rows here understate Mem0 under our setup. Use the
-  head-to-head table for Mem0.
-
-[1] Chhikara et al., *Mem0: Building Production-Ready AI Agents with Scalable Long-Term
-Memory*, [arXiv:2504.19413](https://arxiv.org/abs/2504.19413) (GPT-4o-mini reader and judge).
-[2] Zep, [*Is Mem0 Really SOTA in Agent Memory?*](https://blog.getzep.com/lies-damn-lies-statistics-is-mem0-really-sota-in-agent-memory/)
-
-- **Accuracy:** with a 300-question sample, the four accuracy rows are within noise of each
-  other (about ±4.6 points).
-- **Tokens:** Mneme matches the full conversation using 8× fewer tokens, or 33× fewer with
-  extracted facts.
-- **Retrieval:** it finds the evidence more often than keyword search in the top 5 and
-  top 10. BM25 wins narrowly at top 1.
-- **Caveats:** the reader and the judge are the same model family, and absolute LoCoMo
-  scores are not comparable across papers that use different readers and judges.
-
-## Obsidian
-
-Point Mneme at your Obsidian vault and it works. When the folder contains `.obsidian/`,
-Mneme switches to Obsidian mode by itself (force it with `Config.obsidian`). In that mode:
-
-- **Your notes are never rewritten.**
-  - When a memory replaces one of your notes, the "superseded" mark is kept in
-    `.mneme/marks.json`, not in your file.
-  - Unknown frontmatter keys are always preserved, in any vault.
-- **Mneme's own notes go in one folder,** `Mneme/` (chat transcripts, saved facts), so your
-  folders stay as they were. It's configurable as `Config.mneme_folder`.
-- **Links and embeds become plain words for search:** `[[Note|shown text]]` becomes the
-  shown text, and `![[photo.png]]` becomes "(image: photo)".
-- **Results show what a note connects to:** `links` (linked notes with ids, to `get`) and
-  `attachments` (vault paths of embedded images or PDFs, for a model that can open them).
-  Mneme finds attachments; it doesn't try to read them.
-- **`forget` on one of your notes moves it to Obsidian's `.trash`,** where you can restore
-  it. Mneme's own notes are deleted for real.
-- **Edits you make in Obsidian** are picked up in milliseconds through the file watcher.
-- **Aliases and tags:** `aliases:` frontmatter is matched as alternative names, and tags
-  are searchable.
-
-Tested on Obsidian's own help vault (179 notes, 1,687 links, 350 embeds), with 80 casual
-questions written by DeepSeek:
-
-| | Right note first | In top 5 | In top 10 | Search |
+| System | Answer accuracy | Multi-hop / Time / Open / Single | Search latency (p50) | Indexing LLM cost (10 convs) |
 |---|---|---|---|---|
-| Plain Markdown mode | 47.5% | 77.5% | 83.8% | 0.25 ms |
-| Obsidian mode | 48.7% | 78.7% | 86.3% | 0.44 ms |
+| **Tephro `full`** *(default)* | **84.7%** | **69.1 / 87.3 / 50.0 / 92.7** | **0.40 ms** *(0.47 ms p95)* | 0 for chat log; ~2 min optional facts |
+| **Tephro `compact`** | 79.7% | 58.2 / 81.0 / 44.4 / 90.2 | **0.22 ms** | **0 LLM calls** |
+| **Mem0** (`v2.2.1 + bge-small`) | 83.0% | 67.3 / 87.3 / 38.9 / 91.5 | 156 ms *(288 ms p95)* | 6,022 LLM saves (~8 h serial) |
+| **Full chat dump** (21k tokens) | 78.3% | 65.5 / 63.5 / 50.0 / 91.5 | — | 0 |
+| **Keyword search** (BM25) | 68.3% | 61.8 / 31.7 / 27.8 / 89.0 | < 1 ms | 0 |
 
-- **Ranking:** about the same in both modes; the difference is within noise for 80
-  questions.
-- **What results carry:** in Obsidian mode, every top result comes with its linked notes,
-  and 45% come with attachment paths.
-- **Load:** the vault opens in under 0.5 s the first time.
+*Full 1,531-question LoCoMo evidence retrieval (no LLM): **93.7%** `any@10` (**62.5%** `any@1`) at **0.85 ms** p50; **96.8%** `any` / **88.4%** `all` gold episodes covered in `full` mode at **0.97 ms** p50.*
 
-## How it works
+### CPU Scaling Ladder (`potion-base-8M`, Pure CPU, No GPU)
 
-Six ideas carry the numbers above. Each was measured (see [TRAINING.md](TRAINING.md)).
+| Vault Size | Recall p50 | Vector Memory | Quantization |
+|---|---|---|---|
+| **1,000 memories** | **0.27 ms** | 1.4 MB | `f32` exact |
+| **10,000 memories** | **0.91 ms** | 10.6 MB | `f32` exact |
+| **100,000 memories** | **3.8 ms** | 25.7 MB | mean-centered `int8` SIMD |
+| **1,000,000 memories** *(linear SIMD projection)* | **~35 ms** | ~256 MB | mean-centered `int8` SIMD |
 
-1. **Coordinates.**
-   - Every memory becomes a point in 256-dimensional space, and similar meaning lands
-     nearby.
-   - Instead of running a transformer for every text (≈44 ms on CPU), Mneme uses a static
-     embedding model: [Model2Vec](https://github.com/MinishLab/model2vec)'s potion-base-8M,
-     distilled from a transformer into a word-vector lookup table. Turning text into
-     coordinates takes microseconds, in pure Rust ([src/embed.rs](src/embed.rs)).
-2. **Three ways to find, in one pass.**
-   - **Meaning:** an exact vector scan.
-   - **Exact words:** a BM25 keyword index.
-   - **Names and nicknames:** Aho-Corasick multi-pattern matching.
-   - **Time:** a parser that turns phrases like "last summer" into date ranges.
-   - The candidates from all four are merged before ranking
-     ([src/memory.rs](src/memory.rs), [src/bm25.rs](src/bm25.rs),
-     [src/alias.rs](src/alias.rs), [src/timeparse.rs](src/timeparse.rs)).
-3. **Compression that keeps answers.**
-   - Above 20,000 passages, vectors switch from 32-bit floats to 8-bit integers, with
-     per-dimension scales and the mean subtracted first.
-   - That makes them 4× smaller, and the scan is bound by memory bandwidth, so 100,000
-     memories search in about 3 ms on one core ([src/index.rs](src/index.rs)).
-4. **Knowing when to say "none".**
-   - Candidates compete in a softmax against an explicit "nothing matches" option.
-     Defaults are hand-set; experimental weights were fitted on AI-labelled real
-     conversations. The isolated Hindsight comparison used built-in defaults, not those
-     fitted parameters. Softmax alone does not guarantee calibration.
-   - When "none" wins, the companion is told so instead of being handed a weak guess
-     ([src/decision.rs](src/decision.rs)).
-5. **The MFT idea.**
-   - Opening thousands of note files one by one is slow. Like the Master File Table in
-     NTFS, Mneme keeps one append-only log with every note's text and index record, keyed
-     by file hash.
-   - Unchanged notes are read sequentially from it, and only changed files are opened.
-     Edits overwrite the old copy in place.
-   - Startup at 50,000 notes went from 4.6 s to 1.6 s, and applying an outside edit from
-     135 ms to 6 ms ([src/reclog.rs](src/reclog.rs), [src/store.rs](src/store.rs)).
-6. **Ignoring the house style.**
-   - Notes written in one voice all look alike to plain cosine similarity. Subtracting
-     the vault's mean vector leaves what actually differs.
-   - The "possibly the same memory" check went from flagging 109 of 122 real notes to 36,
-     while catching more real corrections (90% → 95%).
+*(For context, managed cloud/graph platforms such as Mem0, Zep, and Letta typically report `155 ms – 1,400+ ms` retrieval latency plus external DB/LLM overhead because they operate as full platform services rather than an embedded retrieval core.)*
 
-## How memory is stored
+---
 
-A vault is a folder:
-- `chat/`: transcript notes (a few turns each, dated).
-- `fact/`, `episode/`, `preference/`, `entity/`, `self/`: memories saved by your LLM or the
-  model's tools.
-- `.mneme/`: derived data.
-  - `snapshot.log` and `index.log`: append-only logs that make re-opening fast.
-  - `feedback.jsonl`: ids and numbers only.
-  - `log-buffer.json`: chat turns not yet written as a note, so a crash loses nothing.
-  - `lock`: one process per vault.
-
-Edits made outside Mneme (an editor, Obsidian, a sync tool) are picked up automatically.
-`forget` scrubs a memory from the notes, both logs, feedback rows and caches before it returns.
-
-**Privacy:** nothing leaves the machine except what you send to your own LLM: the memory
-block in the prompt, and the turns you pass to extraction.
-
-**Forgetting chat content:** a memory saved as a fact can be forgotten by id, but the
-conversation that mentioned it is in the transcript too. The tool instructions tell the model
-to forget the matching transcript notes as well. Use `drop_log(conv)` to discard the
-not-yet-written turns of a conversation.
-
-## Build from source
+## 5. Building, Models & Repository Layout
 
 ```bash
-cargo build --release
+# Portable release binaries (add RUSTFLAGS="-C target-cpu=native" for maximum local SIMD speed):
+cargo build --release --no-default-features --bins
+
+# Run full Rust unit + integration test suite (84 tests):
+cargo test --release --no-default-features
+
+# Build & test Python bindings (12 tests):
+cd python && maturin develop --release && cd ..
+pytest python/tests
+
+# Run JS/TS SDK tests:
+node --test sdk/js/test.mjs
 ```
 
-```bash
-cargo test --release
-```
+### Supported Embedding Models (`--model <dir>`)
 
-The binaries are `mneme-server`, `mneme-mcp`, and `mneme` (CLI and evaluation tools).
-
-Embedding models are picked with `--model <dir>`:
-
-| Directory | Kind | Notes |
+| Model | Kind | Notes |
 |---|---|---|
-| `potion-base-8M` | Model2Vec static, 256-d | Default; microseconds per text |
-| `all-MiniLM-L6-v2` | BERT, mean pooling, 384-d | Feature `transformer` (default on in the Rust build); about 44 ms per passage on CPU |
-| `bge-small-en-v1.5` | BERT, CLS pooling, 384-d | Feature `transformer`; about 96 ms per passage |
+| `minishlab/potion-base-8M` | Model2Vec (`WordPiece`, 256-d) | **Default**; auto-downloaded in Python (~30 MB); microseconds/query |
+| `minishlab/potion-multilingual-128M` | Model2Vec (`Unigram`, 256-d) | 100+ languages in pure Rust; microseconds/query |
+| `BAAI/bge-small-en-v1.5` / `all-MiniLM-L6-v2` | BERT (`candle`, 384-d) | Optional `transformer` Cargo feature (~45–95 ms/passage on CPU) |
 
-Build with `--no-default-features` to leave the transformer code (candle) out. Without a
-model, Mneme falls back to a much weaker hashing embedder and says so. English is the tuned
-language today: the default embedder and the time-expression parser are English.
-
-## Evaluation tools
-
-| Tool | What it does |
-|---|---|
-| `eval/locomo.py` | LoCoMo: retrieval of the evidence turns and LLM-judged answer accuracy against BM25 and the full conversation |
-| `eval/live_deepseek.py` | A live companion loop with DeepSeek over MCP: replayed labelled turns plus a write, correct and forget scenario |
-| `eval/similar_eval.py` | How well `similar` catches corrections and updates |
-| `mneme bench` | Latency of recall and remember at 1k, 10k and 100k notes |
-| `mneme eval`, `mneme similar-audit`, … | Evaluations on a private labelled dataset (not included) |
-
-## Layout
+### Repository Layout
 
 | Path | Contents |
 |---|---|
-| `src/api.rs` | The JSON operations shared by every front end, the prompt block, extraction |
-| `src/memory.rs` | `Mneme`: recall, resolve, remember (slot rules, similar, supersedes), forget, chat log |
-| `src/index.rs` | Packed vectors, exact scan (f32 or int8), running mean, tombstones |
-| `src/bm25.rs`, `src/alias.rs`, `src/timeparse.rs` | Keyword, alias and time channels |
-| `src/decision.rs` | Calibrated softmax over candidates and NONE, fitting from feedback |
-| `src/store.rs`, `src/reclog.rs` | Crash-safe logs, feedback, learned aliases, lock |
-| `src/bin/` | `mneme-server`, `mneme-mcp`, `mneme` |
-| `python/` | The Python package (PyO3) |
-| `examples/` | A full companion in Python, and an HTTP client in JS |
+| [src/memory/](src/memory/mod.rs) | Core engine (`mod.rs`), types (`types.rs`), sync & compaction (`sync.rs`), chat logs (`chat.rs`), learning & ACT-R (`learn.rs`) |
+| [src/embed.rs](src/embed.rs), [src/bert.rs](src/bert.rs) | Pure-Rust `WordPiece` + Viterbi `Unigram` static embedders, `int8` MaxSim, optional BERT |
+| [src/index.rs](src/index.rs), [src/bm25.rs](src/bm25.rs), [src/text.rs](src/text.rs) | Mean-centered `f32`/`int8` SIMD vector scan, dual-stem Block-Max WAND BM25, typo fallback |
+| [src/decision.rs](src/decision.rs) | Decoupled 14-feature listwise `NONE` softmax, bootstrap CI gate, split-conformal calibration |
+| [src/store.rs](src/store.rs), [src/reclog.rs](src/reclog.rs) | MFT-inspired scrubbable append-only logs, lineage-aware `forget`, OS vault lock |
+| [src/api.rs](src/api.rs), [src/import.rs](src/import.rs) | Unified JSON API, Temporal NMS context builder, universal idempotent importer |
+| [src/bin/](src/bin/) | `tephro` CLI, `tephro-server` (HTTP), `tephro-mcp` (stdio MCP) |
+| [python/](python/), [sdk/js/](sdk/js/) | Thread-safe GIL-releasing PyO3 package (`tephro`) & zero-dependency JS/TS SDK (`tephro-client`) |
+| [docs/](docs/), [eval/](eval/) | Design history (`CONCEPT.md`, `ARCHITECTURE.md`, `MODULE.md`, `TRAINING.md`) & benchmark harnesses |
 
-Design history: [CONCEPT.md](CONCEPT.md), [ARCHITECTURE.md](ARCHITECTURE.md) and
-[MODULE.md](MODULE.md).
+---
 
-## License
+## 6. License & Attribution
 
-MIT
+Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+**Copyright 2026 spiffelight.** You are free to use, modify, distribute, and build commercial or open-source software with Tephro. However, **all copies, redistributions, derivative works, and forks must preserve the [NOTICE](NOTICE) file and give clear attribution to `spiffelight` as the original author** (Apache-2.0 §§ 4(c)–4(d)).
+
+---
+
+## How Tephro *Actually* Works: A Short Lecture
+
+How does a pure-Rust engine with **no GPU**, **no neural network at query time**, and **no external vector database** beat dumping an entire 21,000-token conversation into an LLM while running in under a millisecond?
+
+The answer is that **long-term memory is not a single vector search problem**. A single dense embedding blurs names, dates, speakers, and exact phrases into one blurry average. Tephro instead combines **six lightweight, well-understood ideas from information retrieval, cognitive science, and statistics** into one tightly fused CPU pass.
+
+### 1. Why Querying Takes Microseconds: Static Subword Lookup Instead of a Transformer
+
+Running a BERT-class transformer on CPU takes ~30–90 ms per text because of self-attention layers. Tephro instead uses distilled **Model2Vec** static embeddings (`WordPiece` for English, or Viterbi `Unigram` SentencePiece for 100+ languages) implemented directly in pure Rust ([src/embed.rs](src/embed.rs)).
+
+Embedding a query becomes an $O(\text{tokens})$ table lookup and vector mean — taking **~15 microseconds**. That leaves almost the entire millisecond budget free for sharper lexical, structural, and late-interaction signals.
+
+```mermaid
+flowchart LR
+    Q["Query / Turn"] --> T["Normalize + Clitic/Hyphen Split + Dual Stem"]
+    Q --> E["Static Subword Lookup (~15 us)"]
+    Q --> TP["Relative Time Parser"]
+    Q --> AC["Aho-Corasick Aliases"]
+
+    T --> BM["Block-Max WAND BM25\n(exact + ~stem + guarded Damerau-1 typo)"]
+    E --> VS["Mean-Centered SIMD Scan\n(f32 < 20k, int8 >= 20k)"]
+    BM --> POOL["Top-K Candidate Pool"]
+    VS --> POOL
+    TP --> POOL
+    AC --> POOL
+
+    POOL --> MS["Static ColBERT int8 MaxSim\n+ Speaker-Scoped Attribution"]
+    POOL --> GR["2-Hop Hub-Damped\nObsidian Link Spreading"]
+    POOL --> ACT["ACT-R Power-Law\nUsage Activation"]
+
+    MS --> DEC["14-Feature Listwise Softmax vs. NONE\n+ Split-Conformal Calibration"]
+    GR --> DEC
+    ACT --> DEC
+    DEC --> NMS["1D Temporal NMS\n(±1 Neighbour Episodes)"]
+    NMS --> OUT["Compact Prompt Block"]
+```
+
+### 2. Multi-Channel First Stage + Guarded Typo Recovery
+
+In one pass, every note competes across orthogonal signals:
+* **Dual-Stem Block-Max WAND BM25 ([src/bm25.rs](src/bm25.rs), [src/text.rs](src/text.rs)):** Every word is indexed both verbatim (`weight = 1.0`) and as a morphological `~stem` (`weight = 0.78`), with clitic/possessive stripping (`Caroline's → caroline`), hyphen-compound joining (`de-stress ↔ destress`), and question-scaffolding downweighting (`what/did/about` carry less weight than content nouns).
+* **6-Gate Guarded Typo Fallback:** If an out-of-vocabulary query token (≥ 5 chars) has zero BM25 postings, Tephro checks for a **unique** Damerau-Levenshtein distance-1 match sharing the same first letter (`Carline → Caroline`) before falling back — catching real user name typos without causing false dictionary collisions.
+* **ACT-R Usage Activation & 2-Hop Link Spreading ([src/memory/learn.rs](src/memory/learn.rs), [src/memory/mod.rs](src/memory/mod.rs)):** Recently and frequently recalled memories receive a bounded cognitive base-level boost modeled on Anderson's ACT-R power law ($B_i = \ln \sum t_j^{-d}$). In Obsidian vaults, outgoing `[[wikilinks]]` and incoming backlinks propagate activation across 2 hops damped by $1 / \sqrt{\text{degree}}$ so high-degree index/MOC notes never hijack retrieval.
+
+### 3. Static ColBERT `int8` MaxSim & Speaker-Scoped Attribution
+
+A single averaged sentence vector loses track of *who* said *what* inside a multi-turn dialogue chunk. Over the first-stage candidate pool, Tephro runs **late interaction (MaxSim)** — comparing each query subword against every document subword using a precomputed `int8` unit-normalized vocabulary table (`7.5 MB` in L3 cache) and 16-lane integer SIMD.
+
+When a query names a single conversation speaker (e.g., *"What did Melanie paint?"*), Tephro partitions the candidate chunk's pre-tokenized IDs by speaker (`NoteTokens { all, by_speaker }`) and computes **speaker-scoped MaxSim** in the same SIMD loop with **zero extra dot products** — ensuring an utterance spoken *by* Melanie outranks a turn where someone else merely mentioned her.
+
+### 4. Mean-Centered `int8` Compression & Scrubbable Storage
+
+Once a vault exceeds `20,000` passages, Tephro quantizes stored passage vectors from `f32` to `int8` **centered around the corpus mean** with per-dimension scales ([src/index.rs](src/index.rs)). Subtracting the mean removes the shared "anisotropic cone" common to all embeddings (improving discrimination) while cutting vector RAM by **4×** (`25.7 MB` at `100k` passages) so exact linear scans remain memory-bandwidth-bound on CPU.
+
+```mermaid
+flowchart TD
+    subgraph RAM ["In-Memory Index (Zero DB Daemon)"]
+        V["Vectors: f32 (<20k) -> Mean-Centered int8 (>=20k)\n4x smaller · 16-lane SIMD exact scan"]
+        B["Generation-Stamped Block-Max BM25\n(exact + ~stem postings)"]
+        L["Explicit NoteLifecycle Table\n(Active | Contradicted | Superseded | Deleted)"]
+    end
+
+    subgraph DISK ["Local Folder (Source of Truth)"]
+        MD["Readable .md Notes + YAML Frontmatter"]
+        SL[".tephro/snapshot.log\n(Sequential MFT-style file cache)"]
+        IL[".tephro/index.log\n(Pre-tokenized vector cache)"]
+    end
+
+    MD <--> SL
+    SL --> RAM
+    IL --> RAM
+    L -- "forget(): zero-fill bytes in place" --> SL
+    L -- "forget(): zero-fill bytes in place" --> IL
+    L -- "compact(): reclaim tombstones without re-embedding" --> RAM
+```
+
+### 5. Explicit State Machines & Decoupled Calibration
+
+Following Nam Suh's Axiomatic Design principle of keeping functional requirements uncoupled, each retrieval signal — dense cosine, z-score, BM25, aliases, temporal/session proximity, `maxsim_rel`, and `speaker_rel` — occupies its own independent column in a **14-feature listwise softmax** competing directly against an explicit `NONE` abstention option ([src/decision.rs](src/decision.rs)). Running `tephro refit` tunes per-vault weights under a bootstrap confidence gate and computes a **split-conformal nonconformity quantile** for finite-sample abstention calibration without distorting cosine scores.
+
+Every memory follows an explicit lifecycle state machine ([src/note.rs](src/note.rs)) so superseded facts, contradicted slots, and scrubbed tombstones can never leak stale metadata back into recall:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Active : remember() / sync()
+    Active --> Superseded : slot update (newer fact replaces older)
+    Active --> Contradicted : conflicting slot marked
+    Active --> Deleted : forget() — scrub files, logs, aliases & caches
+    Superseded --> Deleted : forget()
+    Contradicted --> Deleted : forget()
+    Deleted --> [*] : compact() reclaims slot in RAM
+```
+
+### 6. Temporal Non-Maximum Suppression (NMS)
+
+When assembling `mode="full"` context blocks, each retrieved chat chunk pulls in its `±1` neighbouring transcript chunks so multi-turn replies stay intact. Without deduplication, two adjacent top-ranked hits waste two slots on overlapping windows. Tephro applies **1D Temporal NMS** ([src/api.rs](src/api.rs)) — skipping any lower-ranked seed already covered by a higher-ranked episode's `±1` window — ensuring every context slot captures a distinct conversation episode.
+
+---
+
+### References
+
+1. **Model2Vec (Static Subword Distillation):** MinishLab, *Model2Vec: Fast State-of-the-Art Static Embeddings*, 2024 — [github.com/MinishLab/model2vec](https://github.com/MinishLab/model2vec)
+2. **BM25 & Block-Max WAND:** S. Robertson & H. Zaragoza, *The Probabilistic Relevance Framework: BM25 and Beyond*, Foundations and Trends in Information Retrieval (2009); S. Ding & T. Suel, *Faster Top-k Document Retrieval Using Block-Max Indexes*, SIGIR (2011).
+3. **Late Interaction (ColBERT MaxSim):** O. Khattab & M. Zaharia, *ColBERT: Efficient and Effective Passage Search via Contextualized Late Interaction over BERT*, SIGIR (2020) — [arXiv:2004.12832](https://arxiv.org/abs/2004.12832)
+4. **ACT-R Base-Level Memory Activation:** J. R. Anderson & L. J. Schooler, *Reflections of the Environment in Memory*, Psychological Science (1991).
+5. **Spreading Activation in Semantic Networks:** A. M. Collins & E. F. Loftus, *A Spreading-Activation Theory of Semantic Processing*, Psychological Review (1975).
+6. **Split-Conformal Prediction:** J. Lei, M. G'Sell, A. Rinaldo, R. J. Tibshirani & L. Wasserman, *Distribution-Free Predictive Inference for Regression*, JASA (2018); A. Angelopoulos & S. Bates, *Conformal Prediction: A Gentle Introduction* — [arXiv:2107.07511](https://arxiv.org/abs/2107.07511)
+7. **Edit Distance & Multi-Pattern Matching:** F. J. Damerau, *A Technique for Computer Detection and Correction of Spelling Errors*, CACM (1964); A. V. Aho & M. J. Corasick, *Efficient String Matching*, CACM (1975).
+8. **Axiomatic Design (Uncoupled Feature Matrix):** N. P. Suh, *Axiomatic Design: Advances and Applications*, Oxford University Press (2001).
+9. **LoCoMo Long-Term Memory Benchmark:** A. Maharana et al., *Evaluating Very Long-Term Conversational Memory of LLM Agents*, ACL (2024) — [arXiv:2402.17753](https://arxiv.org/abs/2402.17753)

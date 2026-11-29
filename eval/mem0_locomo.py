@@ -1,11 +1,11 @@
-"""Head-to-head on LoCoMo: Mem0 (open source) under exactly Mneme's setup.
+"""Head-to-head on LoCoMo: Mem0 (open source) under exactly Tephro's setup.
 
 Same 300 sampled questions, same reader prompt, same DeepSeek model as reader and judge
 as `eval/locomo.py`; only the memory system differs. Mem0 is set up the way its own
 LoCoMo evaluation does it: one memory per speaker, messages added two at a time with the
 session date, and both speakers' memories searched for each question. Its LLM is the
 same DeepSeek model; its embedder is a local BAAI/bge-small-en-v1.5 (fastembed, ONNX),
-which is stronger than Mneme's default potion-base-8M.
+which is stronger than Tephro's default potion-base-8M.
 
     python eval/mem0_locomo.py --out <dir> [--qa 300] [--k 10] [--workers 10]
 """

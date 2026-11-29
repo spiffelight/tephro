@@ -1,6 +1,6 @@
-# Mneme: architecture v0.4
+# Tephro: architecture v0.4
 
-**Your AI's memory, owned by the user.** Mneme returns the memory the user means, keeps it
+**Your AI's memory, owned by the user.** Tephro returns the memory the user means, keeps it
 current, makes `forget` actually forget, and reports honestly when nothing relevant
 exists.
 
@@ -20,7 +20,7 @@ What changed from v0.3:
 All timings are estimates until the benchmark (§14) measures them.
 
 **Implementation status (2026-10-24):** the v1 core is built in **Rust** (see
-[README.md](README.md)), not Python. The numpy path in §5 is replaced by Rust scan kernels
+[README.md](../README.md)), not Python. The numpy path in §5 is replaced by Rust scan kernels
 that the compiler vectorizes. The API in §10 exists as a Rust API; Python bindings and
 the MCP adapter are still to do. Measured results are in TRAINING.md §8.
 
@@ -30,7 +30,7 @@ the MCP adapter are still to do. Measured results are in TRAINING.md §8.
 
 As LLM context windows grow, the question "which of these 50 notes is meant?" gets
 cheaper for any host LLM to answer. What a context window *can't* give you is the part
-Mneme is built around:
+Tephro is built around:
 
 - **A vault the user owns.** Plain Markdown, readable, editable and portable.
 - **Current facts.** Facts are versioned. The AI gets the current one, and the history
@@ -47,7 +47,7 @@ Principles:
    metrics.
 2. **Every model earns its place.** Nothing is trained until the benchmark shows a gap
    it can close (TRAINING.md §3).
-3. **No network call on the read path.** The host may call an LLM; Mneme doesn't.
+3. **No network call on the read path.** The host may call an LLM; Tephro doesn't.
 4. **The vault is the truth.** The index is derived, and `rebuild()` recreates it.
 5. **Blazing fast, measured as a test.** `resolve()` stays under 2 ms at 100k notes and
    under 0.5 ms at 10k, enforced in CI, not merely stated.
@@ -60,7 +60,7 @@ Principles:
 | Path | Who writes the query | Use when |
 |---|---|---|
 | **`recall(query, k)`** | The host LLM, through a tool call (MCP or function calling). It rewrites "how did it go?" into "job interview Thursday" itself | The host has tool calling. **The default for capable hosts** |
-| **`resolve(text, context)`** | Mneme, from the last turns (§5) | Auto-inject before the LLM runs: no tool round trip, small local models, or hosts without tools |
+| **`resolve(text, context)`** | Tephro, from the last turns (§5) | Auto-inject before the LLM runs: no tool round trip, small local models, or hosts without tools |
 
 Both return:
 
@@ -214,7 +214,7 @@ cost 15–20 MB at 100k.
 ## 7. Write path
 
 **Default: the host's LLM writes memory operations through a tool call.** This happens
-after the reply, so it costs nothing on the read path. Mneme then does the deterministic
+after the reply, so it costs nothing on the read path. Tephro then does the deterministic
 work:
 
 | Step | Work | Cost |
@@ -273,7 +273,7 @@ earlier output can all carry instructions.
 ## 10. API
 
 ```python
-mem = Mneme.open("vault/", profile="lite")
+mem = Tephro.open("vault/", profile="lite")
 
 recall = mem.recall(query, k=5)                          # host-written query
 recall = await mem.resolve(conv_id, text, deadline_ms=5) # auto-inject path
@@ -332,7 +332,7 @@ mem.rebuild()
 
 **First experiment (E1), about a week:**
 
-- **Data:** ~300 hand-labelled real Juliette turns (the referent, or none), sealed
+- **Data:** ~300 hand-labelled real the eval companion turns (the referent, or none), sealed
   before anything is tuned.
 - **Systems compared:**
   - **(a)** v1: BM25, off-the-shelf embedding, fitted decision
@@ -349,15 +349,15 @@ mem.rebuild()
 - **Scale runs** at 1k, 10k and 100k, padded with synthetic notes.
 - **Headline metrics:** stale-fact rate, forget compliance, false-injection rate,
   Recall@1, ECE.
-- **End to end:** blind pairwise comparison of replies with no memory, with Mneme, and
+- **End to end:** blind pairwise comparison of replies with no memory, with Tephro, and
   with the full vault in context.
 
 **Decision rules after E1:**
 
 | Result | Then |
 |---|---|
-| (c) beats (a) by ≥ 10 points Recall@1, at equal or lower false injection and acceptable token cost | Drop M2–M4. Mneme becomes the vault, the correctness layer and the candidate generator |
-| (d) ≈ (c) | Mneme generates candidates and the LLM decides. M3 only for the auto-inject path |
+| (c) beats (a) by ≥ 10 points Recall@1, at equal or lower false injection and acceptable token cost | Drop M2–M4. Tephro becomes the vault, the correctness layer and the candidate generator |
+| (d) ≈ (c) | Tephro generates candidates and the LLM decides. M3 only for the auto-inject path |
 | (a) within ~3 points of the best LLM, and better calibrated | Go ahead with the read-path plan |
 | v1 Recall@20 < 90% | Candidate generation is the bottleneck. Prioritize M1, or simply a small transformer embedder |
 

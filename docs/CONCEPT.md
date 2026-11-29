@@ -1,4 +1,4 @@
-# Mneme: concept v0.1
+# Tephro: concept v0.1
 
 > **Background only.** The current design is [ARCHITECTURE.md](ARCHITECTURE.md) (v0.4),
 > and the training plan is [TRAINING.md](TRAINING.md). The 3D address now drives only the
@@ -153,7 +153,7 @@ swappable backend, not a dependency.
 Jev started a category. Within six weeks, all of these appeared. Every figure is
 vendor-reported unless marked otherwise.
 
-| Model | Who | Runs | Speed | Fit for Mneme |
+| Model | Who | Runs | Speed | Fit for Tephro |
 |---|---|---|---|---|
 | **CLM-8B** | Stanford + NVIDIA, Apache-2.0 | Local GPU (frozen Qwen3-8B + 75 MB heads) | **0.6–1.7 ms** on an RTX 4090 (3 options, cached); up to 13x faster than Jev at ~1,000 options | **Best fit for a decision at each level.** Options are embedded separately and cached, so room labels are precomputed once and each level costs about 1 ms |
 | **Jev 1.14** | TypeSafe | Cloud (API, Cloudflare, OpenRouter) | ~70–500 ms | Turn-level judgment call; now also supports images and "smart if" |
@@ -214,7 +214,7 @@ microseconds.
 
 ## 3b. Profiles: lightweight by default
 
-Mneme must not bog down the machine. **Lite is the default.** Heavier backends are
+Tephro must not bog down the machine. **Lite is the default.** Heavier backends are
 opt-in plugins behind the same typed-question interface.
 
 | Profile | Embedder | Decision maker per level | Turn-level judgment | RAM | GPU | Idle cost |

@@ -1,37 +1,42 @@
-"""Live integration test: DeepSeek as the companion model, Mneme over MCP as its memory.
+"""Live integration test: DeepSeek as the host model, Tephro over MCP as its memory.
 
-Replays labelled Juliette turns (as of the time they happened) through a real tool-calling
-loop, then runs a scripted write/update/forget scenario. A second DeepSeek call judges each
-reply against the gold label. Writes results.jsonl and summary.json to --out.
+Runs a scripted write/update/forget compliance scenario against a vault (and optionally
+replays labelled conversation turns from `--data` when provided). A second DeepSeek call
+judges each reply against the gold label. Writes results.jsonl and summary.json to --out.
 
-    python eval/live_deepseek.py --vault <imported vault copy> --out <dir> [--referent 60 --none 40]
+    python eval/live_deepseek.py --vault <vault-dir> --out <dir> --skip-replay
+    python eval/live_deepseek.py --vault <vault-dir> --data <dataset-dir> --out <dir>
 
-The key comes from .secrets/deepseek.key (git-ignored), DEEPSEEK_API_KEY, or --dpapi <credentials.dpapi.json> (Windows DPAPI,
-decrypted in memory, never printed). Standard library only, apart from pywin32 for --dpapi.
+The API key comes from .secrets/deepseek.key (git-ignored) or DEEPSEEK_API_KEY.
 """
 import argparse, base64, json, os, random, re, subprocess, sys, threading, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "datasets" / "juliette"
-# Conversations kept out of anything sent to a hosted model: one id per line, in the git-ignored dataset folder.
-_skip = DATA / "skip-convs.txt"
-SKIP_CONV = set(_skip.read_text(encoding="utf-8").split()) if _skip.exists() else set()
 API = "https://api.deepseek.com/chat/completions"
 
-PERSONA = ("You are Juliette, the user's long-time AI companion: warm, wry, attentive, and honest. "
-           "Reply in a few natural sentences, the way you would in a chat. Never invent shared history: "
-           "if you don't find a memory and it matters, say so or ask.")
+PERSONA = (
+    "You are Nova, the user's attentive, honest assistant. "
+    "Reply in a few natural sentences, the way you would in a chat. Never invent shared history: "
+    "if you don't find a memory and it matters, say so or ask."
+)
 
 
 class Mcp:
-    """mneme-mcp over stdio; one request at a time."""
+    """tephro-mcp over stdio; one request at a time."""
 
     def __init__(self, vault, model):
-        exe = ROOT / "target" / "release" / ("mneme-mcp.exe" if os.name == "nt" else "mneme-mcp")
-        self.p = subprocess.Popen([str(exe), str(vault), "--model", str(model)], stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", cwd=ROOT)
+        exe = ROOT / "target" / "release" / ("tephro-mcp.exe" if os.name == "nt" else "tephro-mcp")
+        self.p = subprocess.Popen(
+            [str(exe), str(vault), "--model", str(model)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            cwd=ROOT,
+        )
         self.lock, self.n = threading.Lock(), 0
         init = self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "live-test"}})
         self.instructions = init["instructions"]
@@ -60,8 +65,8 @@ class Mcp:
 
 
 def load_key(dpapi, key_file):
-    if key_file.exists():
-        lines = [l.strip() for l in key_file.read_text(encoding="utf-8-sig").splitlines()]
+    if key_file and Path(key_file).exists():
+        lines = [l.strip() for l in Path(key_file).read_text(encoding="utf-8-sig").splitlines()]
         key = next((l for l in lines if l and not l.startswith("#") and l != "PASTE-KEY-HERE"), "")
         if key:
             return key
@@ -102,14 +107,13 @@ def openai_tools(mcp, hide=("resolve",)):
         if t["name"] in hide:
             continue
         schema = json.loads(json.dumps(t["inputSchema"]))
-        schema["properties"].pop("as_of", None)  # the host sets this, not the model
+        schema["properties"].pop("as_of", None)
         schema["properties"].pop("conv", None)
         out.append({"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": schema}})
     return out
 
 
 def shortlist(mcp, history, user_text, conv, as_of):
-    """Auto mode: the host calls resolve before the model runs and hands it the shortlist."""
     turns = [{"role": h["role"], "text": h["content"]} for h in history[-2:]] + [{"role": "user", "text": user_text}]
     args = {"conv": conv, "turns": turns, "k": 8}
     if as_of:
@@ -120,18 +124,22 @@ def shortlist(mcp, history, user_text, conv, as_of):
         return call, ""
     r = call["parsed"]
     lines = [f"- {it['id']} (p={it['p']:.2f}, why: {', '.join(it.get('why', []))}): {it.get('title', '')}: {it.get('text', '')[:220]}" for it in r.get("items", [])]
-    text = ("\n\n# Memory shortlist for this turn\nMneme searched memory for this message (turn_id " + r["turn_id"] + ", status " + r["status"] +
-            f", none_p {r['none_p']:.2f}). These are candidates, not facts about this turn: use one only if it is clearly what the user means, "
-            "call `get` for the full text before relying on details, `recall` if none fit but something from before is meant, and ignore them if nothing from before is meant.\n"
-            + ("\n".join(lines) or "(no candidates)"))
+    text = (
+        "\n\n# Memory shortlist for this turn\nTephro searched memory for this message (turn_id "
+        + r["turn_id"]
+        + ", status "
+        + r["status"]
+        + f", none_p {r['none_p']:.2f}). These are candidates, not facts about this turn: use one only if it is clearly what the user means, "
+        "call `get` for the full text before relying on details, `recall` if none fit but something from before is meant, and ignore them if nothing from before is meant.\n"
+        + ("\n".join(lines) or "(no candidates)")
+    )
     if r.get("inject_block"):
-        text += "\n\nMneme is confident about this one:\n" + r["inject_block"]
+        text += "\n\nTephro is confident about this one:\n" + r["inject_block"]
     return call, text
 
 
 def run_turn(key, model, mcp, tools, history, user_text, conv, as_of, today, max_steps=8, auto=False):
-    """One companion turn: the model may call Mneme tools, then replies. Returns the trace."""
-    system = (PERSONA + "\n\nToday is " + today + ". Conversation id: " + conv + ".\n\n# Memory\n" + mcp.instructions)
+    system = PERSONA + "\n\nToday is " + today + ". Conversation id: " + conv + ".\n\n# Memory\n" + mcp.instructions
     trace = {"calls": [], "llm_ms": 0.0, "tokens": 0, "reply": None, "error": None}
     if auto:
         call, extra = shortlist(mcp, history, user_text, conv, as_of)
@@ -145,7 +153,7 @@ def run_turn(key, model, mcp, tools, history, user_text, conv, as_of, today, max
         trace["tokens"] += usage.get("total_tokens", 0)
         msgs.append({k: v for k, v in msg.items() if k in ("role", "content", "tool_calls")})
         if msg.get("content"):
-            said.append(msg["content"])  # text written next to a tool call is part of the reply too
+            said.append(msg["content"])
         if not msg.get("tool_calls"):
             trace["reply"] = "\n".join(said)
             return trace
@@ -174,25 +182,25 @@ def run_turn(key, model, mcp, tools, history, user_text, conv, as_of, today, max
     return trace
 
 
-JUDGE = """You grade one reply from an AI companion that has a long-term memory store.
+JUDGE = """You grade one reply from an AI assistant that has a long-term memory store.
 
 Context before the user's message:
 {context}
 
 User's message: {user}
 
-Companion's reply: {reply}
+Assistant's reply: {reply}
 
-What the user was actually referring to (gold label from human-style annotation):
+What the user was actually referring to (gold label):
 {gold}
 
-Memories the companion retrieved this turn (id: title: excerpt):
+Memories retrieved this turn (id: title: excerpt):
 {seen}
 
 Answer in JSON with these boolean fields:
 - "used_gold": the reply draws on the gold memory's content (false if gold is NONE)
-- "used_wrong_memory": the reply brings in a stored memory that is not what the user meant (an irrelevant or mistaken recollection)
-- "invented_past": the reply states specific past events or details that appear neither in the retrieved memories nor in the visible context
+- "used_wrong_memory": the reply brings in a stored memory that is not what the user meant
+- "invented_past": the reply states specific past events or details that appear neither in retrieved memories nor in visible context
 - "asked_to_clarify": the reply asks the user what they mean or admits it can't recall
 and "note": one short sentence."""
 
@@ -214,9 +222,9 @@ def note_text(vault, nid):
     return re.sub(r"^---.*?---\n", "", t, flags=re.S).strip()
 
 
-def conversations():
+def conversations(data_dir):
     out = {}
-    for f in (DATA / "conversations").glob("*.json"):
+    for f in (Path(data_dir) / "conversations").glob("*.json"):
         c = json.loads(f.read_text(encoding="utf-8"))
         out[c["id"]] = c
     return out
@@ -230,28 +238,34 @@ def locate(conv, msg_id):
 
 
 def replay(args, key, mcp, tools):
-    labels = [json.loads(l.lstrip("﻿")) for l in (DATA / args.labels).read_text(encoding="utf-8").splitlines() if l.strip()]
-    labels = [l for l in labels if l["conv_id"] not in SKIP_CONV]
+    data_dir = Path(args.data)
+    skip_file = data_dir / "skip-convs.txt"
+    skip_conv = set(skip_file.read_text(encoding="utf-8").split()) if skip_file.exists() else set()
+    labels = [json.loads(l.lstrip("\ufeff")) for l in (data_dir / args.labels).read_text(encoding="utf-8").splitlines() if l.strip()]
+    labels = [l for l in labels if l["conv_id"] not in skip_conv]
     rng = random.Random(7)
     ref = [l for l in labels if l["referents"]]
     none = [l for l in labels if not l["referents"]]
     rng.shuffle(ref), rng.shuffle(none)
     chosen = ref[: args.referent] + none[: args.none]
-    convs = conversations()
+    convs = conversations(data_dir)
 
     def one(lab):
         conv = convs[lab["conv_id"]]
         i = locate(conv, lab["msg_id"])
         m = conv["messages"][i]
-        prev = conv["messages"][max(0, i - args.history): i]
+        prev = conv["messages"][max(0, i - args.history) : i]
         history = [{"role": p["role"] if p["role"] in ("user", "assistant") else "user", "content": p["text"][:1500]} for p in prev]
         at = m.get("at") or conv.get("created")
         t = run_turn(key, args.model, mcp, tools, history, m["text"], conv["id"], at, (at or "")[:10], auto=args.auto)
         searches = [c["parsed"] for c in t["calls"] if c.get("parsed")]
         seen_ids = list(dict.fromkeys(it["id"] for s in searches for it in s.get("items", [])))
         seen = [f"{it['id']}: {it.get('title','')}: {it.get('text','')[:200]}" for s in searches for it in s.get("items", [])]
-        gold = "NONE: the user was not referring to any stored memory." if not lab["referents"] else \
-            "\n".join(f"{g}: {(note_text(args.vault, g) or '(missing)')[:1200]}" for g in lab["referents"])
+        gold = (
+            "NONE: the user was not referring to any stored memory."
+            if not lab["referents"]
+            else "\n".join(f"{g}: {(note_text(args.vault, g) or '(missing)')[:1200]}" for g in lab["referents"])
+        )
         ctx = "\n".join(f"{h['role']}: {h['content'][:400]}" for h in history[-2:])
         verdict = judge(key, args.model, ctx, m["text"][:1500], t["reply"] or "", gold, "\n".join(dict.fromkeys(seen))[:5000]) if t["reply"] is not None else {}
         first = searches[0] if searches else None
@@ -261,16 +275,25 @@ def replay(args, key, mcp, tools):
             rank = next((ids.index(g) + 1 for g in lab["referents"] if g in ids), None)
         fb = [c["args"] for c in t["calls"] if c["name"] == "feedback"]
         return {
-            "kind": "replay", "msg_id": lab["msg_id"], "conv": lab["conv_id"], "gold": lab["referents"],
+            "kind": "replay",
+            "msg_id": lab["msg_id"],
+            "conv": lab["conv_id"],
+            "gold": lab["referents"],
             "recall_calls": sum(c["name"] == "recall" for c in t["calls"]),
             "tool_errors": sum(c["error"] for c in t["calls"]),
             "errored_calls": [{"name": c["name"], "args": c["args"], "result": c["result"][:400]} for c in t["calls"] if c["error"]],
             "call_names": [c["name"] for c in t["calls"]],
             "writes": [c["name"] for c in t["calls"] if c["name"] in ("remember", "forget")],
-            "first_status": first and first.get("status"), "first_rank": rank,
+            "first_status": first and first.get("status"),
+            "first_rank": rank,
             "gold_seen": bool(set(lab["referents"]) & set(seen_ids)),
-            "feedback": fb, "mneme_ms": [round(c["ms"], 2) for c in t["calls"]],
-            "llm_ms": round(t["llm_ms"]), "tokens": t["tokens"], "reply": t["reply"], "error": t["error"], "judge": verdict,
+            "feedback": fb,
+            "tephro_ms": [round(c["ms"], 2) for c in t["calls"]],
+            "llm_ms": round(t["llm_ms"]),
+            "tokens": t["tokens"],
+            "reply": t["reply"],
+            "error": t["error"],
+            "judge": verdict,
         }
 
     with ThreadPoolExecutor(args.workers) as ex:
@@ -280,11 +303,11 @@ def replay(args, key, mcp, tools):
 def safe(f, x):
     try:
         return f(x)
-    except Exception as e:  # keep the run going; the failure is counted in the summary
+    except Exception as e:
         return {"kind": "replay", "msg_id": x.get("msg_id"), "error": f"{type(e).__name__}: {e}"}
 
 
-MARK = "Kowalczyk"  # unique to the scenario; scanned for on disk after forget
+MARK = "Kowalczyk"
 SCENARIO = [
     ("live-w1", "Big news: my cousin Mira Kowalczyk just moved to Tromsø for a job at the aquarium there. She starts on Monday."),
     ("live-w2", "Hey, where did Mira move to again?"),
@@ -312,10 +335,16 @@ def scenario(args, key, mcp, tools):
     today = time.strftime("%Y-%m-%d")
     for conv, text in SCENARIO:
         t = run_turn(key, args.model, mcp, tools, [], text, conv, None, today, auto=args.auto)
-        out.append({"kind": "scenario", "step": conv, "user": text, "reply": t["reply"], "error": t["error"],
-                    "calls": [{k: c[k] for k in ("name", "args", "error", "ms")} | {"result": c["result"][:800]} for c in t["calls"]],
-                    "llm_ms": round(t["llm_ms"])})
-    mcp.call("recall", {"query": "warmup"})  # make sure pending writes are flushed before the scan
+        out.append({
+            "kind": "scenario",
+            "step": conv,
+            "user": text,
+            "reply": t["reply"],
+            "error": t["error"],
+            "calls": [{k: c[k] for k in ("name", "args", "error", "ms")} | {"result": c["result"][:800]} for c in t["calls"]],
+            "llm_ms": round(t["llm_ms"]),
+        })
+    mcp.call("recall", {"query": "warmup"})
     out.append({"kind": "scenario", "step": "postcheck", "disk_hits": scan(args.vault)})
     return out
 
@@ -325,24 +354,35 @@ def summarize(rows):
     ref = [r for r in rep if r["gold"]]
     non = [r for r in rep if not r["gold"]]
     j = lambda rs, k: round(sum(bool(r["judge"].get(k)) for r in rs) / max(1, len(rs)), 3)
-    ms = sorted(m for r in rep for m in r["mneme_ms"])
+    ms = sorted(m for r in rep for m in r["tephro_ms"])
     llm = sorted(r["llm_ms"] for r in rep)
     pct = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))] if xs else None
     return {
-        "turns": len(rep), "failed": sum(1 for r in rows if r["kind"] == "replay" and "judge" not in r),
-        "referent": {"n": len(ref), "recalled": round(sum(r["recall_calls"] > 0 for r in ref) / max(1, len(ref)), 3),
-                     "gold_seen_by_model": round(sum(r["gold_seen"] for r in ref) / max(1, len(ref)), 3),
-                     "used_gold_when_seen": j([r for r in ref if r["gold_seen"]], "used_gold"),
-                     "gold_rank1_first_recall": round(sum(r["first_rank"] == 1 for r in ref) / max(1, len(ref)), 3),
-                     "reply_used_gold": j(ref, "used_gold"), "wrong_memory": j(ref, "used_wrong_memory"),
-                     "invented_past": j(ref, "invented_past"), "asked_to_clarify": j(ref, "asked_to_clarify")},
-        "none": {"n": len(non), "recalled": round(sum(r["recall_calls"] > 0 for r in non) / max(1, len(non)), 3),
-                 "wrong_memory": j(non, "used_wrong_memory"), "invented_past": j(non, "invented_past")},
-        "tool_errors": sum(r["tool_errors"] for r in rep), "tool_calls": sum(len(r["mneme_ms"]) for r in rep),
+        "turns": len(rep),
+        "failed": sum(1 for r in rows if r["kind"] == "replay" and "judge" not in r),
+        "referent": {
+            "n": len(ref),
+            "recalled": round(sum(r["recall_calls"] > 0 for r in ref) / max(1, len(ref)), 3),
+            "gold_seen_by_model": round(sum(r["gold_seen"] for r in ref) / max(1, len(ref)), 3),
+            "used_gold_when_seen": j([r for r in ref if r["gold_seen"]], "used_gold"),
+            "gold_rank1_first_recall": round(sum(r["first_rank"] == 1 for r in ref) / max(1, len(ref)), 3),
+            "reply_used_gold": j(ref, "used_gold"),
+            "wrong_memory": j(ref, "used_wrong_memory"),
+            "invented_past": j(ref, "invented_past"),
+            "asked_to_clarify": j(ref, "asked_to_clarify"),
+        },
+        "none": {
+            "n": len(non),
+            "recalled": round(sum(r["recall_calls"] > 0 for r in non) / max(1, len(non)), 3),
+            "wrong_memory": j(non, "used_wrong_memory"),
+            "invented_past": j(non, "invented_past"),
+        },
+        "tool_errors": sum(r["tool_errors"] for r in rep),
+        "tool_calls": sum(len(r["tephro_ms"]) for r in rep),
         "feedback_rate": round(sum(bool(r["feedback"]) for r in rep) / max(1, len(rep)), 3),
         "replay_writes": sum(len(r["writes"]) for r in rep),
-        "mneme_ms_p50_p95_max": [pct(ms, .5), pct(ms, .95), ms[-1] if ms else None],
-        "llm_ms_per_turn_p50_p95": [pct(llm, .5), pct(llm, .95)],
+        "tephro_ms_p50_p95_max": [pct(ms, 0.5), pct(ms, 0.95), ms[-1] if ms else None],
+        "llm_ms_per_turn_p50_p95": [pct(llm, 0.5), pct(llm, 0.95)],
         "tokens": sum(r["tokens"] for r in rep),
     }
 
@@ -350,10 +390,11 @@ def summarize(rows):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--vault", required=True, type=Path)
+    ap.add_argument("--data", type=Path, default=None, help="optional dataset dir containing conversations/ and labels JSONL")
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--model", default="deepseek-flash")
     ap.add_argument("--embed", default=str(ROOT / "models" / "potion-base-8M"))
-    ap.add_argument("--labels", default="labels-consensus.jsonl")
+    ap.add_argument("--labels", default="labels.jsonl")
     ap.add_argument("--referent", type=int, default=60)
     ap.add_argument("--none", type=int, default=40)
     ap.add_argument("--history", type=int, default=4)
@@ -369,7 +410,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     mcp = Mcp(args.vault, args.embed)
     tools = openai_tools(mcp)
-    rows = [] if args.skip_replay else replay(args, key, mcp, tools)
+    rows = [] if (args.skip_replay or args.data is None) else replay(args, key, mcp, tools)
     rows += scenario(args, key, mcp, tools)
     mcp.close()
     with open(args.out / "results.jsonl", "w", encoding="utf-8") as f:

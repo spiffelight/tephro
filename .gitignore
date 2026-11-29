@@ -1,22 +1,37 @@
-# Personal data copied from Juliette: never commit or publish
-datasets/juliette/
+# Local datasets and benchmark downloads
+datasets/
 
-# Public benchmark data (downloaded by eval scripts)
-datasets/locomo/
-
-# API keys
+# Local API keys and secrets
 .secrets/
+*.key
+.env
 
-# Downloaded models and build output
+# Downloaded embedding models
 models/
+
+# Rust build outputs
 target/
 target-alt/
 python/target/
-*.whl
+
+# Python build outputs and virtualenvs
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
 *.pyd
 *.pdb
 *.so
-__pycache__/
-*.pyc
-.venv/
-datasets/obsidian-help/
+*.dylib
+*.whl
+*.egg-info/
+.pytest_cache/
+
+# Showcase render workspace and temporary build files
+node_modules/
+showcase/node_modules/
+showcase/onetake/
+showcase/frames/
+showcase/mockups/
+showcase/*.render.json

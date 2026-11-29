@@ -1,6 +1,6 @@
 {
  "retrieval": {
-  "mneme": {
+  "tephro": {
    "all@1": 0.43,
    "any@1": 0.52,
    "all@5": 0.692,
@@ -27,7 +27,7 @@
  "qa": {
   "n": 300,
   "accuracy": {
-   "mneme": {
+   "tephro": {
     "overall": 0.797,
     "by_category": {
      "1": 0.564,
@@ -57,7 +57,7 @@
     },
     "avg_prompt_tokens": 21183
    },
-   "mneme+extract": {
+   "tephro+extract": {
     "overall": 0.78,
     "by_category": {
      "1": 0.6,

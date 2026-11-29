@@ -1,4 +1,4 @@
-# Mneme: reviews and the gated training plan
+# Tephro: reviews and the gated training plan
 
 This document goes with [ARCHITECTURE.md](ARCHITECTURE.md) v0.4. It records four reviews
 from 2026-10-24 and turns them into a plan where **each model is trained only after a
@@ -13,7 +13,7 @@ unverified. Nothing in this plan depends on them.
 
 | Review | Main point |
 |---|---|
-| **Companion architect** (round 1) | The design decides *which* memory but not *whether* to mention it. **Scope decision:** Mneme only fetches the correct memory, and the host AI handles phrasing, tact and persona. The reviewer's points on correctness stayed in scope: versioned facts, provenance, a real `forget`, private typing |
+| **Companion architect** (round 1) | The design decides *which* memory but not *whether* to mention it. **Scope decision:** Tephro only fetches the correct memory, and the host AI handles phrasing, tact and persona. The reviewer's points on correctness stayed in scope: versioned facts, provenance, a real `forget`, private typing |
 | **Neural IR scientist** (round 1) | The query must include conversation context. The decision should be listwise with NONE. Masks should be soft, BM25 should come back, and event time should be separate from creation time. Bit-distance merging destroys data. The 300-turn gold set was being used for everything |
 | **Chief-scientist reviewer** (final) | The value that lasts is the vault, current facts, provenance, `forget` and calibrated abstention. Picking a referent is what host LLMs get better at, so add **`recall(query)`**, benchmark against **LLM baselines** before training anything, gate every model, default the write path to the host LLM, and cut categories from v1 |
 | **Representation & indexing researcher** (final) | The base is sound (static 256-d vectors, exact int8 scan, no product keys). It corrected the quantization (per-dimension, centred), the decision rule, the BM25 implementation (not FTS5), the scan costs (fused Rust kernel), the scale point (~200–300k), RAM figures, HDBSCAN cost and how `forget` is implemented. **M5 figures were inconsistent:** a GLiNER2-style model is ~200–280M parameters, ~200 MB int8, ~50–250 ms on a CPU |
@@ -29,7 +29,7 @@ experiment E2.**
 
 ### E1: is the read path worth building? (~1 week)
 
-Defined in ARCH §14. Juliette's real turns, hand-labelled and sealed, are compared across
+Defined in ARCH §14. the eval companion's real turns, hand-labelled and sealed, are compared across
 four systems:
 
 - (a) v1
@@ -41,7 +41,7 @@ The decision rules in ARCH §14 decide which of M1–M4 stay on the plan.
 
 ### E2: does a trained write model beat the host LLM?
 
-- **Data:** held-out Juliette (conversation → note) pairs, plus synthetic slot-update
+- **Data:** held-out the eval companion (conversation → note) pairs, plus synthetic slot-update
   cases (moved city, new job, a birthday each year).
 - **Systems:**
   - (a) the host LLM with a JSON schema and the rules from ARCH §7
@@ -89,7 +89,7 @@ Training costs, if a model is gated in:
 
 ### Real
 
-**Juliette** (`datasets/juliette/`, personal, never published):
+**the eval companion** (`datasets/eval-vault/`, personal, never published):
 - 122 vault notes
 - 75 conversations
 - 62 note histories
@@ -99,7 +99,7 @@ Training costs, if a model is gated in:
 Many notes quote the conversation they came from. That gives (conversation → note,
 turn → referent) pairs for E1, E2 and the sealed test set.
 
-Juliette's notes were likely written by an LLM. **The labels in the sealed set are
+the eval companion's notes were likely written by an LLM. **The labels in the sealed set are
 hand-checked.**
 
 **From use:** the feedback API records corrections, ambiguity resolutions and
@@ -128,7 +128,7 @@ hand-checked.**
 | Retrieval | Recall@5/20, MRR, per-channel candidate recall, sliced by reference kind and antecedent distance |
 | Against LLMs | The E1 systems at matched coverage, plus tokens per turn |
 | Write path | The E2 metrics |
-| End to end | Blind pairwise reply quality: no memory vs Mneme vs full context |
+| End to end | Blind pairwise reply quality: no memory vs Tephro vs full context |
 | Systems | `recall`/`resolve` p50/p99 at 1k, 10k and 100k, cold and warm; RSS; rebuild time |
 | Security | Injection payloads planted in memories never change the host's behaviour, given the documented data delimiters |
 
@@ -138,7 +138,7 @@ hand-checked.**
 
 | Phase | Deliverable | Done when |
 |---|---|---|
-| **T0** | Minimal v1 (vault reader, numpy scan, BM25 impact index, aliases, fitted decision, `recall`/`resolve`/`remember`/`forget`), labelling of ~300 Juliette turns, the baselines, and the PyTorch check on the RX 9060 XT | E1 has run and its decision is recorded |
+| **T0** | Minimal v1 (vault reader, numpy scan, BM25 impact index, aliases, fitted decision, `recall`/`resolve`/`remember`/`forget`), labelling of ~300 the eval companion turns, the baselines, and the PyTorch check on the RX 9060 XT | E1 has run and its decision is recorded |
 | **T1** | The correctness core: slot facts, supersession, provenance, the tombstone `forget`, poisoning guards, and the forget-compliance and stale-fact tests | Headline metrics are reported |
 | **T2** | E2 on the write path | Write-path decision is recorded |
 | **T3** | The Rust kernel and the 100k scale benchmark | The latency test passes in CI |
@@ -164,7 +164,7 @@ GLiNER2 (English-only backbone), Qwen 3.5 and Gemma, on their official pages.
 
 ### Latency
 
-`mneme bench`, synthetic notes, release build, this desktop:
+`tephro bench`, synthetic notes, release build, this desktop:
 
 | Notes | `recall` p50 | p99 | Vectors |
 |---|---|---|---|
@@ -178,7 +178,7 @@ random draws from a 120-word vocabulary.
 
 ### E1, system (a) only
 
-Run with `mneme eval --fit` on Juliette's copy: 122 notes (1,152 passages) and 320
+Run with `tephro eval --fit` on the eval companion's copy: 122 notes (1,152 passages) and 320
 labelled user turns. 91 turns refer to a memory and 229 need none. `resolve` p50 is
 243 µs and p99 1.2 ms.
 
@@ -238,7 +238,7 @@ is well under 0.2 s wall time, including process start.
   options: ONNX Runtime (also DirectML on the RX 9060 XT), quantized weights, or using
   the transformer only to rerank the top 50.
 
-### Restructuring Juliette's notes (mechanical, no LLM)
+### Restructuring the eval companion's notes (mechanical, no LLM)
 
 Static embedder with the recency channel, on the same 320 labels:
 
@@ -332,11 +332,11 @@ The right note is in the deep lists, but the old 64-passage scan cut it off.
 | Read the MFT or USN journal directly | Not built: needs admin, NTFS only | **No.** Breaks portability, and plain walks are fast enough |
 | One snapshot file instead of opening every note | 50k notes: **7.5 s** per file vs **0.35 s** from a 37 MB snapshot (22×); 10k: 1.6 s vs 79 ms | **Yes, worth building** for startup and `rebuild` on large vaults |
 | Metadata-only scan for changes (size, mtime) | 66 ms at 50k notes | **Yes.** It's the cheap reconcile against the snapshot. A file watcher (`notify`) avoids even this after startup |
-| File creation time as a fallback note date | Matches frontmatter within 1 h for 24 of 31 dated notes, but **6 gold notes get dates after the turn that cited them**, because safe writes (temp file + rename) reset creation time. Pool recall fell from 0.967 to 0.850 | **No.** The date must live in the note. Kept behind `MNEME_FS_DATES` for experiments |
+| File creation time as a fallback note date | Matches frontmatter within 1 h for 24 of 31 dated notes, but **6 gold notes get dates after the turn that cited them**, because safe writes (temp file + rename) reset creation time. Pool recall fell from 0.967 to 0.850 | **No.** The date must live in the note. Kept behind `TEPHRO_FS_DATES` for experiments |
 
 ### Snapshot startup and file watcher (built)
 
-`mneme open-bench` on synthetic vaults (Windows, this desktop):
+`tephro open-bench` on synthetic vaults (Windows, this desktop):
 
 | Notes | `open`, no snapshot | `open`, snapshot (unchanged) | After one outside edit | Watcher: outside write → indexed | Outside delete → purged | Idle `sync` |
 |---|---|---|---|---|---|---|
@@ -355,7 +355,7 @@ The right note is in the deep lists, but the old 64-passage scan cut it off.
 
 ### Prototypes: snapshot as an append log (option 1) and an index snapshot (option 4)
 
-`mneme proto-bench <vault> --edits 200`, on the synthetic vaults. These are prototypes;
+`tephro proto-bench <vault> --edits 200`, on the synthetic vaults. These are prototypes;
 the library still uses the full-rewrite snapshot.
 
 **Option 1: append-only log with in-place scrub**
@@ -396,14 +396,14 @@ BM25 round-trips identically.
 Implemented in the library:
 - `reclog.rs`: an append-only keyed log with in-place scrub, torn-tail repair, repair of
   an unscrubbed old copy left by a crash, and compaction.
-- `.mneme/snapshot.log` holds file bytes; `.mneme/index.log` holds, per note: file hash,
+- `.tephro/snapshot.log` holds file bytes; `.tephro/index.log` holds, per note: file hash,
   embedder, passage size, and per passage the token count, term counts and vector.
 - Index records are written at `checkpoint`: on drop, every 20 MCP calls, or when the host
   calls it. Records are keyed by file hash, so `open` re-embeds only new or edited notes.
 - `forget`, and deletes picked up by `sync`, scrub both logs in place and fsync before
   returning.
 
-`mneme open-bench` (same synthetic vaults as above):
+`tephro open-bench` (same synthetic vaults as above):
 
 | Notes | Cold open (no logs) | **Warm open** (before → now) | Open after one outside edit | Outside edit applied (before → now) | Delete applied (before → now) | `forget` | Logs on disk |
 |---|---|---|---|---|---|---|---|
@@ -429,14 +429,14 @@ Implemented in the library:
     an edit replaces old text
   - torn tails, crash leftovers and compaction
   - replacing the old `snapshot.bin`
-  - Mneme's own writes reopening without a re-read
+  - Tephro's own writes reopening without a re-read
 
 ### E1 (d): an LLM picks from v1's top 20
 
 **Setup:** Codex (a different model family) saw each turn (two previous messages plus the
 user message) and v1's top 20 candidates as id, title and a 160-character excerpt, and
 answered with one id or `none`. The intimate conversation was left out, leaving 286
-turns. `mneme export-pick` / `mneme score-pick`.
+turns. `tephro export-pick` / `tephro score-pick`.
 
 | Labels | System | R@1 (referent turns) | "none" right | Wrong memory handed over (share of all turns) |
 |---|---|---|---|---|
@@ -485,13 +485,13 @@ turns. `mneme export-pick` / `mneme score-pick`.
 - **Sample size:** 91 referent turns from one user give roughly ±10 points of confidence
   interval on R@1.
 
-### Live integration: DeepSeek as the companion, Mneme over MCP (2026-10-24)
+### Live integration: DeepSeek as the companion, Tephro over MCP (2026-10-24)
 
 **Setup:** `eval/live_deepseek.py`.
 
-- **Vault:** an imported copy (`mneme import-vault`, 122 notes) in a scratch folder.
-- **Model and memory:** `deepseek-flash` with Mneme's tools (recall, get, remember, forget,
-  feedback), with a short Juliette persona.
+- **Vault:** an imported copy (`tephro import-vault`, 122 notes) in a scratch folder.
+- **Model and memory:** `deepseek-flash` with Tephro's tools (recall, get, remember, forget,
+  feedback), with a short the eval companion persona.
 - **Turns:** 100 consensus-labelled turns (60 referent, 40 none), each replayed `as_of` its
   own time with the 4 previous messages. The intimate conversation was excluded.
 - **Judge:** a second DeepSeek call graded each reply against the gold label.
@@ -508,7 +508,7 @@ turns. `mneme export-pick` / `mneme score-pick`.
 | Referent turns: invented shared history | 10% | 12% |
 | None turns: brought in a wrong memory | 2.5% | 5% |
 | None turns: invented shared history | 15% | **7.5%** |
-| Mneme call latency p50 / p95 | 0.5 / 8 ms | 0.8 / 7 ms |
+| Tephro call latency p50 / p95 | 0.5 / 8 ms | 0.8 / 7 ms |
 | DeepSeek time per turn p50 | 2.1 s | 2.7 s |
 | Tokens (100 turns) | 0.63 M | 1.01 M |
 
@@ -521,7 +521,7 @@ turns. `mneme export-pick` / `mneme score-pick`.
   the README should say so.
 - **The shortlist costs little.** Wrong-memory rates rise by 2–4 points, and invented
   history on none turns halves.
-- **Mneme is 3–4 orders of magnitude faster than the model**, so it adds nothing noticeable
+- **Tephro is 3–4 orders of magnitude faster than the model**, so it adds nothing noticeable
   to the reply time.
 - **Write, update and forget work through a real model.**
   - It saved the scenario fact, recalled it, and saved the correction.
@@ -533,7 +533,7 @@ turns. `mneme export-pick` / `mneme score-pick`.
 - **Gap 2: deleted information can come back.** In auto mode, after `forget`, the model
   stored a new note saying "Mira's information is off-limits", which keeps the first name.
 - **Model and harness quirks, handled:**
-  - The model invented a tool from its conversation history (`run_project`), and Mneme
+  - The model invented a tool from its conversation history (`run_project`), and Tephro
     returned a clean "unknown tool" error.
   - DeepSeek output limits can cut off long `remember` arguments, and they are rejected
     cleanly.
@@ -551,9 +551,9 @@ turns. `mneme export-pick` / `mneme score-pick`.
   - No run re-saved anything after `forget`.
   - In 3 runs, `forget` left zero disk traces. In the fourth, the model asked the user to
     confirm before deleting; the scripted user never confirmed, so nothing was deleted.
-    That is reasonable behaviour, not a Mneme fault.
+    That is reasonable behaviour, not a Tephro fault.
 - **Evaluation of the fix (`similar` / `supersedes`):**
-  - **Speed** (`mneme bench`, in memory, including the similar scan):
+  - **Speed** (`tephro bench`, in memory, including the similar scan):
 
     | Notes | `remember` p50 / p95 | Slot `remember` p50 / p95 |
     |---|---|---|
@@ -563,7 +563,7 @@ turns. `mneme export-pick` / `mneme score-pick`.
 
     Through MCP with a file on disk it is about 7 ms, mostly the atomic write and fsync.
   - **Catch rate** (`eval/similar_eval.py`): DeepSeek wrote 40 sets of
-    fact/correction/update/unrelated notes, written into the Juliette vault copy.
+    fact/correction/update/unrelated notes, written into the the eval companion vault copy.
 
     | Cosine threshold | Corrections caught | Updates caught | Unrelated note flags anything |
     |---|---|---|---|
@@ -573,8 +573,8 @@ turns. `mneme export-pick` / `mneme score-pick`.
 
     - No unrelated note ever flagged its own case's fact.
     - All 26 stray flags landed on other short "the user's X" test facts, never on
-      Juliette's notes, and some were genuine look-alikes.
-  - **Real vault** (`mneme similar-audit`): at 0.6, 109 of 122 notes list something. Long
+      the eval companion's notes, and some were genuine look-alikes.
+  - **Real vault** (`tephro similar-audit`): at 0.6, 109 of 122 notes list something. Long
     documents in one style (periodic log notes, chapters) resemble each other. At 0.8, 24
     notes list something, and the flagged pairs are genuine overlaps.
   - **Tried and dropped:** requiring a shared rare word as well. In a vault of about 1k
@@ -593,12 +593,12 @@ turns. `mneme export-pick` / `mneme score-pick`.
       |---|---|---|
       | Corrections caught | 90% | **95%** |
       | Updates caught | 65% | 65% |
-      | Juliette notes with a flag | 109/122 | **36/122** |
+      | the eval companion notes with a flag | 109/122 | **36/122** |
       | Synthetic unrelated note flags something | 45% | 55% |
 
       The remaining real-vault flags are genuine (the two reference-board notes, the two
       watchalong notes, near-identical periodic logs). The synthetic noise rise is
-      partly an artefact: the eval vault's mean is Juliette's style, so the short "the
+      partly an artefact: the eval vault's mean is the eval companion's style, so the short "the
       user's X" test notes stand out from it together.
     - **Cost:** `remember` p50/p95 went 0.72/1.45 → 0.85/1.32 ms at 100k (unslotted) and
       0.43/1.28 → 0.79/1.18 ms (slot facts), well under the 7 ms disk write.
@@ -623,7 +623,7 @@ turns. `mneme export-pick` / `mneme score-pick`.
 
 - **Chat-log memory:** `log_turn` buffers turns and writes about 800-character transcript
   notes (`source: transcript`, dated by their turns, under `chat/`). The buffer survives a
-  crash in `.mneme/log-buffer.json`.
+  crash in `.tephro/log-buffer.json`.
 - **Shared `api` module:** `context` builds the per-turn prompt block and leaves out the
   live conversation's own transcript. `extract_prompt` and `apply_extraction` let the
   host's LLM save durable facts; writes are deduplicated by op_id, and a made-up
@@ -639,12 +639,12 @@ turns. `mneme export-pick` / `mneme score-pick`.
 
 | Reader context | Accuracy | Cat 1 multi-hop | Cat 2 temporal | Cat 3 open | Cat 4 single-hop | Tokens |
 |---|---|---|---|---|---|---|
-| Mneme, top 10 transcript | **0.797** | 0.564 | 0.778 | 0.500 | 0.915 | 2,572 |
-| Mneme, transcript + extracted facts | 0.780 | 0.600 | 0.794 | 0.500 | 0.866 | **639** |
+| Tephro, top 10 transcript | **0.797** | 0.564 | 0.778 | 0.500 | 0.915 | 2,572 |
+| Tephro, transcript + extracted facts | 0.780 | 0.600 | 0.794 | 0.500 | 0.866 | **639** |
 | Full conversation | 0.783 | 0.655 | 0.635 | 0.500 | 0.915 | 21,183 |
 | BM25, top 10 (dated chunks) | 0.773 | 0.582 | 0.746 | 0.333 | 0.896 | 2,322 |
 
-- **Retrieval** of the evidence turns (all 1,536 questions), Mneme vs BM25:
+- **Retrieval** of the evidence turns (all 1,536 questions), Tephro vs BM25:
   - top 1: 0.520 vs 0.539
   - top 5: 0.827 vs 0.795
   - top 10: 0.892 vs 0.862
@@ -655,7 +655,7 @@ turns. `mneme export-pick` / `mneme score-pick`.
 
 - **Accuracy:** the four accuracy rows are within sampling noise of each other (±4.6
   points at n=300).
-- **Tokens:** Mneme matches the full conversation at 8× fewer prompt tokens, or 33× with
+- **Tokens:** Tephro matches the full conversation at 8× fewer prompt tokens, or 33× with
   extracted facts.
 - **Time questions:** it is clearly better than the full conversation on temporal
   questions (0.78 vs 0.64), because dated memories beat one long undated-feeling context.
@@ -663,8 +663,8 @@ turns. `mneme export-pick` / `mneme score-pick`.
 - **Fairness fix:** the first BM25 run had undated chunks (0.683). After giving it the same
   date prefix it scores 0.773, and that is the number reported.
 - **k=20 follow-up** (same 300 questions):
-  - Mneme transcript: 0.810, with multi-hop 0.564 → 0.636, at 5,087 tokens.
-  - Mneme + facts: 0.793, with multi-hop 0.655, at 1,137 tokens.
+  - Tephro transcript: 0.810, with multi-hop 0.564 → 0.636, at 5,087 tokens.
+  - Tephro + facts: 0.793, with multi-hop 0.655, at 1,137 tokens.
   - Evidence in the top 20: all 0.781, any 0.907.
   - More context helps multi-hop, and both modes stay above the full conversation at 4–19×
     fewer tokens.
@@ -681,8 +681,8 @@ turns. `mneme export-pick` / `mneme score-pick`.
   "(image: name)"), with aliases and tags added. The index records are keyed `+obsidian`.
 - **Results:** carry `links` (resolved by file name or title) and `attachments` (resolved
   by file name anywhere in the vault).
-- **Writes:** Mneme's own notes go under `Mneme/`. Marks on the user's notes go to
-  `.mneme/marks.json`, and `forget` moves the user's notes to `.trash`.
+- **Writes:** Tephro's own notes go under `Tephro/`. Marks on the user's notes go to
+  `.tephro/marks.json`, and `forget` moves the user's notes to `.trash`.
 - **Frontmatter:** unknown keys are preserved on every rewrite, in all modes.
 
 **Test:** `eval/obsidian_eval.py` on the Obsidian Help vault (English, 179 notes, 1,687
@@ -705,7 +705,7 @@ note.
 
 ## 9. Open decisions
 
-1. **Private mode:** should Juliette's private-mode data stay out (the current choice)?
+1. **Private mode:** should the eval companion's private-mode data stay out (the current choice)?
 2. **Real users:** who are the 3–5 consenting users for a second real test set?
 3. **Teacher budget,** only if synthetic data passes its gate. I'll price it at current
    rates first.
