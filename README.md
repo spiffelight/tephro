@@ -16,7 +16,7 @@
   <img src="showcase/tephro-showcase.gif" alt="Tephro Showcase" width="760">
 </p>
 <p align="center">
-  <sub><a href="showcase/tephro-showcase.mp4">Watch full 720p video with audio (MP4)</a></sub>
+  <sub><a href="https://raw.githubusercontent.com/spiffelight/tephro/main/showcase/tephro-showcase.mp4">Watch full 720p video with audio (MP4)</a></sub>
 </p>
 
 ---
