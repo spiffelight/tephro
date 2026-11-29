@@ -1,15 +1,15 @@
 use chrono::{TimeZone, Utc};
-use mneme::{
-    Config, Feedback, Filters, HashEmbedder, Mneme, NewNote, NoteType, QueryOpts, Relation, Slot, Status, Turn,
+use tephro::{
+    Config, Feedback, Filters, HashEmbedder, Tephro, NewNote, NoteType, QueryOpts, Relation, Slot, Status, Turn,
 };
 
-fn store(dir: &std::path::Path) -> Mneme {
-    let mut m = Mneme::open(dir, Box::new(HashEmbedder::new(256)), Config::default()).unwrap();
+fn store(dir: &std::path::Path) -> Tephro {
+    let mut m = Tephro::open(dir, Box::new(HashEmbedder::new(256)), Config::default()).unwrap();
     m.set_clock(|| Utc.with_ymd_and_hms(2026, 10, 24, 12, 0, 0).unwrap());
     m
 }
 
-fn seed(m: &mut Mneme) {
+fn seed(m: &mut Tephro) {
     let notes = [
         ("Cabin trip", "We spent a rainy week at the lake cabin in July with Anna."),
         ("Guitar lessons", "The user started classical guitar lessons on Tuesdays."),
@@ -99,7 +99,7 @@ fn feedback_rejection_hides_for_the_conversation_and_is_logged() {
     assert!(again.items.iter().all(|i| i.id != wrong));
     let other = m.recall("cabin anna july", &QueryOpts { conv: Some("c2".into()), ..Default::default() });
     assert_eq!(other.items[0].id, wrong, "rejections are per conversation");
-    assert!(std::fs::read_to_string(dir.path().join(".mneme/feedback.jsonl")).unwrap().contains(&wrong));
+    assert!(std::fs::read_to_string(dir.path().join(".tephro/feedback.jsonl")).unwrap().contains(&wrong));
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn forget_reaches_every_derived_store() {
     assert_eq!(f.convs_to_rebuild, vec!["c1".to_string()]);
     assert!(f.purged_from.iter().any(|p| p.starts_with("feedback_log")), "{:?}", f.purged_from);
     assert!(f.purged_from.contains(&"vault_file".to_string()));
-    let check = |m: &Mneme| {
+    let check = |m: &Tephro| {
         let ex = m.explain_recall("oat milk flat white coffee sugar", &QueryOpts::default());
         assert!(ex.candidates.iter().all(|c| c.id != id));
         assert!(m.note(&id).is_none());
@@ -164,7 +164,7 @@ fn slot_update_supersedes_duplicate_and_contradicts() {
 
     let mut again = NewNote::new("Anna is in Paris", "Anna is in Paris.");
     again.slot = slot("paris");
-    assert_eq!(m.remember(again).unwrap(), mneme::Remembered { id: new.id.clone(), relation: Relation::Duplicate, related: vec![], similar: vec![] });
+    assert_eq!(m.remember(again).unwrap(), tephro::Remembered { id: new.id.clone(), relation: Relation::Duplicate, related: vec![], similar: vec![] });
 
     let mut lyon = NewNote::new("Anna lives in Lyon", "Anna lives in Lyon.");
     lyon.slot = slot("Lyon");

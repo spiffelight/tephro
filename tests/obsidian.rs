@@ -1,9 +1,9 @@
 //! Obsidian vaults: detected, read without being changed, links and attachments surfaced.
-use mneme::{Config, HashEmbedder, Mneme, NewNote, QueryOpts};
+use tephro::{Config, HashEmbedder, Tephro, NewNote, QueryOpts};
 use std::path::Path;
 
-fn open(dir: &Path) -> Mneme {
-    Mneme::open(dir, Box::new(HashEmbedder::new(256)), Config::default()).unwrap()
+fn open(dir: &Path) -> Tephro {
+    Tephro::open(dir, Box::new(HashEmbedder::new(256)), Config::default()).unwrap()
 }
 
 /// A small Obsidian vault: settings folder, linked notes, an attachment.
@@ -22,7 +22,7 @@ fn vault(dir: &Path) {
 }
 
 #[test]
-fn links_and_attachments_are_surfaced_and_writes_go_to_the_mneme_folder() {
+fn links_and_attachments_are_surfaced_and_writes_go_to_the_tephro_folder() {
     let dir = tempfile::tempdir().unwrap();
     vault(dir.path());
     let mut m = open(dir.path());
@@ -35,7 +35,7 @@ fn links_and_attachments_are_surfaced_and_writes_go_to_the_mneme_folder() {
     assert_eq!(top.attachments, vec!["Attachments/lighthouse.png"]);
     let id = m.remember(NewNote::new("Ines' birthday", "Ines turns 30 on 4 May.")).unwrap().id;
     let path = m.note(&id).unwrap().path.clone().unwrap();
-    assert!(path.starts_with(dir.path().join("Mneme")), "{path:?}");
+    assert!(path.starts_with(dir.path().join("Tephro")), "{path:?}");
 }
 
 #[test]
@@ -47,9 +47,9 @@ fn the_users_notes_are_never_rewritten() {
     let mut m = open(dir.path());
     let ines = m.recall("climbing friend from university", &QueryOpts::default()).items[0].id.clone();
     let r = m.remember(NewNote { supersedes: Some(ines.clone()), ..NewNote::new("Ines", "Ines moved to Lisbon and now teaches climbing.") }).unwrap();
-    assert_eq!(r.relation, mneme::Relation::Supersedes);
+    assert_eq!(r.relation, tephro::Relation::Supersedes);
     assert_eq!(std::fs::read(&file).unwrap(), before, "the user's file is untouched");
-    assert!(dir.path().join(".mneme/marks.json").exists());
+    assert!(dir.path().join(".tephro/marks.json").exists());
     drop(m);
     let m = open(dir.path());
     assert!(!m.note(&ines).unwrap().is_current(), "the mark survives a restart");
@@ -76,7 +76,7 @@ fn unknown_frontmatter_survives_a_rewrite_in_any_vault() {
     let mut m = open(dir.path()); // not an Obsidian vault
     let old = m.remember(NewNote::new("Tea", "The user drinks rooibos.")).unwrap().id;
     let path = m.note(&old).unwrap().path.clone().unwrap();
-    assert!(!path.starts_with(dir.path().join("Mneme")), "no Mneme folder outside Obsidian");
+    assert!(!path.starts_with(dir.path().join("Tephro")), "no Tephro folder outside Obsidian");
     let text = std::fs::read_to_string(&path).unwrap().replacen("---\n", "---\nmood: cosy\nrating: 5\n", 1);
     std::fs::write(&path, text).unwrap();
     drop(m);
@@ -84,4 +84,116 @@ fn unknown_frontmatter_survives_a_rewrite_in_any_vault() {
     m.remember(NewNote { supersedes: Some(old.clone()), ..NewNote::new("Tea", "The user switched to green tea.") }).unwrap();
     let after = std::fs::read_to_string(&path).unwrap();
     assert!(after.contains("mood: cosy") && after.contains("rating: 5") && after.contains("superseded_by"), "{after}");
+}
+
+#[test]
+fn bidirectional_backlinks_and_two_hop_wikilink_spreading_work_and_detach_on_forget() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".obsidian")).unwrap();
+    // 2-hop chain: Kickoff -> [[Auth Gateway]] -> [[Key Rotation Runbook]]
+    // Querying "Kickoff" shares zero lexical tokens with "Key Rotation Runbook".
+    std::fs::write(
+        dir.path().join("Apollo Kickoff.md"),
+        "# Apollo Kickoff\nInitial architecture meeting for Apollo.\nDepends on [[Auth Gateway]].\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("Auth Gateway.md"),
+        "# Auth Gateway\nEdge proxy handling token verification.\nOperational procedures in [[Key Rotation Runbook]].\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("Key Rotation Runbook.md"),
+        "# Key Rotation Runbook\nRotate asymmetric signing keys every ninety days.\n",
+    )
+    .unwrap();
+
+    let mut m = open(dir.path());
+
+    // 1. Querying "Apollo Kickoff" spreads 1 hop to "Auth Gateway" AND 2 hops to "Key Rotation Runbook".
+    let r = m.recall("Apollo Kickoff architecture meeting", &QueryOpts { k: 5, ..Default::default() });
+    let titles: Vec<&str> = r.items.iter().map(|it| it.title.as_str()).collect();
+    assert_eq!(titles[0], "Apollo Kickoff");
+    assert!(titles.contains(&"Auth Gateway"), "1-hop outgoing target missing: {titles:?}");
+    assert!(titles.contains(&"Key Rotation Runbook"), "2-hop outgoing target missing: {titles:?}");
+    let hop2 = r.items.iter().find(|it| it.title == "Key Rotation Runbook").unwrap();
+    assert!(hop2.why.iter().any(|w| w == "linked"), "2-hop item should carry 'linked' tag: {:?}", hop2.why);
+
+    // 2. Backlink surfacing + 1-hop incoming spreading: querying "Key Rotation Runbook" surfaces
+    //    its incoming backlink ("Auth Gateway") in `.links` AND spreads activation backwards.
+    let r_back = m.recall("asymmetric signing keys ninety days", &QueryOpts { k: 5, ..Default::default() });
+    let top_back = &r_back.items[0];
+    assert_eq!(top_back.title, "Key Rotation Runbook");
+    let backlinks: Vec<&str> = top_back.links.iter().map(|l| l.title.as_str()).collect();
+    assert!(backlinks.contains(&"Auth Gateway"), "incoming backlink missing from .links: {backlinks:?}");
+    let back_titles: Vec<&str> = r_back.items.iter().map(|it| it.title.as_str()).collect();
+    assert!(back_titles.contains(&"Auth Gateway"), "1-hop backlink spreading missing: {back_titles:?}");
+    assert!(back_titles.contains(&"Apollo Kickoff"), "2-hop backlink spreading missing: {back_titles:?}");
+
+    // 3. Forgetting the bridge ("Auth Gateway") detaches all graph edges cleanly without dangling links.
+    let bridge_id = r.items.iter().find(|it| it.title == "Auth Gateway").unwrap().id.clone();
+    m.forget(&bridge_id).unwrap();
+    let r_after = m.recall("asymmetric signing keys ninety days", &QueryOpts { k: 5, ..Default::default() });
+    assert!(
+        r_after.items[0].links.iter().all(|l| l.title != "Auth Gateway"),
+        "forgotten bridge must be detached from backlinks: {:?}",
+        r_after.items[0].links
+    );
+}
+
+#[test]
+fn note_lifecycle_transitions_are_explicit_across_slot_updates_and_forget() {
+    use chrono::TimeZone;
+    use tephro::{NoteLifecycle, Slot};
+
+    let mut m = Tephro::new(Box::new(HashEmbedder::new(128)), Config::default());
+    let day1 = chrono::Utc.with_ymd_and_hms(2026, 5, 1, 9, 0, 0).unwrap();
+    let day1_later = chrono::Utc.with_ymd_and_hms(2026, 5, 1, 14, 0, 0).unwrap();
+    let day2 = chrono::Utc.with_ymd_and_hms(2026, 5, 2, 9, 0, 0).unwrap();
+
+    let a = m
+        .remember(NewNote {
+            slot: Some(Slot { subject: "alex".into(), attribute: "city".into(), value: "Oslo".into() }),
+            created: Some(day1),
+            valid_from: Some(day1),
+            ..NewNote::new("Alex city", "Alex lives in Oslo.")
+        })
+        .unwrap()
+        .id;
+    assert_eq!(m.note(&a).unwrap().lifecycle(), NoteLifecycle::Active);
+
+    // Same-day conflicting slot value -> both become `Contradicted` (and stay current).
+    let b = m
+        .remember(NewNote {
+            slot: Some(Slot { subject: "alex".into(), attribute: "city".into(), value: "Bergen".into() }),
+            created: Some(day1_later),
+            valid_from: Some(day1_later),
+            ..NewNote::new("Alex city", "Alex lives in Bergen.")
+        })
+        .unwrap()
+        .id;
+    assert_eq!(m.note(&a).unwrap().lifecycle(), NoteLifecycle::Contradicted);
+    assert_eq!(m.note(&b).unwrap().lifecycle(), NoteLifecycle::Contradicted);
+    assert!(m.note(&a).unwrap().is_current());
+
+    // Later-day slot update supersedes both prior versions -> `Superseded`, new one `Active`.
+    let c = m
+        .remember(NewNote {
+            slot: Some(Slot { subject: "alex".into(), attribute: "city".into(), value: "Trondheim".into() }),
+            created: Some(day2),
+            valid_from: Some(day2),
+            ..NewNote::new("Alex city", "Alex moved to Trondheim.")
+        })
+        .unwrap()
+        .id;
+    assert_eq!(m.note(&a).unwrap().lifecycle(), NoteLifecycle::Superseded);
+    assert_eq!(m.note(&b).unwrap().lifecycle(), NoteLifecycle::Superseded);
+    assert_eq!(m.note(&c).unwrap().lifecycle(), NoteLifecycle::Active);
+    assert!(!m.note(&a).unwrap().is_current());
+
+    // Forgetting removes the note from live view; compact reclaims tombstoned slots cleanly.
+    m.forget(&a).unwrap();
+    assert!(m.note(&a).is_none());
+    assert!(m.compact().unwrap());
+    assert_eq!(m.note(&c).unwrap().lifecycle(), NoteLifecycle::Active);
 }

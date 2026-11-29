@@ -1,10 +1,10 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use mneme::{Config, HashEmbedder, Mneme, NewNote, QueryOpts, SyncReport};
+use tephro::{Config, HashEmbedder, Tephro, NewNote, QueryOpts, SyncReport};
 
-fn open(dir: &Path) -> Mneme {
-    Mneme::open(dir, Box::new(HashEmbedder::new(256)), Config::default()).unwrap()
+fn open(dir: &Path) -> Tephro {
+    Tephro::open(dir, Box::new(HashEmbedder::new(256)), Config::default()).unwrap()
 }
 
 fn note(dir: &Path, name: &str, id: &str, body: &str) {
@@ -12,7 +12,7 @@ fn note(dir: &Path, name: &str, id: &str, body: &str) {
     std::fs::write(dir.join("notes").join(name), format!("---\nid: {id}\ntype: fact\n---\n# {id}\n{body}\n")).unwrap();
 }
 
-fn top(m: &Mneme, q: &str) -> Option<String> {
+fn top(m: &Tephro, q: &str) -> Option<String> {
     m.explain_recall(q, &QueryOpts::default()).candidates.first().map(|c| c.id.clone())
 }
 
@@ -33,7 +33,7 @@ fn disk_contains(dir: &Path, needle: &str) -> bool {
 }
 
 /// Poll `sync` until `done` holds or two seconds pass; returns everything applied.
-fn sync_until(m: &mut Mneme, done: impl Fn(&SyncReport) -> bool) -> SyncReport {
+fn sync_until(m: &mut Tephro, done: impl Fn(&SyncReport) -> bool) -> SyncReport {
     let start = Instant::now();
     let mut all = SyncReport::default();
     while start.elapsed() < Duration::from_secs(2) {
@@ -76,7 +76,7 @@ fn snapshot_reuses_unchanged_files_and_sees_changes() {
     // The deleted note's text is scrubbed from both logs.
     assert!(!disk_contains(dir.path(), "Oat milk") && !disk_contains(dir.path(), "oat"));
     // The guitar version of b was replaced; its old text is gone from both logs too.
-    assert!(!disk_contains(&dir.path().join(".mneme"), "Guitar") && !disk_contains(&dir.path().join(".mneme"), "guitar lessons"));
+    assert!(!disk_contains(&dir.path().join(".tephro"), "Guitar") && !disk_contains(&dir.path().join(".tephro"), "guitar lessons"));
 }
 
 #[test]
@@ -99,11 +99,11 @@ fn index_snapshot_gives_identical_results() {
 fn old_whole_file_snapshot_is_replaced() {
     let dir = tempfile::tempdir().unwrap();
     note(dir.path(), "a.md", "a", "Hello.");
-    std::fs::create_dir_all(dir.path().join(".mneme")).unwrap();
-    std::fs::write(dir.path().join(".mneme/snapshot.bin"), b"MNSNAP1\nold format with OLDTEXT").unwrap();
+    std::fs::create_dir_all(dir.path().join(".tephro")).unwrap();
+    std::fs::write(dir.path().join(".tephro/snapshot.bin"), b"MNSNAP1\nold format with OLDTEXT").unwrap();
     let m = open(dir.path());
     assert_eq!(m.open_report().read, 1);
-    assert!(!dir.path().join(".mneme/snapshot.bin").exists());
+    assert!(!dir.path().join(".tephro/snapshot.bin").exists());
     assert!(!disk_contains(dir.path(), "OLDTEXT"));
 }
 
@@ -151,7 +151,7 @@ fn forget_removes_text_from_the_snapshot_and_index_logs() {
     note(dir.path(), "secret.md", "s", "My locker code is 4417.");
     note(dir.path(), "other.md", "o", "Weather was fine.");
     drop(open(dir.path())); // writes both logs (index on drop)
-    assert!(disk_contains(&dir.path().join(".mneme"), "4417"), "precondition: the logs hold the text");
+    assert!(disk_contains(&dir.path().join(".tephro"), "4417"), "precondition: the logs hold the text");
     let mut m = open(dir.path());
     assert_eq!(m.open_report().from_index, 2);
     let f = m.forget("s").unwrap();
@@ -169,10 +169,10 @@ fn forget_removes_text_from_the_snapshot_and_index_logs() {
 fn a_vault_can_only_be_open_once() {
     let dir = tempfile::tempdir().unwrap();
     let first = open(dir.path());
-    let second = Mneme::open(dir.path(), Box::new(HashEmbedder::new(256)), Config::default());
+    let second = Tephro::open(dir.path(), Box::new(HashEmbedder::new(256)), Config::default());
     assert!(second.err().unwrap().to_string().contains("already open"));
     drop(first);
-    assert!(Mneme::open(dir.path(), Box::new(HashEmbedder::new(256)), Config::default()).is_ok());
+    assert!(Tephro::open(dir.path(), Box::new(HashEmbedder::new(256)), Config::default()).is_ok());
 }
 
 #[test]

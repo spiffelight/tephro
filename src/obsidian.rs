@@ -1,6 +1,6 @@
 //! Obsidian vaults: detected by their `.obsidian/` folder, read without changing them.
 //!
-//! In an Obsidian vault Mneme indexes a cleaned copy of each note's text: `[[Target|shown]]`
+//! In an Obsidian vault Tephro indexes a cleaned copy of each note's text: `[[Target|shown]]`
 //! becomes the shown words, `![[photo.png]]` becomes "(image: photo)", so links and embeds
 //! help search instead of adding syntax noise. The link targets and embedded files are kept
 //! so results can tell the host model which notes a memory links to and which attachment

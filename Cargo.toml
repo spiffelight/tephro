@@ -1,9 +1,14 @@
 [package]
-name = "mneme"
-version = "0.1.0"
+name = "tephro"
+version = "0.2.0"
 edition = "2021"
-description = "Local memory layer that returns the memory the user means, or says it doesn't know"
+rust-version = "1.80"
+description = "Fast, local long-term memory for AI assistants, agents, and apps"
 license = "Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/spiffelight/tephro"
+keywords = ["memory", "rag", "embeddings", "mcp", "obsidian"]
+categories = ["database-implementations", "science", "text-processing"]
 
 [dependencies]
 anyhow = "1"

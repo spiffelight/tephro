@@ -1,4 +1,0 @@
-# Build for this machine's CPU so the scan kernels use AVX2/AVX-512 where available.
-# Remove this for portable release binaries.
-[build]
-rustflags = ["-C", "target-cpu=native"]

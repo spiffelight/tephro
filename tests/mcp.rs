@@ -1,4 +1,4 @@
-//! Drives the real `mneme-mcp` binary over stdio, the way an MCP client does.
+//! Drives the real `tephro-mcp` binary over stdio, the way an MCP client does.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -15,7 +15,7 @@ struct Server {
 
 impl Server {
     fn start(vault: &std::path::Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_mneme-mcp"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tephro-mcp"))
             .arg(vault)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -58,7 +58,7 @@ fn full_session_over_stdio() {
     let mut s = Server::start(dir.path());
 
     let init = s.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}));
-    assert_eq!(init["result"]["serverInfo"]["name"], "mneme");
+    assert_eq!(init["result"]["serverInfo"]["name"], "tephro");
     assert!(init["result"]["instructions"].as_str().unwrap().contains("exclude"));
     s.notify("notifications/initialized");
 
@@ -82,7 +82,7 @@ fn full_session_over_stdio() {
     let (r, err) = s.tool("feedback", json!({"turn_id": turn, "used": [id]}));
     assert!(!err && r["ok"] == true, "{r}");
 
-    // An edit made outside Mneme is visible on the next call.
+    // An edit made outside Tephro is visible on the next call.
     std::fs::write(dir.path().join("outside.md"), "---\nid: outside\n---\n# Outside\nZebra quartz lantern.\n").unwrap();
     let mut found = false;
     for _ in 0..40 {
@@ -96,7 +96,7 @@ fn full_session_over_stdio() {
     assert!(found, "external note not picked up");
 
     // A second server on the same vault is refused while this one runs.
-    let second = Command::new(env!("CARGO_BIN_EXE_mneme-mcp")).arg(dir.path()).stdin(Stdio::null()).stderr(Stdio::piped()).output().unwrap();
+    let second = Command::new(env!("CARGO_BIN_EXE_tephro-mcp")).arg(dir.path()).stdin(Stdio::null()).stderr(Stdio::piped()).output().unwrap();
     assert!(!second.status.success());
     assert!(String::from_utf8_lossy(&second.stderr).contains("already open"));
 
@@ -114,6 +114,6 @@ fn full_session_over_stdio() {
     let status = s.child.wait().unwrap();
     assert!(status.success());
     // After a clean exit the vault can be opened again.
-    let again = Command::new(env!("CARGO_BIN_EXE_mneme-mcp")).arg(dir.path()).stdin(Stdio::null()).output().unwrap();
+    let again = Command::new(env!("CARGO_BIN_EXE_tephro-mcp")).arg(dir.path()).stdin(Stdio::null()).output().unwrap();
     assert!(again.status.success());
 }

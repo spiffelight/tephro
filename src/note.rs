@@ -47,7 +47,7 @@ pub enum Source {
     Inferred,
     Companion,
     Imported,
-    /// A stretch of the chat log itself (`Mneme::log_turn`).
+    /// A stretch of the chat log itself (`Tephro::log_turn`).
     Transcript,
 }
 
@@ -94,6 +94,20 @@ impl TimeSpan {
     }
 }
 
+/// Explicit lifecycle state of a memory across writes, supersession, contradiction, and deletion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteLifecycle {
+    /// Current memory with no active contradiction.
+    Active,
+    /// Current memory that conflicts with another memory at the same time; both stay visible and flagged.
+    Contradicted,
+    /// Historical version closed by a newer memory (`valid_to` is set).
+    Superseded,
+    /// Tombstoned in-memory slot awaiting compaction (never returned by `Tephro::note`).
+    Deleted,
+}
+
 #[derive(Clone, Debug)]
 pub struct Note {
     pub id: String,
@@ -120,12 +134,12 @@ pub struct Note {
     pub body: String,
     /// Where the note lives in the vault, when it has a file.
     pub path: Option<PathBuf>,
-    /// Frontmatter keys Mneme doesn't use (Obsidian's `cssclasses`, `publish`, a user's
+    /// Frontmatter keys Tephro doesn't use (Obsidian's `cssclasses`, `publish`, a user's
     /// own fields), kept so rewriting a note never drops them.
     pub extra: Mapping,
 }
 
-/// Frontmatter keys Mneme reads itself; everything else goes to `Note::extra`.
+/// Frontmatter keys Tephro reads itself; everything else goes to `Note::extra`.
 const KNOWN_KEYS: [&str; 19] = [
     "id", "title", "type", "source", "confidence", "entities", "aliases", "slot", "event_time", "created", "valid_from",
     "valid_to", "supersedes", "superseded_by", "contradicts", "op_id", "about_turn", "tags", "path",
@@ -158,8 +172,18 @@ impl Note {
         }
     }
 
+    pub fn lifecycle(&self) -> NoteLifecycle {
+        if self.valid_to.is_some() {
+            NoteLifecycle::Superseded
+        } else if !self.contradicts.is_empty() {
+            NoteLifecycle::Contradicted
+        } else {
+            NoteLifecycle::Active
+        }
+    }
+
     pub fn is_current(&self) -> bool {
-        self.valid_to.is_none()
+        matches!(self.lifecycle(), NoteLifecycle::Active | NoteLifecycle::Contradicted)
     }
 
     /// The time a query's time span is compared against: when it happened, else when written.
@@ -328,7 +352,7 @@ pub fn title_of(m: &Mapping, body: &str, fallback: &str) -> String {
     fallback.to_string()
 }
 
-/// Parse a Mneme note. `fallback_id` is used when the frontmatter has no `id`.
+/// Parse a Tephro note. `fallback_id` is used when the frontmatter has no `id`.
 pub fn parse_note(text: &str, path: Option<&Path>, fallback_id: &str) -> Note {
     let (m, body) = split_frontmatter(text);
     let stem = path.and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();

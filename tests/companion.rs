@@ -1,11 +1,11 @@
 //! The companion-facing layer: chat-log memory and the JSON host operations.
 use chrono::{Duration, TimeZone, Utc};
-use mneme::api::call;
-use mneme::{Config, HashEmbedder, Mneme, QueryOpts, Role};
+use tephro::api::call;
+use tephro::{Config, HashEmbedder, Tephro, QueryOpts, Role};
 use serde_json::json;
 
-fn open(dir: &std::path::Path) -> Mneme {
-    let mut m = Mneme::open(dir, Box::new(HashEmbedder::new(256)), Config::default()).unwrap();
+fn open(dir: &std::path::Path) -> Tephro {
+    let mut m = Tephro::open(dir, Box::new(HashEmbedder::new(256)), Config::default()).unwrap();
     m.set_clock(|| Utc.with_ymd_and_hms(2026, 10, 24, 12, 0, 0).unwrap());
     m
 }
@@ -31,9 +31,9 @@ fn chat_turns_become_dated_transcript_memories() {
     assert!(n.body.starts_with("User: Turn 0"), "{}", n.body);
     assert!(n.path.as_ref().unwrap().starts_with(dir.path().join("chat")));
     // The tail is buffered on disk until the chunk fills or the store closes.
-    assert!(dir.path().join(".mneme/log-buffer.json").exists());
+    assert!(dir.path().join(".tephro/log-buffer.json").exists());
     drop(m);
-    assert!(!dir.path().join(".mneme/log-buffer.json").exists(), "flushed on close");
+    assert!(!dir.path().join(".tephro/log-buffer.json").exists(), "flushed on close");
     let m = open(dir.path());
     let r = m.recall("the windy lighthouse with Ines", &QueryOpts::default());
     assert!(r.items.iter().any(|it| written.contains(&it.id)), "{:?}", r.items.iter().map(|i| &i.title).collect::<Vec<_>>());
@@ -42,9 +42,9 @@ fn chat_turns_become_dated_transcript_memories() {
 #[test]
 fn a_buffer_left_by_a_crash_is_written_on_open() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join(".mneme")).unwrap();
+    std::fs::create_dir_all(dir.path().join(".tephro")).unwrap();
     std::fs::write(
-        dir.path().join(".mneme/log-buffer.json"),
+        dir.path().join(".tephro/log-buffer.json"),
         r#"{"c9": [{"role": "user", "text": "My bike got stolen outside the library.", "at": "2026-10-20T09:00:00Z"}]}"#,
     )
     .unwrap();

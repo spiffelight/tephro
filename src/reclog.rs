@@ -13,6 +13,24 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
 
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecordKind {
+    Scrubbed = 0,
+    Live = 1,
+}
+
+impl RecordKind {
+    #[inline]
+    fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0 => Some(Self::Scrubbed),
+            1 => Some(Self::Live),
+            _ => None,
+        }
+    }
+}
+
 pub struct RecordLog {
     path: PathBuf,
     magic: &'static [u8],
@@ -45,7 +63,7 @@ impl RecordLog {
             let u32_at = |i: usize| bytes.get(i..i + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap()));
             loop {
                 let start = i;
-                let Some(&kind) = bytes.get(i) else { break };
+                let Some(kind) = bytes.get(i).copied().and_then(RecordKind::from_byte) else { break };
                 let Some(kl) = u32_at(i + 1) else { break };
                 let k0 = i + 5;
                 let Some(key) = bytes.get(k0..k0 + kl as usize) else { break };
@@ -53,14 +71,17 @@ impl RecordLog {
                 let p0 = k0 + kl as usize + 4;
                 let Some(payload) = bytes.get(p0..p0 + pl as usize) else { break };
                 i = p0 + pl as usize;
-                if kind == 1 {
-                    let key = String::from_utf8_lossy(key).into_owned();
-                    if let Some((_, okl, opl)) = live.insert(key.clone(), (start as u64, kl, pl)) {
-                        dead += rec_len(okl, opl);
+                match kind {
+                    RecordKind::Live => {
+                        let key = String::from_utf8_lossy(key).into_owned();
+                        if let Some((_, okl, opl)) = live.insert(key.clone(), (start as u64, kl, pl)) {
+                            dead += rec_len(okl, opl);
+                        }
+                        payloads.insert(key, payload.to_vec());
                     }
-                    payloads.insert(key, payload.to_vec());
-                } else {
-                    dead += rec_len(kl, pl);
+                    RecordKind::Scrubbed => {
+                        dead += rec_len(kl, pl);
+                    }
                 }
             }
         }
@@ -80,10 +101,10 @@ impl RecordLog {
         let mut i = self.magic.len();
         let mut f = self.file.try_clone()?;
         while (i as u64) < self.end {
-            let kind = bytes[i];
+            let kind = RecordKind::from_byte(bytes[i]);
             let kl = u32::from_le_bytes(bytes[i + 1..i + 5].try_into().unwrap());
             let pl = u32::from_le_bytes(bytes[i + 5 + kl as usize..i + 9 + kl as usize].try_into().unwrap());
-            if kind == 1 {
+            if kind == Some(RecordKind::Live) {
                 let key = String::from_utf8_lossy(&bytes[i + 5..i + 5 + kl as usize]);
                 if self.live.get(key.as_ref()).is_some_and(|(off, _, _)| *off != i as u64) {
                     scrub_at(&mut f, i as u64, kl, pl)?;
@@ -118,7 +139,7 @@ impl RecordLog {
     /// Write or replace `key`. The previous version is scrubbed in place.
     pub fn put(&mut self, key: &str, payload: &[u8]) -> Result<()> {
         let mut rec = Vec::with_capacity(rec_len(key.len() as u32, payload.len() as u32) as usize);
-        rec.push(1);
+        rec.push(RecordKind::Live as u8);
         rec.extend_from_slice(&(key.len() as u32).to_le_bytes());
         rec.extend_from_slice(key.as_bytes());
         rec.extend_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -187,7 +208,7 @@ impl RecordLog {
 
 fn scrub_at(f: &mut std::fs::File, off: u64, kl: u32, pl: u32) -> Result<()> {
     f.seek(SeekFrom::Start(off))?;
-    f.write_all(&[0])?;
+    f.write_all(&[RecordKind::Scrubbed as u8])?;
     f.seek(SeekFrom::Start(off + 5))?;
     f.write_all(&vec![0; kl as usize])?;
     f.seek(SeekFrom::Start(off + 9 + kl as u64))?;

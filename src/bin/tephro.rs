@@ -7,32 +7,28 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Utc};
 use clap::{Parser, Subcommand};
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
-use mneme::decision::{self, DecisionParams, Example, NF, NN};
-use mneme::embed::fnv1a;
-use mneme::juliette::{self, Conversation};
-use mneme::{Config, Embedder, HashEmbedder, Mneme, NewNote, QueryOpts, Role, StaticEmbedder, Status};
+use tephro::decision::{self, DecisionParams, Example, NF, NN};
+use tephro::embed::fnv1a;
+use tephro::note::parse_time;
+use tephro::{api, Config, Embedder, HashEmbedder, Tephro, NewNote, Note, QueryOpts, Role, StaticEmbedder, Status, Turn};
 
 #[derive(Parser)]
-#[command(name = "mneme", about = "Mneme v1: local memory layer (read-only on Juliette data)")]
+#[command(name = "tephro", version, about = "Tephro CLI: inspect, query, benchmark, and evaluate local memory vaults")]
 struct Cli {
-    /// Model2Vec model directory; falls back to the hashing embedder when missing.
-    #[arg(long, global = true, default_value = "models/potion-base-8M")]
-    model: PathBuf,
-    /// Copy of Juliette's data.
-    #[arg(long, global = true, default_value = "datasets/juliette")]
-    juliette: PathBuf,
-    /// Decision parameters (JSON) to use instead of the defaults.
+    /// Embedding model directory (defaults to $TEPHRO_MODEL, ./models/potion-base-8M, or OS cache).
+    #[arg(long, global = true)]
+    model: Option<PathBuf>,
+    /// Decision parameters (JSON) to override vault/default parameters during evaluation.
     #[arg(long, global = true)]
     params: Option<PathBuf>,
-    /// Reshape Juliette's notes first (boilerplate out, chapters as documents, title names as aliases).
-    #[arg(long, global = true)]
-    restructure: bool,
-    /// A second, stronger embedder (e.g. models/all-MiniLM-L6-v2) that re-scores the deep pool.
+    /// Optional second, stronger embedder (e.g. models/all-MiniLM-L6-v2) that re-scores the deep pool.
     #[arg(long, global = true)]
     rerank: Option<PathBuf>,
     /// How many first-stage notes the reranker re-scores.
@@ -44,8 +40,7 @@ struct Cli {
     /// Notes scored by the decision (the candidate pool).
     #[arg(long, global = true, default_value_t = 30)]
     max_cands: usize,
-    /// Distractors for --pad: "recombine" (vault sentences, near-copies) or "chatter"
-    /// (assistant messages from the conversations, same domain but not memories).
+    /// Distractors for --pad: "recombine" (vault sentences) or "chatter" (assistant turns).
     #[arg(long, global = true, default_value = "recombine")]
     pad_mode: String,
     #[command(subcommand)]
@@ -54,88 +49,215 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Ask Juliette's memories a question (recall path) and print the JSON result.
-    Query { text: String },
-    /// Print every note: id, folder, created, title and a summary.
-    Catalog,
-    /// Export user turns with context and candidate notes, for labelling.
-    Turns {
-        #[arg(long, default_value = "datasets/juliette/work/turns.md")]
-        out: PathBuf,
+    /// Show vault statistics (notes, passages, vector bytes, quantization, aliases).
+    Stats { vault: PathBuf },
+    /// Search a vault with a query (`recall` path) and print JSON results.
+    Recall {
+        vault: PathBuf,
+        query: String,
+        #[arg(short, default_value_t = 8)]
+        k: usize,
     },
-    /// Label turns interactively (appends to the labels file).
-    Label {
-        #[arg(long, default_value = "datasets/juliette/labels.jsonl")]
-        labels: PathBuf,
+    /// Build the system-prompt memory block for a user message (`context` path).
+    Context {
+        vault: PathBuf,
+        message: String,
+        #[arg(long, default_value = "cli")]
+        conv: String,
+        #[arg(long, default_value = "full")]
+        mode: String,
     },
-    /// Evaluate the resolve path on labelled turns; optionally fit the decision.
-    Eval {
-        #[arg(long, default_value = "datasets/juliette/labels.jsonl")]
-        labels: PathBuf,
-        /// Fit with 5-fold cross-validation by conversation, then on all data.
+    /// Save a new memory note into a vault.
+    Remember {
+        vault: PathBuf,
+        title: String,
+        body: String,
+        #[arg(long = "type", default_value = "fact")]
+        note_type: String,
+    },
+    /// Read full Markdown text of one or more memory IDs.
+    Get {
+        vault: PathBuf,
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
+    /// Permanently forget a memory by ID across the vault, logs, and caches.
+    Forget { vault: PathBuf, id: String },
+    /// Import chat exports (ChatGPT/Claude `conversations.json`, OpenAI/ShareGPT JSON/JSONL)
+    /// or `.txt` / `.md` files and folders into a vault (idempotent on re-runs).
+    Import {
+        vault: PathBuf,
+        source: PathBuf,
         #[arg(long)]
-        fit: bool,
-        /// Where to save fitted parameters.
-        #[arg(long, default_value = "datasets/juliette/params.json")]
-        save: PathBuf,
-        /// Add this many distractor notes (sentences recombined from the vault) to test scale.
-        #[arg(long, default_value_t = 0)]
-        pad: usize,
+        user: Option<String>,
+        #[arg(long)]
+        assistant: Option<String>,
     },
-    /// Refit the decision of a Mneme vault from its feedback log.
+    /// Print every note in a vault: id, type, created, title, and snippet.
+    Catalog { vault: PathBuf },
+    /// For every note in a vault, list other notes `remember` would flag as `similar` (JSONL).
+    SimilarAudit { vault: PathBuf },
+    /// Refit the decision parameters of a vault from its feedback log.
     Refit {
         vault: PathBuf,
         #[arg(long, default_value_t = 50)]
         min_labels: usize,
     },
-    /// Startup cost: opening every note file vs one snapshot file vs a metadata-only walk.
-    StartupBench {
-        #[arg(long, value_delimiter = ',', default_value = "1000,10000,50000")]
-        sizes: Vec<usize>,
-        /// Scratch directory for the synthetic vaults.
-        #[arg(long)]
-        dir: PathBuf,
-    },
-    /// Time Mneme::open on a vault: without snapshot, with it, after one edit; plus the
-    /// delay from an external edit to `sync` applying it.
-    OpenBench {
+    /// Export user turns with context and candidate notes for human/LLM labelling.
+    Turns {
         vault: PathBuf,
+        #[arg(long)]
+        conversations: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
     },
-    /// E1 (d): export each labelled turn with v1's top-k candidates for an LLM to pick from.
+    /// Label conversation turns interactively against a vault (appends JSONL labels).
+    Label {
+        vault: PathBuf,
+        #[arg(long)]
+        conversations: PathBuf,
+        #[arg(long)]
+        labels: PathBuf,
+    },
+    /// Evaluate `resolve` on labelled conversation turns; optionally fit decision weights.
+    Eval {
+        vault: PathBuf,
+        #[arg(long)]
+        conversations: PathBuf,
+        #[arg(long)]
+        labels: PathBuf,
+        /// Fit with 5-fold cross-validation by conversation, then on all data.
+        #[arg(long)]
+        fit: bool,
+        /// Where to save fitted parameters when --fit is passed.
+        #[arg(long)]
+        save: Option<PathBuf>,
+        /// Add synthetic distractor notes to test scale.
+        #[arg(long, default_value_t = 0)]
+        pad: usize,
+    },
+    /// Export each labelled turn with top-k candidates for an LLM reranker experiment.
     ExportPick {
-        #[arg(long, default_value = "datasets/juliette/labels.jsonl")]
+        vault: PathBuf,
+        #[arg(long)]
+        conversations: PathBuf,
+        #[arg(long)]
         labels: PathBuf,
         #[arg(long)]
         out: PathBuf,
         #[arg(long, default_value_t = 20)]
         k: usize,
-        /// Conversation ids to leave out (comma-separated).
         #[arg(long, value_delimiter = ',')]
         skip_conv: Vec<String>,
     },
-    /// E1 (d): score an LLM's picks (JSONL {"msg_id", "pick": id or "none"}) against labels,
-    /// next to v1's own top-1 on the same turns.
+    /// Score an LLM's picks (`{"msg_id", "pick": id | "none"}`) against gold labels.
     ScorePick {
+        vault: PathBuf,
+        #[arg(long)]
+        conversations: PathBuf,
         #[arg(long)]
         labels: PathBuf,
         #[arg(long)]
         picks: PathBuf,
     },
-    /// Write Juliette's vault as a native Mneme vault (one Markdown note per memory, same ids),
-    /// for `mneme-mcp` and integration tests.
-    ImportVault {
+    /// Startup cost microbenchmark: per-file open vs sequential snapshot vs metadata walk.
+    StartupBench {
+        #[arg(long, value_delimiter = ',', default_value = "1000,10000,50000")]
+        sizes: Vec<usize>,
         #[arg(long)]
-        out: PathBuf,
+        dir: PathBuf,
     },
-    /// For every note, the other notes `remember` would list as `similar` (JSON lines).
-    SimilarAudit,
-    /// Latency benchmark on synthetic notes.
+    /// Time `Tephro::open` (cold, warm, single-file edit), `forget`, and file-watcher latency.
+    OpenBench { vault: PathBuf },
+    /// Recall and remember latency benchmark on synthetic vaults (1k, 10k, 100k notes).
     Bench {
         #[arg(long, value_delimiter = ',', default_value = "1000,10000,100000")]
         sizes: Vec<usize>,
         #[arg(long, default_value_t = 300)]
         queries: usize,
     },
+}
+
+#[derive(Deserialize)]
+struct RawMessage {
+    #[serde(default)]
+    id: Option<String>,
+    role: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    content: String,
+    #[serde(default)]
+    at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawConversation {
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    created: Option<String>,
+    #[serde(default)]
+    messages: Vec<RawMessage>,
+}
+
+#[derive(Clone, Debug)]
+struct Message {
+    id: String,
+    role: Role,
+    text: String,
+    at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Debug)]
+struct Conversation {
+    id: String,
+    title: String,
+    created: Option<DateTime<Utc>>,
+    messages: Vec<Message>,
+}
+
+impl Conversation {
+    fn turns_until(&self, i: usize) -> Vec<Turn> {
+        self.messages[..=i].iter().map(|m| Turn { role: m.role, text: m.text.clone() }).collect()
+    }
+}
+
+fn load_conversations(dir: &Path) -> Result<Vec<Conversation>> {
+    let mut out = Vec::new();
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .with_context(|| format!("reading conversations directory {}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    paths.sort();
+    for p in paths {
+        let raw: RawConversation =
+            serde_json::from_str(&std::fs::read_to_string(&p)?).with_context(|| format!("parsing {}", p.display()))?;
+        let messages = raw
+            .messages
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                let role = match m.role.as_str() {
+                    "user" => Role::User,
+                    "assistant" => Role::Assistant,
+                    _ => return None,
+                };
+                let text = if m.text.is_empty() { m.content } else { m.text };
+                Some(Message {
+                    id: m.id.unwrap_or_else(|| format!("{}#{i}", raw.id)),
+                    role,
+                    text,
+                    at: m.at.as_deref().and_then(parse_time),
+                })
+            })
+            .collect();
+        out.push(Conversation { id: raw.id, title: raw.title, created: raw.created.as_deref().and_then(parse_time), messages });
+    }
+    out.sort_by_key(|c| c.created);
+    Ok(out)
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -154,8 +276,7 @@ struct Label {
 
 type Cache = Arc<Mutex<HashMap<u64, Vec<f32>>>>;
 
-/// Disk-backed cache in front of a slow embedder, keyed by a hash of (kind, text).
-/// Re-running an evaluation then costs nothing for passages and turns seen before.
+/// Disk-backed cache in front of a slow embedder for offline evaluation runs.
 struct CachedEmbedder {
     inner: Box<dyn Embedder>,
     cache: Cache,
@@ -197,13 +318,13 @@ impl Embedder for CachedEmbedder {
     fn embed_queries(&self, texts: &[String]) -> Vec<Vec<f32>> {
         self.many(b"q:", texts, |t| self.inner.embed_queries(t))
     }
+    fn name(&self) -> String {
+        self.inner.name()
+    }
 }
 
-/// Open embedding caches of slow embedders; saved on exit. Eval tooling only: it works on
-/// the read-only Juliette copy, outside any vault, so `forget` does not apply to it.
 static CACHES: Mutex<Vec<(PathBuf, Cache)>> = Mutex::new(Vec::new());
 
-/// Binary cache file: repeated (u64 key, u32 dim, dim × f32), little-endian.
 fn load_cache(path: &Path) -> HashMap<u64, Vec<f32>> {
     let mut map = HashMap::new();
     let Ok(b) = std::fs::read(path) else { return map };
@@ -234,9 +355,8 @@ fn save_cache() {
     }
 }
 
-/// Pick the embedder from the model directory: Model2Vec static, a BERT-family
-/// transformer (bge, MiniLM), or the hashing fallback when nothing loads.
-fn embedder(model: &Path, cache_dir: &Path) -> Box<dyn Embedder> {
+fn embedder(explicit: Option<&Path>, cache_dir: &Path) -> Box<dyn Embedder> {
+    let model = api::resolve_model_dir(explicit);
     let kind = std::fs::read_to_string(model.join("config.json"))
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
@@ -248,10 +368,10 @@ fn embedder(model: &Path, cache_dir: &Path) -> Box<dyn Embedder> {
     }
     #[cfg(feature = "transformer")]
     if kind == "bert" {
-        match mneme::bert::TransformerEmbedder::load_auto(model) {
+        match tephro::bert::TransformerEmbedder::load_auto(&model) {
             Ok(e) => {
-                eprintln!("embedder: transformer from {}", model.display());
                 let name = model.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let _ = std::fs::create_dir_all(cache_dir);
                 let path = cache_dir.join(format!("embcache-{name}.bin"));
                 let cache: Cache = Arc::new(Mutex::new(load_cache(&path)));
                 CACHES.lock().unwrap().push((path, cache.clone()));
@@ -260,13 +380,10 @@ fn embedder(model: &Path, cache_dir: &Path) -> Box<dyn Embedder> {
             Err(err) => eprintln!("embedder: transformer failed to load ({err:#})"),
         }
     }
-    match StaticEmbedder::load(model) {
-        Ok(e) => {
-            eprintln!("embedder: Model2Vec from {}", model.display());
-            Box::new(e)
-        }
+    match StaticEmbedder::load(&model) {
+        Ok(e) => Box::new(e),
         Err(err) => {
-            eprintln!("embedder: hashing fallback ({err:#})");
+            eprintln!("embedder: no model at {} ({err:#}); using hashing fallback", model.display());
             Box::new(HashEmbedder::new(256))
         }
     }
@@ -279,25 +396,34 @@ fn load_params(path: &Option<PathBuf>) -> Result<DecisionParams> {
     }
 }
 
-fn open_juliette(cli: &Cli) -> Result<Mneme> {
-    open_juliette_padded(cli, 0)
+fn base_cfg(cli: &Cli) -> Result<Config> {
+    Ok(Config {
+        params: load_params(&cli.params)?,
+        scan_k: cli.scan_k,
+        max_candidates: cli.max_cands,
+        rerank_depth: cli.rerank_depth,
+        ..Config::default()
+    })
 }
 
-/// Distractor notes made by recombining sentences from the vault: lexically close to the
-/// real notes, dated a year before them, never the gold answer.
-fn distractors(notes: &[mneme::Note], n: usize) -> Vec<mneme::Note> {
+fn open_live_vault(cli: &Cli, vault: &Path) -> Result<Tephro> {
+    std::fs::create_dir_all(vault)?;
+    Tephro::open(vault, api::embedder(&api::resolve_model_dir(cli.model.as_deref())), base_cfg(cli)?)
+}
+
+fn distractors(notes: &[Note], n: usize) -> Vec<Note> {
     use unicode_segmentation::UnicodeSegmentation;
     let sentences: Vec<String> =
         notes.iter().flat_map(|x| x.body.unicode_sentences().map(str::trim).filter(|s| s.len() > 30).map(str::to_string).collect::<Vec<_>>()).collect();
-    if sentences.is_empty() {
+    if sentences.is_empty() || n == 0 {
         return Vec::new();
     }
     let mut rng = rand::rngs::StdRng::seed_from_u64(99);
-    let base = chrono::DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z").unwrap().with_timezone(&chrono::Utc);
+    let base = DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z").unwrap().with_timezone(&Utc);
     (0..n)
         .map(|i| {
             let body: Vec<&str> = (0..rng.gen_range(2..5)).map(|_| sentences[rng.gen_range(0..sentences.len())].as_str()).collect();
-            let mut d = mneme::Note::new(format!("pad-{i}"), mneme::text::snippet(body[0], 60), body.join(" "));
+            let mut d = Note::new(format!("pad-{i}"), tephro::text::snippet(body[0], 60), body.join(" "));
             d.created = Some(base + chrono::Duration::minutes(rng.gen_range(0..400_000)));
             d.tags.push("Padding".into());
             d
@@ -305,25 +431,22 @@ fn distractors(notes: &[mneme::Note], n: usize) -> Vec<mneme::Note> {
         .collect()
 }
 
-/// Distractors made from the assistant's own messages: same user, same topics and style,
-/// but conversation chatter rather than curated memories. Sentences are recombined across
-/// messages so no distractor reproduces a whole reply.
-fn chatter_distractors(convs: &[Conversation], n: usize) -> Vec<mneme::Note> {
+fn chatter_distractors(convs: &[Conversation], n: usize) -> Vec<Note> {
     use unicode_segmentation::UnicodeSegmentation;
     let sentences: Vec<String> = convs
         .iter()
         .flat_map(|c| c.messages.iter().filter(|m| m.role == Role::Assistant))
         .flat_map(|m| m.text.unicode_sentences().map(str::trim).filter(|s| s.len() > 30).map(str::to_string).collect::<Vec<_>>())
         .collect();
-    if sentences.is_empty() {
+    if sentences.is_empty() || n == 0 {
         return Vec::new();
     }
     let mut rng = rand::rngs::StdRng::seed_from_u64(7);
-    let base = chrono::DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z").unwrap().with_timezone(&chrono::Utc);
+    let base = DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z").unwrap().with_timezone(&Utc);
     (0..n)
         .map(|i| {
             let body: Vec<&str> = (0..rng.gen_range(2..5)).map(|_| sentences[rng.gen_range(0..sentences.len())].as_str()).collect();
-            let mut d = mneme::Note::new(format!("pad-{i}"), mneme::text::snippet(body[0], 60), body.join(" "));
+            let mut d = Note::new(format!("pad-{i}"), tephro::text::snippet(body[0], 60), body.join(" "));
             d.created = Some(base + chrono::Duration::minutes(rng.gen_range(0..400_000)));
             d.tags.push("Padding".into());
             d
@@ -331,93 +454,107 @@ fn chatter_distractors(convs: &[Conversation], n: usize) -> Vec<mneme::Note> {
         .collect()
 }
 
-fn open_juliette_padded(cli: &Cli, pad: usize) -> Result<Mneme> {
+/// Read-only in-memory open for offline evaluations (supports padding and optional reranker
+/// without mutating or locking the target vault directory).
+fn open_readonly_eval(cli: &Cli, vault: &Path, convs: Option<&[Conversation]>, pad: usize) -> Result<Tephro> {
     let t = Instant::now();
-    let mut notes = juliette::load_vault(&cli.juliette.join("vault"))?;
-    let extra = if cli.pad_mode == "chatter" {
-        chatter_distractors(&juliette::load_conversations(&cli.juliette.join("conversations"))?, pad)
-    } else {
-        distractors(&notes, pad)
-    };
-    notes.extend(extra);
-    if cli.restructure {
-        // MNEME_RESTRUCTURE picks parts for ablations, e.g. "boilerplate,aliases".
-        match std::env::var("MNEME_RESTRUCTURE") {
-            Ok(parts) => juliette::restructure_parts(&mut notes, &parts),
-            Err(_) => juliette::restructure(&mut notes),
-        }
+    let mut notes = tephro::memory::load_dir(vault).with_context(|| format!("loading notes from {}", vault.display()))?;
+    if pad > 0 {
+        let extra = match (cli.pad_mode.as_str(), convs) {
+            ("chatter", Some(cs)) => chatter_distractors(cs, pad),
+            _ => distractors(&notes, pad),
+        };
+        notes.extend(extra);
     }
-    let cfg = Config {
-        params: load_params(&cli.params)?,
-        scan_k: cli.scan_k,
-        max_candidates: cli.max_cands,
-        rerank_depth: cli.rerank_depth,
-        ..Config::default()
-    };
-    let work = cli.juliette.join("work");
-    let reranker = cli.rerank.as_ref().map(|r| embedder(r, &work));
-    let m = Mneme::from_notes_reranked(notes, embedder(&cli.model, &work), reranker, cfg);
+    let cache_dir = api::cache_dir().join("eval-cache");
+    let reranker = cli.rerank.as_ref().map(|r| embedder(Some(r.as_path()), &cache_dir));
+    let m = Tephro::from_notes_reranked(notes, embedder(cli.model.as_deref(), &cache_dir), reranker, base_cfg(cli)?);
     eprintln!("indexed {:?} in {:.0} ms", m.stats(), t.elapsed().as_secs_f64() * 1000.0);
     Ok(m)
-}
-
-fn folder(m: &Mneme, id: &str) -> String {
-    m.note(id).and_then(|n| n.tags.first().cloned()).unwrap_or_default()
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match &cli.cmd {
-        Cmd::Query { text } => {
-            let m = open_juliette(&cli)?;
-            let r = m.recall(text, &QueryOpts::default());
-            println!("{}", serde_json::to_string_pretty(&r)?);
+        Cmd::Stats { vault } => {
+            let m = open_live_vault(&cli, vault)?;
+            println!("{}", serde_json::to_string_pretty(&m.stats())?);
         }
-        Cmd::Catalog => {
-            let m = open_juliette(&cli)?;
+        Cmd::Recall { vault, query, k } => {
+            let mut m = open_live_vault(&cli, vault)?;
+            let v = api::call(&mut m, "recall", &json!({"query": query, "k": k}))?;
+            println!("{}", serde_json::to_string_pretty(&v)?);
+        }
+        Cmd::Context { vault, message, conv, mode } => {
+            let mut m = open_live_vault(&cli, vault)?;
+            let v = api::call(&mut m, "context", &json!({"conv": conv, "mode": mode, "turns": [{"role": "user", "text": message}]}))?;
+            println!("{}", v["block"].as_str().unwrap_or_default());
+        }
+        Cmd::Remember { vault, title, body, note_type } => {
+            let mut m = open_live_vault(&cli, vault)?;
+            let v = api::call(&mut m, "remember", &json!({"title": title, "body": body, "type": note_type}))?;
+            println!("{}", serde_json::to_string_pretty(&v)?);
+        }
+        Cmd::Get { vault, ids } => {
+            let mut m = open_live_vault(&cli, vault)?;
+            let v = api::call(&mut m, "get", &json!({"ids": ids}))?;
+            println!("{}", serde_json::to_string_pretty(&v)?);
+        }
+        Cmd::Forget { vault, id } => {
+            let mut m = open_live_vault(&cli, vault)?;
+            let v = api::call(&mut m, "forget", &json!({"id": id}))?;
+            println!("{}", serde_json::to_string_pretty(&v)?);
+        }
+        Cmd::Import { vault, source, user, assistant } => {
+            std::fs::create_dir_all(vault)?;
+            let mut cfg = base_cfg(&cli)?;
+            if let Some(u) = user {
+                cfg.log_user_name = u.clone();
+            }
+            if let Some(a) = assistant {
+                cfg.log_assistant_name = a.clone();
+            }
+            let mut m = Tephro::open(vault, api::embedder(&api::resolve_model_dir(cli.model.as_deref())), cfg)?;
+            let rep = tephro::import::import_path(&mut m, source)?;
+            m.checkpoint()?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+        }
+        Cmd::Catalog { vault } => {
+            let m = open_live_vault(&cli, vault)?;
             let mut notes: Vec<_> = m.notes().collect();
-            notes.sort_by_key(|n| (n.tags.first().cloned(), n.created));
+            notes.sort_by_key(|n| (n.note_type.as_str(), n.created));
             for n in notes {
                 println!(
                     "{} | {} | {} | {} | {}",
                     n.id,
-                    n.tags.first().map(String::as_str).unwrap_or(""),
+                    n.note_type.as_str(),
                     n.created.map(|c| c.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_else(|| "-".into()),
                     n.title,
-                    mneme::text::snippet(&n.body, 220)
+                    tephro::text::snippet(&n.body, 220)
                 );
             }
         }
-        Cmd::SimilarAudit => {
-            let m = open_juliette(&cli)?;
+        Cmd::SimilarAudit { vault } => {
+            let m = open_live_vault(&cli, vault)?;
             for n in m.notes() {
                 let sim: Vec<_> = m.similar(&format!("{}\n\n{}", n.title, n.body), 4).into_iter().filter(|s| s.id != n.id).take(3).collect();
-                println!("{}", serde_json::json!({"id": n.id, "title": n.title, "similar": sim}));
+                println!("{}", json!({"id": n.id, "title": n.title, "similar": sim}));
             }
         }
-        Cmd::ImportVault { out } => {
-            let mut notes = juliette::load_vault(&cli.juliette.join("vault"))?;
-            if cli.restructure {
-                juliette::restructure(&mut notes);
-            }
-            for n in &notes {
-                let dir = out.join(n.tags.first().map(String::as_str).unwrap_or("Notes"));
-                n.write_atomic(&dir.join(format!("{}.md", n.id)))?;
-            }
-            println!("wrote {} notes to {}", notes.len(), out.display());
-        }
-        Cmd::Turns { out } => export_turns(&cli, out)?,
-        Cmd::Label { labels } => label(&cli, labels)?,
-        Cmd::Eval { labels, fit, save, pad } => eval(&cli, labels, *fit, save, *pad)?,
         Cmd::Refit { vault, min_labels } => {
-            let mut m = Mneme::open(vault, embedder(&cli.model, &std::env::temp_dir()), Config::default())?;
+            let mut m = open_live_vault(&cli, vault)?;
             println!("{}", serde_json::to_string_pretty(&m.refit(*min_labels)?)?);
         }
+        Cmd::Turns { vault, conversations, out } => export_turns(&cli, vault, conversations, out)?,
+        Cmd::Label { vault, conversations, labels } => label(&cli, vault, conversations, labels)?,
+        Cmd::Eval { vault, conversations, labels, fit, save, pad } => eval(&cli, vault, conversations, labels, *fit, save.as_deref(), *pad)?,
+        Cmd::ExportPick { vault, conversations, labels, out, k, skip_conv } => {
+            export_pick(&cli, vault, conversations, labels, out, *k, skip_conv)?
+        }
+        Cmd::ScorePick { vault, conversations, labels, picks } => score_pick(&cli, vault, conversations, labels, picks)?,
         Cmd::Bench { sizes, queries } => bench(&cli, sizes, *queries)?,
         Cmd::StartupBench { sizes, dir } => startup_bench(sizes, dir)?,
         Cmd::OpenBench { vault } => open_bench(&cli, vault)?,
-        Cmd::ExportPick { labels, out, k, skip_conv } => export_pick(&cli, labels, out, *k, skip_conv)?,
-        Cmd::ScorePick { labels, picks } => score_pick(&cli, labels, picks)?,
     }
     save_cache();
     Ok(())
@@ -440,9 +577,9 @@ fn opts_at(c: &Conversation, mi: usize) -> QueryOpts {
     QueryOpts { now: at, as_of: at, ..Default::default() }
 }
 
-fn export_turns(cli: &Cli, out: &Path) -> Result<()> {
-    let m = open_juliette(cli)?;
-    let convs = juliette::load_conversations(&cli.juliette.join("conversations"))?;
+fn export_turns(cli: &Cli, vault: &Path, convs_dir: &Path, out: &Path) -> Result<()> {
+    let convs = load_conversations(convs_dir)?;
+    let m = open_readonly_eval(cli, vault, Some(&convs), 0)?;
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -455,11 +592,10 @@ fn export_turns(cli: &Cli, out: &Path) -> Result<()> {
         writeln!(f, "title: {}", c.title)?;
         for prev in c.messages[mi.saturating_sub(2)..*mi].iter() {
             let who = if prev.role == Role::User { "user" } else { "assistant" };
-            writeln!(f, "prev [{who}]: {}", mneme::text::snippet(&prev.text, 220))?;
+            writeln!(f, "prev [{who}]: {}", tephro::text::snippet(&prev.text, 220))?;
         }
-        writeln!(f, "USER: {}", mneme::text::snippet(&msg.text, 500))?;
+        writeln!(f, "USER: {}", tephro::text::snippet(&msg.text, 500))?;
         let ex = m.explain_resolve(&c.turns_until(*mi), &opts_at(c, *mi));
-        // Sorted by id, not by score, so the labeller doesn't see v1's ranking.
         let mut cands: Vec<_> = ex.candidates.iter().take(10).collect();
         cands.sort_by(|a, b| a.id.cmp(&b.id));
         let list: Vec<&str> = cands.iter().map(|c| c.id.as_str()).collect();
@@ -484,9 +620,9 @@ fn read_labels(path: &Path) -> Result<Vec<Label>> {
     Ok(out)
 }
 
-fn label(cli: &Cli, labels_path: &Path) -> Result<()> {
-    let m = open_juliette(cli)?;
-    let convs = juliette::load_conversations(&cli.juliette.join("conversations"))?;
+fn label(cli: &Cli, vault: &Path, convs_dir: &Path, labels_path: &Path) -> Result<()> {
+    let convs = load_conversations(convs_dir)?;
+    let m = open_readonly_eval(cli, vault, Some(&convs), 0)?;
     let done: HashSet<String> = read_labels(labels_path)?.into_iter().map(|l| l.msg_id).collect();
     let mut out = std::fs::OpenOptions::new().create(true).append(true).open(labels_path)?;
     let stdin = std::io::stdin();
@@ -501,16 +637,16 @@ fn label(cli: &Cli, labels_path: &Path) -> Result<()> {
         let opts = opts_at(c, mi);
         println!("\n=== {} ({}) ===", c.title, msg.at.map(|t| t.to_rfc3339()).unwrap_or_default());
         for prev in c.messages[mi.saturating_sub(3)..mi].iter() {
-            println!("  [{:?}] {}", prev.role, mneme::text::snippet(&prev.text, 300));
+            println!("  [{:?}] {}", prev.role, tephro::text::snippet(&prev.text, 300));
         }
-        println!("> USER: {}", mneme::text::snippet(&msg.text, 800));
+        println!("> USER: {}", tephro::text::snippet(&msg.text, 800));
         let ex = m.explain_resolve(&c.turns_until(mi), &opts);
         let mut pool: Vec<String> = ex.candidates.iter().take(10).map(|c| c.id.clone()).collect();
         pool.shuffle(&mut rand::rngs::StdRng::seed_from_u64(fnv1a(msg.id.as_bytes())));
         loop {
             for (i, id) in pool.iter().enumerate() {
                 let n = m.note(id).unwrap();
-                println!("  {i:>2}. [{}] {} — {}", folder(&m, id), n.title, mneme::text::snippet(&n.body, 140));
+                println!("  {i:>2}. [{}] {} — {}", n.note_type.as_str(), n.title, tephro::text::snippet(&n.body, 140));
             }
             print!("label> ");
             std::io::stdout().flush()?;
@@ -530,7 +666,7 @@ fn label(cli: &Cli, labels_path: &Path) -> Result<()> {
                 continue;
             } else if let Some(k) = line.strip_prefix("v ") {
                 if let Some(id) = k.trim().parse::<usize>().ok().and_then(|i| pool.get(i)) {
-                    println!("{}", mneme::text::snippet(&m.note(id).unwrap().body, 3000));
+                    println!("{}", tephro::text::snippet(&m.note(id).unwrap().body, 3000));
                 }
                 continue;
             }
@@ -561,8 +697,6 @@ fn label(cli: &Cli, labels_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// One labelled turn with v1's candidate features, so different decision parameters
-/// can be evaluated without re-running retrieval.
 #[derive(Clone)]
 struct Case {
     conv: String,
@@ -571,9 +705,7 @@ struct Case {
     gold_idx: Vec<usize>,
     gold_none: bool,
     gold_in_context: bool,
-    /// Re-search round in which the gold memory came first (0 = first answer).
     rounds: Option<u8>,
-    /// Best gold rank (notes) in the vector channel alone and in BM25 alone.
     channel: (Option<usize>, Option<usize>),
 }
 
@@ -598,8 +730,6 @@ fn metrics(cases: &[Case], p: &DecisionParams) -> Metrics {
     metrics_pairs(&pairs)
 }
 
-/// Metrics where each case may be scored with its own parameters (cross-validation).
-/// Calibration bins are pooled over all cases.
 fn metrics_pairs(cases: &[(&Case, &DecisionParams)]) -> Metrics {
     let mut m = Metrics { turns: cases.len(), ..Default::default() };
     let (mut r1, mut r5, mut pool, mut conf, mut amb, mut fi, mut missed, mut nc) = (0, 0, 0, 0, 0, 0, 0, 0);
@@ -652,8 +782,6 @@ fn metrics_pairs(cases: &[(&Case, &DecisionParams)]) -> Metrics {
     m
 }
 
-/// Area under the risk–coverage curve: answer the most confident turns first (top pick or
-/// NONE, whichever is likelier) and average the error rate over every coverage level.
 fn aurc(cases: &[(&Case, &DecisionParams)]) -> f32 {
     let mut scored: Vec<(f32, bool)> = cases
         .iter()
@@ -698,9 +826,9 @@ fn print_metrics(name: &str, m: &Metrics) {
     );
 }
 
-fn eval(cli: &Cli, labels_path: &Path, fit: bool, save: &Path, pad: usize) -> Result<()> {
-    let m = open_juliette_padded(cli, pad)?;
-    let convs = juliette::load_conversations(&cli.juliette.join("conversations"))?;
+fn eval(cli: &Cli, vault: &Path, convs_dir: &Path, labels_path: &Path, fit: bool, save: Option<&Path>, pad: usize) -> Result<()> {
+    let convs = load_conversations(convs_dir)?;
+    let m = open_readonly_eval(cli, vault, Some(&convs), pad)?;
     let labels = read_labels(labels_path)?;
     if labels.is_empty() {
         bail!("no labels in {}", labels_path.display());
@@ -725,13 +853,11 @@ fn eval(cli: &Cli, labels_path: &Path, fit: bool, save: &Path, pad: usize) -> Re
         let ex = m.explain_resolve(&turns, &opts);
         lat.push(t.elapsed().as_secs_f64() * 1e6);
         let gold: HashSet<&str> = l.referents.iter().map(String::as_str).collect();
-        // A referent written during this conversation is probably already in the host's context.
         let start = c.created.or(c.messages.first().and_then(|x| x.at));
         let gold_in_context = l.referents.iter().any(|id| match (m.note(id).and_then(|n| n.created), start) {
             (Some(cr), Some(s)) => cr >= s,
             _ => false,
         });
-        // Simulated host re-search: if the top item is wrong, exclude it and ask again (≤2 times).
         let mut rounds = None;
         if !gold.is_empty() {
             let mut exclude: Vec<String> = Vec::new();
@@ -766,25 +892,6 @@ fn eval(cli: &Cli, labels_path: &Path, fit: bool, save: &Path, pad: usize) -> Re
     lat.sort_by(f64::total_cmp);
     let pct = |q: f64| lat[((lat.len() as f64 - 1.0) * q) as usize];
     println!("resolve latency (incl. as_of masking): p50={:.0} µs p99={:.0} µs", pct(0.5), pct(0.99));
-    // Gold referents dated after their own turn: either the date is wrong or the label is.
-    let mut hidden_gold = Vec::new();
-    for l in &labels {
-        let Some(&(ci, mi)) = pos.get(l.msg_id.as_str()) else { continue };
-        let at = convs[ci].messages[mi].at;
-        for id in &l.referents {
-            if let (Some(n), Some(at)) = (m.note(id), at) {
-                if n.created.is_some_and(|c| c > at) {
-                    hidden_gold.push(format!("{} [{}] {}", id, n.tags.first().cloned().unwrap_or_default(), mneme::text::snippet(&n.title, 50)));
-                }
-            }
-        }
-    }
-    hidden_gold.sort();
-    hidden_gold.dedup();
-    println!("gold referents dated after their turn (hidden by as_of): {}", hidden_gold.len());
-    for h in hidden_gold.iter().take(12) {
-        println!("    {h}");
-    }
     let base = load_params(&cli.params)?;
     print_metrics("v1 (given params)", &metrics(&cases, &base));
     println!("AURC (given params; lower is better): {:.3}", aurc(&cases.iter().map(|c| (c, &base)).collect::<Vec<_>>()));
@@ -825,21 +932,14 @@ fn eval(cli: &Cli, labels_path: &Path, fit: bool, save: &Path, pad: usize) -> Re
                 decision::fit(&train, &base, 400, 0.05, 0.02)
             })
             .collect();
-        // Every case is scored with the parameters of the fold that held it out.
         let pairs: Vec<(&Case, &DecisionParams)> = cases.iter().map(|c| (c, &fold_params[fold_of(&c.conv)])).collect();
         print_metrics("v1 fitted (5-fold CV)", &metrics_pairs(&pairs));
         println!("AURC (fitted, CV): {:.3}", aurc(&pairs));
-        println!("threshold sweep (fitted, CV): confident threshold -> coverage / precision of confident / missed");
-        for t in [0.3f32, 0.4, 0.5, 0.6, 0.7, 0.8] {
-            let swept: Vec<DecisionParams> = fold_params.iter().map(|p| DecisionParams { confident: t, ..p.clone() }).collect();
-            let pairs: Vec<(&Case, &DecisionParams)> = cases.iter().map(|c| (c, &swept[fold_of(&c.conv)])).collect();
-            let m = metrics_pairs(&pairs);
-            let precision = if m.confident_rate > 0.0 { 1.0 - m.false_injection_rate / m.confident_rate } else { f32::NAN };
-            println!("  t={t:.1}  confident={:.3}  precision={:.3}  missed={:.3}", m.confident_rate, precision, m.missed_rate);
+        if let Some(save_path) = save {
+            let all = decision::fit(&examples(&cases.iter().collect::<Vec<_>>()), &base, 400, 0.05, 0.02);
+            std::fs::write(save_path, serde_json::to_string_pretty(&all)?)?;
+            println!("saved parameters fitted on all {} turns to {}", cases.len(), save_path.display());
         }
-        let all = decision::fit(&examples(&cases.iter().collect::<Vec<_>>()), &base, 400, 0.05, 0.02);
-        std::fs::write(save, serde_json::to_string_pretty(&all)?)?;
-        println!("saved parameters fitted on all {} turns to {}", cases.len(), save.display());
     }
     Ok(())
 }
@@ -856,7 +956,6 @@ const WORDS: &[&str] = &[
     "city", "paris", "berlin", "stockholm", "london", "river", "bridge", "museum", "history", "war", "peace", "story",
 ];
 
-/// Walk `root` and return (path, size, modified) for every `.md` file, without opening any.
 fn stat_walk(root: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
@@ -885,9 +984,9 @@ fn label_positions(convs: &[Conversation]) -> HashMap<String, (usize, usize)> {
     pos
 }
 
-fn export_pick(cli: &Cli, labels_path: &Path, out: &Path, k: usize, skip: &[String]) -> Result<()> {
-    let m = open_juliette(cli)?;
-    let convs = juliette::load_conversations(&cli.juliette.join("conversations"))?;
+fn export_pick(cli: &Cli, vault: &Path, convs_dir: &Path, labels_path: &Path, out: &Path, k: usize, skip: &[String]) -> Result<()> {
+    let convs = load_conversations(convs_dir)?;
+    let m = open_readonly_eval(cli, vault, Some(&convs), 0)?;
     let pos = label_positions(&convs);
     let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
     let mut n = 0;
@@ -900,13 +999,13 @@ fn export_pick(cli: &Cli, labels_path: &Path, out: &Path, k: usize, skip: &[Stri
         let ex = m.explain_resolve(&c.turns_until(mi), &opts_at(c, mi));
         writeln!(f, "### turn msg={}", l.msg_id)?;
         for prev in c.messages[mi.saturating_sub(2)..mi].iter() {
-            writeln!(f, "prev [{}]: {}", if prev.role == Role::User { "user" } else { "assistant" }, mneme::text::snippet(&prev.text, 220))?;
+            writeln!(f, "prev [{}]: {}", if prev.role == Role::User { "user" } else { "assistant" }, tephro::text::snippet(&prev.text, 220))?;
         }
-        writeln!(f, "USER: {}", mneme::text::snippet(&c.messages[mi].text, 500))?;
+        writeln!(f, "USER: {}", tephro::text::snippet(&c.messages[mi].text, 500))?;
         writeln!(f, "candidates:")?;
         for cand in ex.candidates.iter().take(k) {
             let note = m.note(&cand.id).unwrap();
-            writeln!(f, "- {} | {} | {}", cand.id, mneme::text::snippet(&note.title, 80), mneme::text::snippet(&note.body, 160))?;
+            writeln!(f, "- {} | {} | {}", cand.id, tephro::text::snippet(&note.title, 80), tephro::text::snippet(&note.body, 160))?;
         }
         writeln!(f)?;
         n += 1;
@@ -915,9 +1014,9 @@ fn export_pick(cli: &Cli, labels_path: &Path, out: &Path, k: usize, skip: &[Stri
     Ok(())
 }
 
-fn score_pick(cli: &Cli, labels_path: &Path, picks_path: &Path) -> Result<()> {
-    let m = open_juliette(cli)?;
-    let convs = juliette::load_conversations(&cli.juliette.join("conversations"))?;
+fn score_pick(cli: &Cli, vault: &Path, convs_dir: &Path, labels_path: &Path, picks_path: &Path) -> Result<()> {
+    let convs = load_conversations(convs_dir)?;
+    let m = open_readonly_eval(cli, vault, Some(&convs), 0)?;
     let pos = label_positions(&convs);
     let mut picks: HashMap<String, String> = HashMap::new();
     for line in std::fs::read_to_string(picks_path)?.lines() {
@@ -927,16 +1026,14 @@ fn score_pick(cli: &Cli, labels_path: &Path, picks_path: &Path) -> Result<()> {
             }
         }
     }
-    // (system, referent turns right at 1, none turns right, false injections) over the same turns.
     let (mut n_ref, mut n_none) = (0, 0);
-    let mut s = [[0usize; 3]; 3]; // rows: v1 top-1 forced, v1 decision (none-aware), llm
+    let mut s = [[0usize; 3]; 3];
     for l in read_labels(labels_path)? {
         let (Some(pick), Some(&(ci, mi))) = (picks.get(&l.msg_id), pos.get(&l.msg_id)) else { continue };
         let c = &convs[ci];
         let ex = m.explain_resolve(&c.turns_until(mi), &opts_at(c, mi));
         let gold: HashSet<&str> = l.referents.iter().map(String::as_str).collect();
         let top = ex.candidates.first().map(|x| x.id.as_str());
-        // What v1 actually hands over: the top item only when its status is `confident`.
         let v1_none = ex.recall.status != Status::Confident;
         let llm = if pick == "none" { None } else { Some(pick.as_str()) };
         let systems = [top, if v1_none { None } else { top }, llm];
@@ -968,11 +1065,11 @@ fn score_pick(cli: &Cli, labels_path: &Path, picks_path: &Path) -> Result<()> {
 
 fn open_bench(cli: &Cli, vault: &Path) -> Result<()> {
     for f in ["snapshot.bin", "snapshot.log", "index.log"] {
-        let _ = std::fs::remove_file(vault.join(".mneme").join(f));
+        let _ = std::fs::remove_file(vault.join(".tephro").join(f));
     }
-    let run = |label: &str| -> Result<Mneme> {
+    let run = |label: &str| -> Result<Tephro> {
         let t = Instant::now();
-        let mut m = Mneme::open(vault, embedder(&cli.model, &std::env::temp_dir()), Config::default())?;
+        let mut m = Tephro::open(vault, embedder(cli.model.as_deref(), &std::env::temp_dir()), Config::default())?;
         let open_ms = t.elapsed().as_secs_f64() * 1000.0;
         let r = m.open_report().clone();
         let c = m.checkpoint()?;
@@ -1051,11 +1148,9 @@ fn startup_bench(sizes: &[usize], dir: &Path) -> Result<()> {
                 std::fs::write(sub.join(format!("note-{i}.md")), md)?;
             }
         }
-        // (a) What `open` does today: walk, open and read every file, parse frontmatter.
         let t = Instant::now();
-        let notes = mneme::memory::load_dir(&vault)?;
+        let notes = tephro::memory::load_dir(&vault)?;
         let per_file = t.elapsed().as_secs_f64() * 1000.0;
-        // Snapshot: every file's bytes in one file, written once.
         let snap = dir.join(format!("snapshot-{n}.bin"));
         if !snap.exists() {
             let mut out = Vec::new();
@@ -1069,7 +1164,6 @@ fn startup_bench(sizes: &[usize], dir: &Path) -> Result<()> {
             }
             std::fs::write(&snap, out)?;
         }
-        // (b) One sequential read of the snapshot, then the same parsing.
         let t = Instant::now();
         let b = std::fs::read(&snap)?;
         let mut i = 0;
@@ -1081,20 +1175,17 @@ fn startup_bench(sizes: &[usize], dir: &Path) -> Result<()> {
             let cl = u32::from_le_bytes(b[i..i + 4].try_into()?) as usize;
             let text = std::str::from_utf8(&b[i + 4..i + 4 + cl])?;
             i += 4 + cl;
-            let _ = mneme::note::parse_note(text, Some(Path::new(path)), "x");
+            let _ = tephro::note::parse_note(text, Some(Path::new(path)), "x");
             parsed += 1;
         }
         let snapshot_ms = t.elapsed().as_secs_f64() * 1000.0;
-        // (c) Change detection without opening files: metadata-only walk (what a reconcile
-        // against a snapshot needs; a file watcher avoids even this after startup).
         let t = Instant::now();
         let stats = stat_walk(&vault);
         let stat_ms = t.elapsed().as_secs_f64() * 1000.0;
-        // (d) Parsing alone, from memory, to separate I/O from YAML cost.
         let texts: Vec<String> = stats.iter().take(n).map(|(p, _, _)| std::fs::read_to_string(p).unwrap_or_default()).collect();
         let t = Instant::now();
         for s in &texts {
-            let _ = mneme::note::parse_note(s, None, "x");
+            let _ = tephro::note::parse_note(s, None, "x");
         }
         let parse_ms = t.elapsed().as_secs_f64() * 1000.0;
         println!(
@@ -1116,12 +1207,11 @@ fn bench(cli: &Cli, sizes: &[usize], queries: usize) -> Result<()> {
             })
             .collect();
         let t = Instant::now();
-        let mut m = Mneme::new(embedder(&cli.model, &std::env::temp_dir()), Config::default());
+        let mut m = Tephro::new(embedder(cli.model.as_deref(), &std::env::temp_dir()), Config::default());
         for (i, body) in texts.iter().enumerate() {
             m.remember(NewNote::new(format!("note {i}"), body.clone()))?;
         }
         let build_ms = t.elapsed().as_secs_f64() * 1000.0;
-        // Write latency on the full index: unslotted notes (similar + near-duplicate scan) and slot facts.
         let mut wr: Vec<f64> = Vec::new();
         let mut ws: Vec<f64> = Vec::new();
         for i in 0..200 {
@@ -1129,7 +1219,7 @@ fn bench(cli: &Cli, sizes: &[usize], queries: usize) -> Result<()> {
             let t = Instant::now();
             m.remember(NewNote::new(format!("write {i}"), body))?;
             wr.push(t.elapsed().as_secs_f64() * 1e6);
-            let slot = mneme::Slot { subject: format!("person {}", i % 50), attribute: "city".into(), value: format!("city {i}") };
+            let slot = tephro::Slot { subject: format!("person {}", i % 50), attribute: "city".into(), value: format!("city {i}") };
             let t = Instant::now();
             m.remember(NewNote { slot: Some(slot), ..NewNote::new(format!("slot {i}"), format!("lives in city {i}")) })?;
             ws.push(t.elapsed().as_secs_f64() * 1e6);

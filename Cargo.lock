@@ -981,31 +981,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mneme"
-version = "0.1.0"
-dependencies = [
- "aho-corasick",
- "anyhow",
- "candle-core",
- "candle-nn",
- "candle-transformers",
- "chrono",
- "clap",
- "notify",
- "rand 0.8.8",
- "rayon",
- "regex",
- "serde",
- "serde_json",
- "serde_yaml",
- "tempfile",
- "tiny_http",
- "ulid",
- "unicode-normalization",
- "unicode-segmentation",
-]
-
-[[package]]
 name = "monostate"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1582,6 +1557,31 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tephro"
+version = "0.2.0"
+dependencies = [
+ "aho-corasick",
+ "anyhow",
+ "candle-core",
+ "candle-nn",
+ "candle-transformers",
+ "chrono",
+ "clap",
+ "notify",
+ "rand 0.8.8",
+ "rayon",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
+ "tiny_http",
+ "ulid",
+ "unicode-normalization",
+ "unicode-segmentation",
 ]
 
 [[package]]

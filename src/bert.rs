@@ -26,6 +26,7 @@ pub struct TransformerEmbedder {
     dim: usize,
     pooling: Pooling,
     query_prefix: String,
+    label: String,
     cls: u32,
     sep: u32,
     max_len: usize,
@@ -43,6 +44,11 @@ impl TransformerEmbedder {
         let dim = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(dir.join("config.json"))?)?["hidden_size"]
             .as_u64()
             .context("hidden_size")? as usize;
+        let base = dir
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "bert".into());
         Ok(Self {
             cls: wp.id("[CLS]").context("[CLS] missing")?,
             sep: wp.id("[SEP]").context("[SEP] missing")?,
@@ -52,6 +58,7 @@ impl TransformerEmbedder {
             dim,
             pooling,
             query_prefix: query_prefix.to_string(),
+            label: format!("bert-{base}-{dim}-{pooling:?}"),
             max_len: 512,
             batch: 16,
         })
@@ -149,6 +156,6 @@ impl Embedder for TransformerEmbedder {
     }
 
     fn name(&self) -> String {
-        format!("bert-{}-{:?}", self.dim, self.pooling)
+        self.label.clone()
     }
 }

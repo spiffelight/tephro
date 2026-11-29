@@ -1,7 +1,7 @@
-//! Mneme as an MCP server over stdio (newline-delimited JSON-RPC 2.0).
+//! Tephro as an MCP server over stdio (newline-delimited JSON-RPC 2.0).
 //!
-//! Usage: mneme-mcp <vault-dir> [--model <model-dir>]
-//! Tools: recall, resolve, get, remember, forget, feedback (see `mneme::api`).
+//! Usage: tephro-mcp <vault-dir> [--model <model-dir>] [--user-name <name>] [--assistant-name <name>]
+//! Tools: recall, resolve, get, remember, forget, feedback (see `tephro::api`).
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -9,38 +9,40 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
-use mneme::api::{self, INSTRUCTIONS};
-use mneme::{Config, Mneme};
+use tephro::api::{self, INSTRUCTIONS};
+use tephro::{Config, Tephro};
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mut vault = None;
     let mut model = None;
+    let mut user_name = String::from("User");
+    let mut assistant_name = String::from("Assistant");
     while let Some(a) = args.next() {
-        if a == "--model" {
-            model = args.next().map(PathBuf::from);
-        } else {
-            vault = Some(PathBuf::from(a));
+        match a.as_str() {
+            "--model" => model = args.next().map(PathBuf::from),
+            "--user-name" => user_name = args.next().context("--user-name needs a value")?,
+            "--assistant-name" => assistant_name = args.next().context("--assistant-name needs a value")?,
+            _ => vault = Some(PathBuf::from(a)),
         }
     }
-    let vault = vault.context("usage: mneme-mcp <vault-dir> [--model <dir>]")?;
+    let vault = vault.context("usage: tephro-mcp <vault-dir> [--model <dir>] [--user-name <name>] [--assistant-name <name>]")?;
     std::fs::create_dir_all(&vault)?;
-    let model = model.unwrap_or_else(|| PathBuf::from("models/potion-base-8M"));
-    let mut m = Mneme::open(&vault, api::embedder(&model), Config::default())?;
-    eprintln!("mneme-mcp: {:?} {:?}", m.stats(), m.open_report());
-    // Pick up edits made in an editor (Obsidian, sync tools) while the server runs.
+    let model = api::resolve_model_dir(model.as_deref());
+    let cfg = Config { log_user_name: user_name, log_assistant_name: assistant_name, ..Config::default() };
+    let mut m = Tephro::open(&vault, api::embedder(&model), cfg)?;
+    eprintln!("tephro-mcp: {:?} {:?}", m.stats(), m.open_report());
     if let Err(e) = m.watch() {
-        eprintln!("mneme-mcp: file watching unavailable ({e:#}); restart to see external edits");
+        eprintln!("tephro-mcp: file watching unavailable ({e:#}); restart to see external edits");
     }
 
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     let mut calls = 0u32;
     for line in stdin.lock().lines() {
-        // Persist index records and fsync the logs every 20 calls (and on exit, via drop).
         if calls > 0 && calls % 20 == 0 {
             if let Err(e) = m.checkpoint() {
-                eprintln!("mneme-mcp: checkpoint failed ({e:#})");
+                eprintln!("tephro-mcp: checkpoint failed ({e:#})");
             }
         }
         calls += 1;
@@ -60,14 +62,14 @@ fn main() -> Result<()> {
             "initialize" => Some(Ok(json!({
                 "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "mneme", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": "tephro", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": INSTRUCTIONS
             }))),
             "tools/list" => Some(Ok(json!({"tools": api::tools()}))),
             "tools/call" => {
                 match m.sync() {
-                    Ok(r) if !r.is_empty() => eprintln!("mneme-mcp: synced external edits {r:?}"),
-                    Err(e) => eprintln!("mneme-mcp: sync failed ({e:#})"),
+                    Ok(r) if !r.is_empty() => eprintln!("tephro-mcp: synced external edits {r:?}"),
+                    Err(e) => eprintln!("tephro-mcp: sync failed ({e:#})"),
                     _ => {}
                 }
                 let name = req["params"]["name"].as_str().unwrap_or_default();
@@ -78,7 +80,7 @@ fn main() -> Result<()> {
                 }))
             }
             "ping" => Some(Ok(json!({}))),
-            _ if id.is_none() => None, // notifications (e.g. notifications/initialized)
+            _ if id.is_none() => None,
             other => Some(Err(other.to_string())),
         };
         if let (Some(id), Some(res)) = (id, result) {

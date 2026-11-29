@@ -1,4 +1,4 @@
-//! Derived data kept next to the vault in `<vault>/.mneme/`: the feedback log, the
+//! Derived data kept next to the vault in `<vault>/.tephro/`: the feedback log, the
 //! passage-vector cache for slow embedders, and fitted decision parameters. Every record
 //! names the memories it derives from, so `forget` can purge it (lineage).
 
@@ -108,8 +108,8 @@ pub struct SnapEntry {
     pub bytes: Vec<u8>,
 }
 
-const SNAP_MAGIC: &[u8] = b"MNSNAP2\n";
-const INDEX_MAGIC: &[u8] = b"MNINDEX1\n";
+const SNAP_MAGIC: &[u8] = b"TPSNAP2\n";
+const INDEX_MAGIC: &[u8] = b"TPINDEX1\n";
 
 fn with_log<T>(slot: &Mutex<Option<RecordLog>>, f: impl FnOnce(&mut RecordLog) -> Result<T>) -> Result<T> {
     match slot.lock().unwrap().as_mut() {
@@ -138,7 +138,7 @@ fn write_lines<T: Serialize>(path: &Path, rows: &[T]) -> Result<()> {
 
 impl Store {
     pub fn open(vault: &Path) -> Result<Self> {
-        let dir = vault.join(".mneme");
+        let dir = vault.join(".tephro");
         std::fs::create_dir_all(&dir)?;
         // An OS file lock (released automatically if the process dies), so a second
         // process fails cleanly instead of corrupting the logs.

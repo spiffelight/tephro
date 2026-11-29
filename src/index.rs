@@ -89,6 +89,9 @@ impl TopK {
 
     #[inline]
     pub fn push(&mut self, score: f32, row: u32) {
+        if self.k == 0 {
+            return;
+        }
         if self.heap.len() < self.k {
             self.heap.push(Reverse(Scored(score, row)));
         } else if let Some(Reverse(min)) = self.heap.peek() {
@@ -96,6 +99,15 @@ impl TopK {
                 self.heap.pop();
                 self.heap.push(Reverse(Scored(score, row)));
             }
+        }
+    }
+
+    #[inline]
+    pub fn threshold(&self) -> f32 {
+        if self.heap.len() < self.k || self.k == 0 {
+            0.0
+        } else {
+            self.heap.peek().map_or(0.0, |Reverse(s)| s.0)
         }
     }
 
@@ -144,7 +156,7 @@ pub struct VecIndex {
     rows: usize,
     store: Store,
     int8_threshold: usize,
-    /// Running sum and count of live rows, for `mean`.
+    /// Running sum and count of live rows, for `mean` and anisotropic query centering.
     sum: Vec<f64>,
     live: usize,
 }
@@ -276,6 +288,34 @@ impl VecIndex {
         (self.sum.iter().map(|s| (s / n) as f32).collect(), self.live)
     }
 
+    /// Shrinkage-weighted effective corpus mean (`0` below 20 live rows, ramping smoothly
+    /// via `live / (live + 40)` so tiny vaults aren't distorted while medium/large vaults
+    /// have their shared house-style / repeated-speaker cone projected out).
+    pub fn effective_mean(&self) -> Option<Vec<f32>> {
+        if self.live < 20 {
+            return None;
+        }
+        let (mut mu, live) = self.mean();
+        let w = live as f32 / (live as f32 + 40.0);
+        for m in &mut mu {
+            *m *= w;
+        }
+        Some(mu)
+    }
+
+    /// Center a query vector against the corpus mean ("All-but-the-Top" common-mode removal)
+    /// and re-normalize so single-pass `scan` suppresses ubiquitous vault chatter at zero
+    /// extra scan bandwidth.
+    pub fn center_query(&self, q: &[f32]) -> Vec<f32> {
+        let Some(mu) = self.effective_mean() else { return q.to_vec() };
+        if q.iter().all(|x| *x == 0.0) {
+            return q.to_vec();
+        }
+        let mut cq: Vec<f32> = q.iter().zip(&mu).map(|(a, m)| a - m).collect();
+        crate::embed::l2_normalize(&mut cq);
+        cq
+    }
+
     pub fn dim(&self) -> usize {
         self.dim
     }
@@ -357,6 +397,28 @@ impl VecIndex {
         }
     }
 
+    /// Centered cosine similarity `(x - μ_eff) · (q - μ_eff) / (||x - μ_eff|| ||q - μ_eff||)`
+    /// for one row; falls back to `score_row` on small vaults (`live < 20`).
+    pub fn score_row_centered(&self, q: &[f32], row: usize) -> f32 {
+        let Some(mu) = self.effective_mean() else { return self.score_row(q, row) };
+        let mut cq: Vec<f32> = q.iter().zip(&mu).map(|(a, m)| a - m).collect();
+        let qn = cq.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if qn < 1e-9 {
+            return 0.0;
+        }
+        for v in &mut cq {
+            *v /= qn;
+        }
+        let xr = self.row_f32(row);
+        let (mut dot, mut rn2) = (0.0f32, 0.0f32);
+        for j in 0..self.dim {
+            let xc = xr[j] - mu[j];
+            dot += xc * cq[j];
+            rn2 += xc * xc;
+        }
+        if rn2 < 1e-18 { 0.0 } else { dot / rn2.sqrt() }
+    }
+
     /// Exact scan over all rows not set in `mask`.
     pub fn scan(&self, q: &[f32], k: usize, mask: &Bits) -> Scan {
         match &self.store {
@@ -368,7 +430,6 @@ impl VecIndex {
                 let p = qz.prep(q);
                 let dim = self.dim;
                 let mut s = self.scan_with(|r| p.base + p.factor * dot_i8(&p.w, qz.row(r, dim)) as f32, k, mask);
-                // Re-score the shortlist from decoded rows, closer to the f32 value.
                 for (row, score) in s.top.iter_mut() {
                     *score = qz.dot_decoded(q, *row as usize, dim);
                 }
@@ -376,6 +437,31 @@ impl VecIndex {
                 s
             }
         }
+    }
+
+    /// Anisotropy-corrected scan: scans with the mean-centered unit query at 1x memory
+    /// bandwidth (suppressing common-mode speaker/style background), then re-scores the
+    /// shortlist with exact doubly-centered cosine.
+    pub fn scan_centered(&self, q: &[f32], k: usize, mask: &Bits) -> Scan {
+        let Some(mu) = self.effective_mean() else { return self.scan(q, k, mask) };
+        if q.iter().all(|x| *x == 0.0) {
+            return self.scan(q, k, mask);
+        }
+        let mut cq: Vec<f32> = q.iter().zip(&mu).map(|(a, m)| a - m).collect();
+        crate::embed::l2_normalize(&mut cq);
+        let mut s = self.scan(&cq, k, mask);
+        for (row, score) in s.top.iter_mut() {
+            let xr = self.row_f32(*row as usize);
+            let (mut dot, mut rn2) = (0.0f32, 0.0f32);
+            for j in 0..self.dim {
+                let xc = xr[j] - mu[j];
+                dot += xc * cq[j];
+                rn2 += xc * xc;
+            }
+            *score = if rn2 < 1e-18 { 0.0 } else { dot / rn2.sqrt() };
+        }
+        s.top.sort_by(|a, b| b.1.total_cmp(&a.1));
+        s
     }
 
     fn scan_with<F: Fn(usize) -> f32 + Sync>(&self, f: F, k: usize, mask: &Bits) -> Scan {
@@ -440,6 +526,34 @@ mod tests {
             let s = idx.scan(&rows[1234], 5, &mask);
             assert!(s.top.iter().all(|(r, _)| *r != 1234));
         }
+    }
+
+    #[test]
+    fn centered_scan_suppresses_anisotropic_background_cone() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(19);
+        let dim = 64;
+        // Strong shared background direction (e.g. repeated speaker names / house style).
+        let mut bg = vec![0.0f32; dim];
+        bg[0] = 1.0;
+        let mut idx = VecIndex::new(dim, usize::MAX);
+        let mut mask = Bits::default();
+        let mut signal = vec![0.0f32; dim];
+        signal[1] = 1.0;
+
+        // 200 distractor rows heavily aligned with `bg` plus random noise.
+        for i in 0..200 {
+            let noise = random_unit(&mut rng, dim);
+            let mut v: Vec<f32> = (0..dim).map(|j| 2.5 * bg[j] + (if i == 77 { 0.8 * signal[j] } else { 0.4 * noise[j] })).collect();
+            crate::embed::l2_normalize(&mut v);
+            idx.push(&v);
+            mask.push(false);
+        }
+        // Query also carries heavy `bg` chatter plus a weak `signal` cue.
+        let mut q: Vec<f32> = (0..dim).map(|j| 2.0 * bg[j] + 0.5 * signal[j]).collect();
+        crate::embed::l2_normalize(&mut q);
+
+        let centered = idx.scan_centered(&q, 5, &mask);
+        assert_eq!(centered.top[0].0, 77, "centered scan recovers the true signal row out of the shared cone");
     }
 
     #[test]

@@ -1,43 +1,135 @@
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 use crate::index::{Bits, TopK};
+use crate::text;
 
 const K1: f32 = 1.2;
 const B: f32 = 0.75;
+/// Posting-block granularity for Block-Max upper-bound pruning.
+const BM_BLOCK: usize = 128;
+/// Relative BM25 weight when matching via morphological `~stem` fallback rather than exact surface word.
+const STEM_WEIGHT: f32 = 0.78;
 
 /// (term, count) pairs for a passage's words, in first-seen order.
 pub fn term_counts(words: &[String]) -> Vec<(String, u16)> {
-    let mut idx: HashMap<&str, usize> = HashMap::new();
+    term_counts_with_stems(words, false)
+}
+
+/// (term, count) pairs for a passage's words; when `include_stems` is true, also emits
+/// `"~" + stem(w)` entries for words whose stem differs from the surface form.
+pub fn term_counts_with_stems(words: &[String], include_stems: bool) -> Vec<(String, u16)> {
+    let mut idx: HashMap<String, usize> = HashMap::new();
     let mut out: Vec<(String, u16)> = Vec::new();
+    let mut bump = |tok: String| match idx.get(&tok) {
+        Some(&i) => out[i].1 = out[i].1.saturating_add(1),
+        None => {
+            idx.insert(tok.clone(), out.len());
+            out.push((tok, 1));
+        }
+    };
     for w in words {
-        match idx.get(w.as_str()) {
-            Some(&i) => out[i].1 = out[i].1.saturating_add(1),
-            None => {
-                idx.insert(w.as_str(), out.len());
-                out.push((w.clone(), 1));
+        bump(w.clone());
+        if include_stems {
+            let st = text::stem(w);
+            if st != *w {
+                bump(format!("~{st}"));
             }
         }
     }
     out
 }
 
-/// In-memory BM25 over passages, with a dense score accumulator per query.
+/// Extract `(surface_token_count, term_counts)` for a raw passage string: when `include_stems`
+/// is true, also indexes joined hyphenated compounds (`de-stress` -> `destress`) and `~stem`
+/// variants without inflating the passage's `doc_len` token count.
+pub fn passage_term_counts(passage: &str, include_stems: bool) -> (u32, Vec<(String, u16)>) {
+    let mut words = text::words(passage);
+    let doc_tokens = words.len() as u32;
+    if include_stems {
+        words.extend(text::hyphen_compounds(passage));
+    }
+    (doc_tokens, term_counts_with_stems(&words, include_stems))
+}
+
+/// Per-block summary (`max_tf`, `min_doc_len`) for exact Block-Max upper bounds.
+#[derive(Clone, Copy, Debug, Default)]
+struct BlockSummary {
+    max_tf: u16,
+    min_dl: u32,
+}
+
+/// Reusable generation-stamped sparse accumulator scratchpad: zero heap allocations and
+/// zero full-vault `memset`s per query.
 #[derive(Default)]
+struct Scratch {
+    gen: u32,
+    word_gen: u32,
+    /// Per row: `(last_gen, partial_score)`.
+    acc: Vec<(u32, f32)>,
+    /// Per row: `word_gen` when matched by the exact surface form of the current query word,
+    /// preventing `~stem` from double-counting exact matches.
+    exact_hit: Vec<u32>,
+    /// Per 128-row doc-id range: `last_gen` when any row in that range was touched.
+    doc_block_gen: Vec<u32>,
+    touched: Vec<u32>,
+}
+
+/// In-memory BM25 over passages with generation-stamped sparse accumulators, exact
+/// Block-Max upper-bound pruning, and optional dual exact+stemmed matching.
 pub struct Bm25 {
     terms: HashMap<String, u32>,
     postings: Vec<Vec<(u32, u16)>>,
+    blocks: Vec<Vec<BlockSummary>>,
+    term_max_tf: Vec<u16>,
+    term_min_dl: Vec<u32>,
     doc_len: Vec<u32>,
     total_len: u64,
+    scratch: Mutex<Scratch>,
+}
+
+impl Default for Bm25 {
+    fn default() -> Self {
+        Self {
+            terms: HashMap::new(),
+            postings: Vec::new(),
+            blocks: Vec::new(),
+            term_max_tf: Vec::new(),
+            term_min_dl: Vec::new(),
+            doc_len: Vec::new(),
+            total_len: 0,
+            scratch: Mutex::new(Scratch::default()),
+        }
+    }
+}
+
+#[inline]
+fn bm25_tf_norm(tf: f32, dl: f32, avg: f32) -> f32 {
+    if avg <= 0.0 {
+        return 0.0;
+    }
+    tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * dl / avg))
 }
 
 impl Bm25 {
-    /// Add the next row. Rows must be added in order.
+    /// Add the next row (exact tokens only). Rows must be added in order.
     pub fn add(&mut self, row: u32, words: &[String]) {
-        let counts = term_counts(words);
+        self.add_with_stems(row, words, false);
+    }
+
+    /// Add the next row, optionally indexing morphological `~stem` tokens alongside surface words.
+    pub fn add_with_stems(&mut self, row: u32, words: &[String], include_stems: bool) {
+        let counts = term_counts_with_stems(words, include_stems);
         self.add_counts(row, &counts, words.len() as u32);
     }
 
-    /// Add the next row from precomputed (term, count) pairs and its token count.
+    /// Add the next row directly from raw passage text (indexes hyphen compounds + stems when enabled).
+    pub fn add_passage(&mut self, row: u32, passage: &str, include_stems: bool) {
+        let (tokens, counts) = passage_term_counts(passage, include_stems);
+        self.add_counts(row, &counts, tokens);
+    }
+
+    /// Add the next row from precomputed (term, count) pairs and its surface token count.
     pub fn add_counts(&mut self, row: u32, counts: &[(String, u16)], tokens: u32) {
         assert_eq!(row as usize, self.doc_len.len(), "rows must be added in order");
         for (w, n) in counts {
@@ -49,10 +141,23 @@ impl Bm25 {
                     next
                 }
             };
-            if tid as usize == self.postings.len() {
+            let t = tid as usize;
+            if t == self.postings.len() {
                 self.postings.push(Vec::new());
+                self.blocks.push(Vec::new());
+                self.term_max_tf.push(0);
+                self.term_min_dl.push(u32::MAX);
             }
-            self.postings[tid as usize].push((row, *n));
+            let p_idx = self.postings[t].len();
+            self.postings[t].push((row, *n));
+            if p_idx % BM_BLOCK == 0 {
+                self.blocks[t].push(BlockSummary { max_tf: *n, min_dl: tokens });
+            } else if let Some(last) = self.blocks[t].last_mut() {
+                last.max_tf = last.max_tf.max(*n);
+                last.min_dl = last.min_dl.min(tokens);
+            }
+            self.term_max_tf[t] = self.term_max_tf[t].max(*n);
+            self.term_min_dl[t] = self.term_min_dl.get(t).copied().unwrap_or(u32::MAX).min(tokens);
         }
         self.doc_len.push(tokens);
         self.total_len += tokens as u64;
@@ -62,7 +167,7 @@ impl Bm25 {
         self.doc_len.len()
     }
 
-    /// Serialize to a compact binary form (for the index snapshot prototype).
+    /// Serialize to a compact binary form.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut terms: Vec<(&String, &u32)> = self.terms.iter().collect();
         terms.sort_by_key(|t| *t.1);
@@ -94,25 +199,57 @@ impl Bm25 {
         };
         let u32_ = |s: &[u8]| u32::from_le_bytes(s.try_into().unwrap());
         let nterms = u32_(take(4)?) as usize;
-        let mut me = Bm25::default();
-        for id in 0..nterms {
+        let mut raw_terms = Vec::with_capacity(nterms);
+        for _ in 0..nterms {
             let tl = u16::from_le_bytes(take(2)?.try_into().unwrap()) as usize;
             let t = std::str::from_utf8(take(tl)?).ok()?.to_string();
             let n = u32_(take(4)?) as usize;
             let raw = take(n * 6)?;
-            let plist = raw.chunks_exact(6).map(|c| (u32_(&c[..4]), u16::from_le_bytes([c[4], c[5]]))).collect();
-            me.terms.insert(t, id as u32);
-            me.postings.push(plist);
+            let plist: Vec<(u32, u16)> =
+                raw.chunks_exact(6).map(|c| (u32_(&c[..4]), u16::from_le_bytes([c[4], c[5]]))).collect();
+            raw_terms.push((t, plist));
         }
         let nd = u32_(take(4)?) as usize;
-        me.doc_len = take(nd * 4)?.chunks_exact(4).map(u32_).collect();
+        let doc_len: Vec<u32> = take(nd * 4)?.chunks_exact(4).map(u32_).collect();
+        let mut me = Bm25 { doc_len, ..Default::default() };
         me.total_len = me.doc_len.iter().map(|d| *d as u64).sum();
+        for (id, (t, plist)) in raw_terms.into_iter().enumerate() {
+            let mut bsum = Vec::with_capacity(plist.len().div_ceil(BM_BLOCK));
+            let mut max_tf = 0u16;
+            let mut min_dl = u32::MAX;
+            for chunk in plist.chunks(BM_BLOCK) {
+                let mut bmax = 0u16;
+                let mut bmin = u32::MAX;
+                for &(row, tf) in chunk {
+                    let dl = *me.doc_len.get(row as usize)?;
+                    bmax = bmax.max(tf);
+                    bmin = bmin.min(dl);
+                }
+                max_tf = max_tf.max(bmax);
+                min_dl = min_dl.min(bmin);
+                bsum.push(BlockSummary { max_tf: bmax, min_dl: bmin });
+            }
+            me.terms.insert(t, id as u32);
+            me.postings.push(plist);
+            me.blocks.push(bsum);
+            me.term_max_tf.push(max_tf);
+            me.term_min_dl.push(min_dl);
+        }
         Some(me)
     }
 
-    /// Whether `row` contains `term` (postings are sorted by row, so this is a binary search).
+    /// Whether `row` contains exact `term` (postings are sorted by row, so this is a binary search).
     pub fn contains(&self, term: &str, row: u32) -> bool {
         self.terms.get(term).is_some_and(|&t| self.postings[t as usize].binary_search_by_key(&row, |p| p.0).is_ok())
+    }
+
+    /// Whether `row` contains exact `term` or its morphological `~stem`.
+    pub fn contains_or_stem(&self, term: &str, row: u32) -> bool {
+        if self.contains(term, row) {
+            return true;
+        }
+        let st = text::stem(term);
+        st != term && self.contains(&format!("~{st}"), row)
     }
 
     /// How many passages contain `term`.
@@ -120,52 +257,264 @@ impl Bm25 {
         self.terms.get(term).map_or(0, |&t| self.postings[t as usize].len())
     }
 
-    /// Inverse document frequency of a term; 0 for unknown terms.
+    /// Ultra-conservative typo resolution for an unseen query word:
+    /// - requires ASCII alphabetic `len >= 6`, unseen in both exact & `~stem` postings,
+    /// - requires matching first character (`w[0] == cand[0]`) and exact Damerau-Levenshtein
+    ///   distance == 1 against live (unmasked) surface terms in the vault,
+    /// - rejects ambiguous matches whenever two candidate terms have distinct stems.
+    pub fn unique_typo_match(&self, word: &str, mask: &Bits) -> Option<String> {
+        if word.len() < 6 || !word.is_ascii() || !word.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return None;
+        }
+        if self.terms.contains_key(word) {
+            return None;
+        }
+        let st = text::stem(word);
+        if st != word && self.terms.contains_key(&format!("~{st}")) {
+            return None;
+        }
+        let w0 = word.as_bytes()[0];
+        let mut best: Option<(String, String, usize)> = None; // (surface, stem, live_df)
+        for (term, &tid) in &self.terms {
+            if term.starts_with('~')
+                || term.len() < 6
+                || term.len().abs_diff(word.len()) > 1
+                || term.as_bytes()[0] != w0
+                || !term.bytes().all(|b| b.is_ascii_alphabetic())
+            {
+                continue;
+            }
+            if !text::is_damerau_dist_1(word, term) {
+                continue;
+            }
+            let live_df = self.postings[tid as usize].iter().filter(|&&(r, _)| !mask.get(r as usize)).count();
+            if live_df == 0 {
+                continue;
+            }
+            let cand_stem = text::stem(term);
+            match &mut best {
+                None => best = Some((term.clone(), cand_stem, live_df)),
+                Some((prev_surf, prev_stem, prev_df)) => {
+                    if *prev_stem != cand_stem {
+                        return None; // ambiguous across distinct word roots: refuse!
+                    }
+                    if live_df > *prev_df {
+                        *prev_surf = term.clone();
+                        *prev_df = live_df;
+                    }
+                }
+            }
+        }
+        best.map(|(surf, _, _)| surf)
+    }
+
+    /// Inverse document frequency of a term; falls back to `~stem` IDF when exact `term` is unseen.
     pub fn idf(&self, term: &str) -> f32 {
-        let Some(&tid) = self.terms.get(term) else { return 0.0 };
         let n = self.doc_len.len() as f32;
-        let df = self.postings[tid as usize].len() as f32;
-        (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
+        if let Some(&tid) = self.terms.get(term) {
+            let df = self.postings[tid as usize].len() as f32;
+            return (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
+        }
+        let st = text::stem(term);
+        if st != term {
+            if let Some(&tid) = self.terms.get(&format!("~{st}")) {
+                let df = self.postings[tid as usize].len() as f32;
+                return STEM_WEIGHT * (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
+            }
+        }
+        0.0
     }
 
     pub fn is_empty(&self) -> bool {
         self.doc_len.is_empty()
     }
 
-    /// Top `k` rows for the query words, skipping rows set in `mask`.
+    /// Top `k` rows for the query words (exact surface tokens only), skipping rows set in `mask`.
     pub fn search(&self, query: &[String], k: usize, mask: &Bits) -> Vec<(u32, f32)> {
+        self.search_with_stem(query, k, mask, false)
+    }
+
+    /// Top `k` rows for the query words, optionally matching morphological `~stem` tokens
+    /// (at `STEM_WEIGHT`) on passages that did not match the exact surface word.
+    pub fn search_with_stem(&self, query: &[String], k: usize, mask: &Bits, use_stem: bool) -> Vec<(u32, f32)> {
+        let weighted: Vec<(&str, f32)> = query.iter().map(|w| (w.as_str(), 1.0)).collect();
+        self.search_weighted(&weighted, k, mask, use_stem)
+    }
+
+    /// Like `search_with_stem`, with per-query-term importance multipliers (e.g. downweighting
+    /// interrogative/grammatical scaffolding so content nouns/verbs dominate BM25).
+    pub fn search_weighted(&self, query: &[(&str, f32)], k: usize, mask: &Bits, use_stem: bool) -> Vec<(u32, f32)> {
         let n = self.doc_len.len();
-        if n == 0 {
+        if n == 0 || k == 0 {
             return Vec::new();
         }
-        let avg = self.total_len as f32 / n as f32;
-        let mut acc = vec![0.0f32; n];
-        let mut touched: Vec<u32> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for w in query {
-            if !seen.insert(w.as_str()) {
+        let avg = (self.total_len as f32 / n as f32).max(1e-6);
+
+        struct QGroup {
+            exact: Option<(usize, f32, f32)>,
+            stem: Option<(usize, f32, f32)>,
+            upper: f32,
+        }
+
+        let term_info = |key: &str, weight: f32| -> Option<(usize, f32, f32)> {
+            if weight <= 0.0 {
+                return None;
+            }
+            let &tid = self.terms.get(key)?;
+            let t = tid as usize;
+            let df = self.postings[t].len() as f32;
+            let idf = weight * (1.0 + (n as f32 - df + 0.5) / (df + 0.5)).ln();
+            if idf <= 0.0 {
+                return None;
+            }
+            let up = idf * bm25_tf_norm(self.term_max_tf[t] as f32, self.term_min_dl[t] as f32, avg);
+            Some((t, idf, up))
+        };
+
+        let mut seen = std::collections::HashSet::with_capacity(query.len());
+        let mut seen_stems = std::collections::HashSet::with_capacity(query.len());
+        let mut groups: Vec<QGroup> = Vec::with_capacity(query.len());
+        for &(w, qwt) in query {
+            if !seen.insert(w) {
                 continue;
             }
-            let Some(&tid) = self.terms.get(w) else { continue };
-            let plist = &self.postings[tid as usize];
-            let df = plist.len() as f32;
-            let idf = (1.0 + (n as f32 - df + 0.5) / (df + 0.5)).ln();
-            for &(row, tf) in plist {
-                let r = row as usize;
-                if mask.get(r) {
-                    continue;
+            let exact = term_info(w, qwt);
+            let stem = if use_stem {
+                let st = text::stem(w);
+                if st != w && seen_stems.insert(st.clone()) {
+                    term_info(&format!("~{st}"), qwt * STEM_WEIGHT)
+                } else {
+                    None
                 }
-                let tf = tf as f32;
-                let norm = tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * self.doc_len[r] as f32 / avg));
-                if acc[r] == 0.0 {
-                    touched.push(row);
-                }
-                acc[r] += idf * norm;
+            } else {
+                None
+            };
+            let upper = exact.map_or(0.0, |x| x.2).max(stem.map_or(0.0, |x| x.2));
+            if upper > 0.0 {
+                groups.push(QGroup { exact, stem, upper });
             }
         }
+        if groups.is_empty() {
+            return Vec::new();
+        }
+        groups.sort_by(|a, b| b.upper.total_cmp(&a.upper));
+        let mut rem_upper: f32 = groups.iter().map(|g| g.upper).sum();
+
+        let mut guard = self.scratch.lock().unwrap();
+        let sc = &mut *guard;
+        sc.gen = sc.gen.wrapping_add(1);
+        if sc.gen == 0 {
+            sc.acc.fill((0, 0.0));
+            sc.doc_block_gen.fill(0);
+            sc.gen = 1;
+        }
+        let gen = sc.gen;
+        if sc.acc.len() < n {
+            sc.acc.resize(n, (0, 0.0));
+        }
+        if sc.exact_hit.len() < n {
+            sc.exact_hit.resize(n, 0);
+        }
+        let doc_blocks = n.div_ceil(BM_BLOCK);
+        if sc.doc_block_gen.len() < doc_blocks {
+            sc.doc_block_gen.resize(doc_blocks, 0);
+        }
+        sc.touched.clear();
+
+        let mut lb_heap = TopK::new(k);
+
+        for g in &groups {
+            rem_upper = (rem_upper - g.upper).max(0.0);
+            sc.word_gen = sc.word_gen.wrapping_add(1);
+            if sc.word_gen == 0 {
+                sc.exact_hit.fill(0);
+                sc.word_gen = 1;
+            }
+            let wgen = sc.word_gen;
+            let thresh = lb_heap.threshold();
+
+            if let Some((t, idf, _)) = g.exact {
+                let plist = &self.postings[t];
+                let bsums = &self.blocks[t];
+                for (bi, chunk) in plist.chunks(BM_BLOCK).enumerate() {
+                    if thresh > 0.0 {
+                        let bs = bsums[bi];
+                        let block_upper = idf * bm25_tf_norm(bs.max_tf as f32, bs.min_dl as f32, avg);
+                        if block_upper + rem_upper <= thresh {
+                            let first_db = chunk[0].0 as usize / BM_BLOCK;
+                            let last_db = chunk[chunk.len() - 1].0 as usize / BM_BLOCK;
+                            if sc.doc_block_gen[first_db..=last_db].iter().all(|&bg| bg != gen) {
+                                continue;
+                            }
+                        }
+                    }
+                    for &(row, tf) in chunk {
+                        let r = row as usize;
+                        if mask.get(r) {
+                            continue;
+                        }
+                        sc.exact_hit[r] = wgen;
+                        let add = idf * bm25_tf_norm(tf as f32, self.doc_len[r] as f32, avg);
+                        let entry = &mut sc.acc[r];
+                        let new_score = if entry.0 == gen {
+                            entry.1 + add
+                        } else {
+                            entry.0 = gen;
+                            sc.doc_block_gen[r / BM_BLOCK] = gen;
+                            sc.touched.push(row);
+                            add
+                        };
+                        entry.1 = new_score;
+                        if new_score > lb_heap.threshold() {
+                            lb_heap.push(new_score, row);
+                        }
+                    }
+                }
+            }
+
+            if let Some((t, idf, _)) = g.stem {
+                let plist = &self.postings[t];
+                let bsums = &self.blocks[t];
+                let thresh = lb_heap.threshold();
+                for (bi, chunk) in plist.chunks(BM_BLOCK).enumerate() {
+                    if thresh > 0.0 {
+                        let bs = bsums[bi];
+                        let block_upper = idf * bm25_tf_norm(bs.max_tf as f32, bs.min_dl as f32, avg);
+                        if block_upper + rem_upper <= thresh {
+                            let first_db = chunk[0].0 as usize / BM_BLOCK;
+                            let last_db = chunk[chunk.len() - 1].0 as usize / BM_BLOCK;
+                            if sc.doc_block_gen[first_db..=last_db].iter().all(|&bg| bg != gen) {
+                                continue;
+                            }
+                        }
+                    }
+                    for &(row, tf) in chunk {
+                        let r = row as usize;
+                        if mask.get(r) || sc.exact_hit[r] == wgen {
+                            continue; // already scored via exact surface match
+                        }
+                        let add = idf * bm25_tf_norm(tf as f32, self.doc_len[r] as f32, avg);
+                        let entry = &mut sc.acc[r];
+                        let new_score = if entry.0 == gen {
+                            entry.1 + add
+                        } else {
+                            entry.0 = gen;
+                            sc.doc_block_gen[r / BM_BLOCK] = gen;
+                            sc.touched.push(row);
+                            add
+                        };
+                        entry.1 = new_score;
+                        if new_score > lb_heap.threshold() {
+                            lb_heap.push(new_score, row);
+                        }
+                    }
+                }
+            }
+        }
+
         let mut top = TopK::new(k);
-        for row in touched {
-            top.push(acc[row as usize], row);
+        for &row in &sc.touched {
+            top.push(sc.acc[row as usize].1, row);
         }
         top.into_sorted()
     }
@@ -175,6 +524,7 @@ impl Bm25 {
 mod tests {
     use super::*;
     use crate::text::words;
+    use rand::{seq::SliceRandom, Rng, SeedableRng};
 
     #[test]
     fn ranks_rare_terms_higher() {
@@ -188,5 +538,89 @@ mod tests {
         assert_eq!(r[0].0, 2);
         mask.set(2);
         assert!(b.search(&words("cabin"), 3, &mask).is_empty());
+    }
+
+    #[test]
+    fn dual_stemming_matches_inflections_and_prefers_exact_match() {
+        let mut b = Bm25::default();
+        let mut mask = Bits::default();
+        for (i, t) in [
+            "Melanie loves painting landscapes.",
+            "Melanie painted a horse yesterday.",
+            "Unrelated note about bicycles.",
+        ]
+        .iter()
+        .enumerate()
+        {
+            b.add_with_stems(i as u32, &words(t), true);
+            mask.push(false);
+        }
+        let r = b.search_with_stem(&words("what has Melanie painted?"), 3, &mask, true);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].0, 1, "exact surface match ranks first");
+        assert_eq!(r[1].0, 0, "inflected `painting` still matches `painted`");
+    }
+
+    #[test]
+    fn block_max_matches_exhaustive_bm25_exactly() {
+        let vocab = [
+            "the", "and", "to", "of", "in", "is", "it", "for", "with", "on", "river", "mountain", "lantern", "beacon",
+            "glacier", "compass", "harbor", "orchard", "meadow", "workshop", "telescope", "notebook", "archive", "cobalt",
+        ];
+        let mut rng = rand::rngs::StdRng::seed_from_u64(123);
+        let mut b = Bm25::default();
+        let mut mask = Bits::default();
+        let mut docs = Vec::new();
+        for r in 0..2000u32 {
+            let len = rng.gen_range(8..60);
+            let mut w: Vec<String> = (0..len)
+                .map(|_| {
+                    let idx = if rng.gen_bool(0.65) { rng.gen_range(0..10) } else { rng.gen_range(10..vocab.len()) };
+                    vocab[idx].to_string()
+                })
+                .collect();
+            if r % 137 == 0 {
+                w.push("zirconium".into());
+            }
+            b.add(r, &w);
+            mask.push(r % 17 == 0);
+            docs.push(w);
+        }
+
+        let avg = docs.iter().map(Vec::len).sum::<usize>() as f32 / docs.len() as f32;
+        for _ in 0..60 {
+            let qlen = rng.gen_range(1..6);
+            let mut q: Vec<String> = vocab.choose_multiple(&mut rng, qlen).map(|s| s.to_string()).collect();
+            if rng.gen_bool(0.25) {
+                q.push("zirconium".into());
+            }
+            let fast = b.search(&q, 10, &mask);
+
+            let mut uniq = q.clone();
+            uniq.sort();
+            uniq.dedup();
+            let mut ref_top = TopK::new(10);
+            for (r, d) in docs.iter().enumerate() {
+                if mask.get(r) {
+                    continue;
+                }
+                let mut s = 0.0f32;
+                for term in &uniq {
+                    let tf = d.iter().filter(|w| *w == term).count() as f32;
+                    if tf > 0.0 {
+                        s += b.idf(term) * bm25_tf_norm(tf, d.len() as f32, avg);
+                    }
+                }
+                if s > 0.0 {
+                    ref_top.push(s, r as u32);
+                }
+            }
+            let exact = ref_top.into_sorted();
+            assert_eq!(fast.len(), exact.len());
+            for ((r1, s1), (r2, s2)) in fast.iter().zip(&exact) {
+                assert_eq!(r1, r2);
+                assert!((s1 - s2).abs() < 1e-5, "{s1} vs {s2}");
+            }
+        }
     }
 }

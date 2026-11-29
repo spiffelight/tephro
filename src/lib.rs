@@ -1,8 +1,6 @@
-//! Mneme: a local memory layer that returns the memory the user means, keeps it current,
-//! forgets for real, and says so when nothing relevant exists.
-//!
-//! Design: ARCHITECTURE.md (v0.4). This crate is the v1 core: no trained models, exact
-//! vector scan, BM25, alias matching, time spans and a fitted listwise decision with NONE.
+//! Tephro: a fast, local long-term memory engine that returns the memory the user means,
+//! keeps facts current, forgets provably across all derived stores, and abstains when
+//! nothing relevant exists.
 
 pub mod alias;
 pub mod api;
@@ -11,8 +9,8 @@ pub mod bert;
 pub mod bm25;
 pub mod decision;
 pub mod embed;
+pub mod import;
 pub mod index;
-pub mod juliette;
 pub mod memory;
 pub mod note;
 pub mod obsidian;
@@ -24,7 +22,17 @@ pub mod timeparse;
 pub use decision::DecisionParams;
 pub use embed::{Embedder, HashEmbedder, StaticEmbedder};
 pub use memory::{
-    Candidate, Config, Explained, Feedback, Filters, Forgotten, Mneme, NewNote, OpenReport, QueryOpts, Recall, RecallItem,
-    RefitReport, Relation, Remembered, Role, Similar, Status, SyncReport, Turn,
+    Candidate, CheckpointReport, Config, Explained, Feedback, Filters, Forgotten, LinkedNote, Tephro, NewNote, OpenReport,
+    QueryOpts, Recall, RecallItem, RefitReport, Relation, Remembered, Role, Similar, Stats, Status, SyncReport, Turn,
 };
-pub use note::{Note, NoteType, Slot, Source, TimeSpan};
+pub use note::{Note, NoteLifecycle, NoteType, Slot, Source, TimeSpan};
+
+#[cfg(test)]
+mod send_sync_check {
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn tephro_is_send_and_sync() {
+        assert_send_sync::<crate::Tephro>();
+    }
+}
