@@ -193,8 +193,8 @@ Evaluated on the same 300 stratified multi-session LoCoMo questions using the **
 | **Tephro `full`** *(default)* | **84.7%** | **69.1 / 87.3 / 50.0 / 92.7** | **0.40 ms** *(0.47 ms p95)* | 0 for chat log; ~2 min optional facts |
 | **Tephro `compact`** | 79.7% | 58.2 / 81.0 / 44.4 / 90.2 | **0.22 ms** | **0 LLM calls** |
 | **Mem0** (`v2.2.1 + bge-small`) | 83.0% | 67.3 / 87.3 / 38.9 / 91.5 | 156 ms *(288 ms p95)* | 6,022 LLM saves (~8 h serial) |
-| **Full chat dump** (21k tokens) | 78.3% | 65.5 / 63.5 / 50.0 / 91.5 | N/A *(no search)* | 0 |
-| **Keyword search** (BM25) | 68.3% | 61.8 / 31.7 / 27.8 / 89.0 | < 1 ms | 0 |
+| **Full chat dump** (21k tokens) | 78.3% | 65.5 / 63.5 / 50.0 / 91.5 | 0.00 ms *(no search)* | 0 |
+| **Keyword search** (BM25) | 68.3% | 61.8 / 31.7 / 27.8 / 89.0 | 0.09 ms *(0.16 ms p95)* | 0 |
 
 *Full 1,531-question LoCoMo evidence retrieval (no LLM): **93.7%** `any@10` (**62.5%** `any@1`) at **0.85 ms** p50; **96.8%** `any` / **88.4%** `all` gold episodes covered in `full` mode at **0.97 ms** p50.*
 
