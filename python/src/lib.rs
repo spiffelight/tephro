@@ -1,13 +1,24 @@
 //! Python binding: thread-safe native class that releases the GIL while running
 //! `tephro::api::call`. The typed, ergonomic API lives in `pysrc/tephro/__init__.py`.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 
+use tephro::embed::Embedder;
 use tephro::{api, Config, Tephro};
+
+fn shared_embedder(model: &PathBuf) -> Box<dyn Embedder> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<dyn Embedder>>>> = OnceLock::new();
+    let key = std::fs::canonicalize(model).unwrap_or_else(|_| model.clone());
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap();
+    let arc = guard.entry(key).or_insert_with(|| api::embedder_arc(model)).clone();
+    Box::new(arc)
+}
 
 #[pyclass]
 struct Core {
@@ -25,7 +36,7 @@ impl Core {
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
-        vault: PathBuf,
+        vault: Option<PathBuf>,
         model: PathBuf,
         user_name: &str,
         assistant_name: &str,
@@ -40,7 +51,6 @@ impl Core {
         let cfg_raw = config_json.map(str::to_string);
         let m = py
             .allow_threads(move || -> Result<Tephro, String> {
-                std::fs::create_dir_all(&vault).map_err(|e| e.to_string())?;
                 let mut cfg = Config {
                     log_user_name: user,
                     log_assistant_name: assistant,
@@ -52,11 +62,18 @@ impl Core {
                     let val: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
                     cfg.apply_json(&val).map_err(|e| format!("{e:#}"))?;
                 }
-                let mut m = Tephro::open(&vault, api::embedder(&model), cfg).map_err(|e| format!("{e:#}"))?;
-                if watch {
-                    let _ = m.watch();
+                let emb = shared_embedder(&model);
+                match vault {
+                    Some(v) if v.as_os_str() != ":memory:" => {
+                        std::fs::create_dir_all(&v).map_err(|e| e.to_string())?;
+                        let mut m = Tephro::open(&v, emb, cfg).map_err(|e| format!("{e:#}"))?;
+                        if watch {
+                            let _ = m.watch();
+                        }
+                        Ok(m)
+                    }
+                    _ => Ok(Tephro::new(emb, cfg)),
                 }
-                Ok(m)
             })
             .map_err(err)?;
         Ok(Core { m: Mutex::new(Some(m)) })

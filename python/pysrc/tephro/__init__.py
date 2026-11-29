@@ -123,7 +123,7 @@ class Memory:
 
     def __init__(
         self,
-        vault: Union[str, Path],
+        vault: Optional[Union[str, Path]] = None,
         model: Optional[Union[str, Path]] = None,
         user_name: str = "User",
         assistant_name: str = "Assistant",
@@ -132,17 +132,18 @@ class Memory:
         tephro_folder: str = "Tephro",
         config: Optional[dict[str, Any]] = None,
     ):
+        is_mem = vault is None or str(vault) == ":memory:"
         self._core = Core(
-            str(vault),
+            None if is_mem else str(vault),
             str(ensure_model(model)),
             user_name,
             assistant_name,
-            watch,
+            False if is_mem else watch,
             obsidian,
             tephro_folder,
             json.dumps(config) if config is not None else None,
         )
-        self.vault = Path(vault)
+        self.vault: Optional[Path] = None if is_mem else Path(vault)
         self.user_name, self.assistant_name = user_name, assistant_name
         self._lock = threading.Lock()
         self._conv_start: dict = {}

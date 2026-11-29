@@ -203,3 +203,12 @@ def test_import_export_zip_and_dictionary_typo_guard(tmp_path):
         hits = m.recall("What did Mirella teach on Tuesday?")["items"]
         assert hits and "porcelain" in hits[0]["text"]
         assert m.recall("quantum chromodynamics lattice")["status"] == "none"
+
+
+def test_in_memory_ephemeral_store():
+    model = MODEL if MODEL.exists() else None
+    with Memory(":memory:", model=model) as m:
+        assert m.vault is None
+        m.remember("Favorite editor", "Uses Neovim with Lua config")
+        ctx = m.context("c1", [{"role": "user", "content": "Which editor do I use?"}])
+        assert "Neovim" in ctx.block
