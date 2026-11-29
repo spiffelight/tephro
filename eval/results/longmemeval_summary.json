@@ -1,0 +1,68 @@
+{
+  "benchmark": "LongMemEval_S (ICLR 2025, xiaowu0162/longmemeval-cleaned)",
+  "retrieval_zero_llm": {
+    "n_histories": 500,
+    "total_sessions": 23867,
+    "total_turns": 246738,
+    "approx_total_tokens": 57000000,
+    "llm_indexing_calls": 0,
+    "cpu_wall_seconds": 8.16,
+    "ingest_ms_per_history_p50": 99.9,
+    "recall_ms_p50_p95": [17.37, 22.33],
+    "session_any@1": 0.853,
+    "session_any@5": 0.943,
+    "session_any@10": 0.953
+  },
+  "deepseek_flash": {
+    "full": {
+      "overall_accuracy": 0.842,
+      "task_macro_avg": 0.863,
+      "answerable_accuracy": 0.838,
+      "abstention_accuracy": 0.900,
+      "by_question_type": {
+        "single-session-assistant": 1.000,
+        "single-session-user": 0.984,
+        "knowledge-update": 0.944,
+        "temporal-reasoning": 0.795,
+        "single-session-preference": 0.767,
+        "multi-session": 0.686
+      },
+      "avg_prompt_tokens": 12532,
+      "context_ms_p50_p95": [4.67, 12.27]
+    },
+    "shortlist_tools": {
+      "overall_accuracy": 0.778,
+      "task_macro_avg": 0.828,
+      "answerable_accuracy": 0.768,
+      "abstention_accuracy": 0.933,
+      "by_question_type": {
+        "single-session-assistant": 0.982,
+        "single-session-user": 0.969,
+        "single-session-preference": 0.967,
+        "temporal-reasoning": 0.780,
+        "knowledge-update": 0.764,
+        "multi-session": 0.504
+      },
+      "avg_prompt_tokens": 9586,
+      "context_ms_p50_p95": [2.31, 5.80]
+    }
+  },
+  "deepseek_v4_pro": {
+    "full": {
+      "overall_accuracy": 0.820,
+      "task_macro_avg": 0.820,
+      "answerable_accuracy": 0.813,
+      "abstention_accuracy": 0.933,
+      "by_question_type": {
+        "single-session-assistant": 1.000,
+        "single-session-user": 0.953,
+        "knowledge-update": 0.903,
+        "temporal-reasoning": 0.787,
+        "multi-session": 0.678,
+        "single-session-preference": 0.600
+      },
+      "avg_prompt_tokens": 12532,
+      "context_ms_p50_p95": [4.83, 11.59]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "n_cases": 40,
+  "remember_mcp_ms_p50": 4.02,
+  "by_threshold": {
+    "0.60": { "correction_caught": 0.95, "update_caught": 0.57, "unrelated_flags_target": 0.00, "unrelated_flags_any": 0.25 },
+    "0.70": { "correction_caught": 0.72, "update_caught": 0.28, "unrelated_flags_target": 0.00, "unrelated_flags_any": 0.20 },
+    "0.75": { "correction_caught": 0.62, "update_caught": 0.07, "unrelated_flags_target": 0.00, "unrelated_flags_any": 0.10 },
+    "0.80": { "correction_caught": 0.40, "update_caught": 0.03, "unrelated_flags_target": 0.00, "unrelated_flags_any": 0.05 }
+  }
+}

@@ -28,7 +28,9 @@ Most AI memory tools (**Mem0**, **Zep**, **Letta**) are full platforms: they ask
 **Tephro is not a platform — it is the engine.** Think **SQLite for AI memory**:
 
 * **No database. No server. Just a local folder.** Tephro runs in-process on plain CPU and stores everything inside a normal directory on disk.
-* **More accurate than feeding the entire chat.** On the LoCoMo multi-session memory benchmark (identical DeepSeek setup), Tephro reaches **88.0%** with agent tool-calling (`85.0%` single-shot `full` mode, `85.3%` on `deepseek-v4-pro`) — ahead of Mem0 (**83.0%**) and ahead of dumping the entire conversation (**78.3%–82.7%**, where long context distracts the model, especially on time questions).
+* **More accurate than feeding the entire chat — at 21k and 115k tokens.**
+  * **LoCoMo** (multi-session chat): **88.0%** with agent tools (`85.0%` single-shot `full`) vs. Mem0 (**83.0%**) and Full-Context (**78.3%–82.7%**).
+  * **LongMemEval-S** (ICLR 2025 · 500 questions over ~115k-token histories, ~57M tokens total): **84.2% overall / 86.3% task macro-average** (`94.4%` knowledge updates, `90.0%–93.3%` abstention) with **0 LLM indexing calls** (`8.16 s` total CPU indexing) — **+24 points above GPT-4o Full-Context (`60.2%`)** and ahead of Zep (`63.8%–71.2%`).
 * **Sub-millisecond at personal scale, fast at 1,000,000 memories.** Searches `1,000` memories in **0.27 ms**, `10,000` in **0.91 ms**, `100,000` in **3.8 ms** (`25.7 MB` RAM, quantized `int8`), and scales to `1,000,000` in **~35 ms** (`~256 MB` RAM) — with **0 GPU** and **0 LLM calls** required to index.
 * **Works anywhere.** Drop it into **Python**, **Rust**, **JavaScript/TypeScript**, **HTTP**, **MCP** (Claude / Cursor / agents), or directly on an **Obsidian vault** (live `[[wikilinks]]` + backlinks without ever modifying your own notes).
 * **Clean lifecycle & provable `forget`.** Facts supersede old values cleanly when things change; deleting a memory scrubs its bytes out of files, logs, indexes, aliases, and caches before returning.
@@ -103,7 +105,7 @@ def turn(conv, history, user_text):
     return reply
 ```
 
-`Memory` is thread-safe and releases the Python GIL during Rust indexing and search, so it works cleanly inside `asyncio.to_thread` and multi-threaded web servers. See [examples/companion.py](examples/companion.py) for a complete ~60-line app.
+`Memory` is thread-safe, caches and shares the embedding model across instances in the same process, supports zero-disk ephemeral mode (`Memory(":memory:")` or `Memory()`), and releases the Python GIL during Rust indexing and search. See [examples/companion.py](examples/companion.py) for a complete ~60-line app.
 
 #### JavaScript / TypeScript + HTTP Server
 
@@ -221,6 +223,37 @@ Published LoCoMo blog posts use different LLM readers and judge rubrics (for exa
 | **Mem0** *(our identical run)* | Hybrid vector + LLM extraction platform | 83.0% | 78.3% | +4.7 pts |
 | **Backboard** *(vendor report)* | Managed cloud message-memory API | 90.1% | ~87.5% | ~+2.6 pts |
 | **Memori** *(vendor report)* | Cloud LLM semantic-triple pipeline | 87.0% | 87.5% | −0.5 pts |
+
+---
+
+### LongMemEval-S (ICLR 2025 — 115k-Token Histories, 0 LLM Indexing Calls)
+
+Evaluated across **all 500 questions** of `LongMemEval_S` (`23,867` sessions / `246,738` turns / ~`57M` tokens total) using the official task-specific judge prompts from `xiaowu0162/LongMemEval` ([eval/longmemeval.py](eval/longmemeval.py), [eval/results/longmemeval_summary.json](eval/results/longmemeval_summary.json)):
+
+* **Zero-LLM CPU Ingestion:** Indexes and retrieves across all 500 histories (~57M tokens) on CPU in **8.16 seconds total** (`99.9 ms` p50 per 48-session / 115k-token history, **0 LLM calls**, **$0 indexing cost**).
+* **Pure Session Retrieval (0 LLM calls):** **95.3%** `Recall@10` (**94.3%** `Recall@5`, **85.3%** `Recall@1`), `4.67 ms` p50 context assembly.
+
+| Mode & Model | Overall / Macro Avg | Knowledge Update | Abstention (`_abs`) | Single (Asst / User) | Temporal / Multi-Session | Context p50 |
+|---|---|---|---|---|---|---|
+| **Tephro `full` (`deepseek-flash`)** | **84.2% / 86.3%** | **94.4%** | 90.0% | **100% / 98.4%** | **79.5% / 68.6%** | **4.67 ms** |
+| **Tephro `full` (`deepseek-v4-pro`)** | 82.0% / 82.0% | 90.3% | **93.3%** | **100%** / 95.3% | 78.7% / 67.8% | **4.83 ms** |
+| **Tephro `shortlist` + tools (`flash`)** | 77.8% / 82.8% | 76.4% | **93.3%** | 98.2% / 96.9% | 78.0% / 50.4% | **2.31 ms** |
+
+#### Comparison Against Published LongMemEval-S Baselines
+
+| System | Architecture | Overall Accuracy | Indexing LLM Cost (500 Histories / ~57M Tokens) |
+|---|---|---|---|
+| **Tephro `full`** | **In-process local Rust CPU engine** | **84.2%** *(86.3% macro)* | **0 LLM calls (8.16 s total on CPU)** |
+| **Mem0** *(audited / vendor max)* | Cloud/hybrid vector + entity extraction | 66.4% *(audited)* / 93.4% *(vendor)* | Tens of thousands of LLM extraction calls |
+| **Zep (Graphiti)** *(published)* | Temporal knowledge graph + vector DB | 63.8%–71.2% | Per-session LLM graph extraction calls |
+| **GPT-4o Full-Context** *(published)* | Raw 115k-token context window | ~60.2% | 0 (115k prompt tokens per question) |
+
+---
+
+### Obsidian Vault & Contradiction Detection Benchmarks
+
+* **Obsidian Help Vault ([eval/obsidian_eval.py](eval/obsidian_eval.py), [eval/results/obsidian_summary.json](eval/results/obsidian_summary.json)):** Across 80 casual everyday user questions (written without copying note titles), Obsidian mode reaches **86.3%** `R@10` (**80.0%** `R@5`, `1.84 ms` p50 search), returning resolved bidirectional `[[wikilinks]]` on **100%** of top hits and vault-relative `attachments` on **42%**.
+* **Contradiction & Correction Detection ([eval/similar_eval.py](eval/similar_eval.py), [eval/results/similar_summary.json](eval/results/similar_summary.json)):** Across 40 `{fact, correction, update, unrelated}` test sets over `tephro-mcp`, mean-centered cosine similarity catches **95.0%** of user corrections at `0.60` with **0.0%** false-flagging of the target fact on unrelated notes (`4.02 ms` p50 `remember` over stdio MCP).
 
 ### CPU Scaling Ladder (`potion-base-8M`, Pure CPU, No GPU)
 
@@ -394,3 +427,4 @@ When assembling `mode="full"` context blocks, each retrieved chat chunk pulls in
 7. **Edit Distance & Multi-Pattern Matching:** F. J. Damerau, *A Technique for Computer Detection and Correction of Spelling Errors*, CACM (1964); A. V. Aho & M. J. Corasick, *Efficient String Matching*, CACM (1975).
 8. **Axiomatic Design (Uncoupled Feature Matrix):** N. P. Suh, *Axiomatic Design: Advances and Applications*, Oxford University Press (2001).
 9. **LoCoMo Long-Term Memory Benchmark:** A. Maharana et al., *Evaluating Very Long-Term Conversational Memory of LLM Agents*, ACL (2024) — [arXiv:2402.17753](https://arxiv.org/abs/2402.17753)
+10. **LongMemEval Benchmark:** D. Wu et al., *LongMemEval: Benchmarking Chat Assistants on Long-Term Interactive Memory*, ICLR (2025) — [arXiv:2410.10813](https://arxiv.org/abs/2410.10813)

@@ -1,0 +1,22 @@
+{
+ "plain": {
+  "R@1": 0.525,
+  "R@5": 0.8,
+  "R@10": 0.85,
+  "MRR": 0.638,
+  "search_ms_p50": 1.62,
+  "open_ms_first": 509,
+  "top_has_links": 0.0,
+  "top_has_attachments": 0.0
+ },
+ "obsidian": {
+  "R@1": 0.525,
+  "R@5": 0.8,
+  "R@10": 0.863,
+  "MRR": 0.637,
+  "search_ms_p50": 1.84,
+  "open_ms_first": 524,
+  "top_has_links": 1.0,
+  "top_has_attachments": 0.42
+ }
+}
