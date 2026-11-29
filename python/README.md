@@ -1,10 +1,11 @@
-# mneme-memory
+# tephro
 
-Local, fast long-term memory for AI companions and chat apps. Python bindings for
-[Mneme](../README.md): the Rust engine runs in-process, nothing leaves the machine.
+Fast, local long-term memory for AI assistants, agents, companions, and chat apps.
+Python bindings for [Tephro](../README.md): the Rust engine runs in-process on CPU,
+thread-safely and releasing the GIL, so nothing leaves the machine.
 
 ```python
-from mneme import Memory
+from tephro import Memory
 
 with Memory("my-vault", user_name="Sam", assistant_name="Nova") as mem:
     ctx = mem.context("conv-1", [{"role": "user", "content": "how did the interview go?"}])
@@ -13,4 +14,5 @@ with Memory("my-vault", user_name="Sam", assistant_name="Nova") as mem:
     mem.after_turn("conv-1", user_text, reply, llm=my_llm_text)  # log + save new facts
 ```
 
-See the main README for the full API and the companion integration guide.
+See the [main README](../README.md) for the full API, Obsidian mode, multi-tenant HTTP
+server, MCP server, and benchmark results.

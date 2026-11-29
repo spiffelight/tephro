@@ -1,0 +1,365 @@
+"""Tephro: fast, local long-term memory for AI assistants, agents, companions, and apps.
+
+Two calls per turn are all a chat or agent loop needs::
+
+    from tephro import Memory
+
+    mem = Memory("my-vault", user_name="Sam", assistant_name="Nova")
+
+    def chat(conv, history, user_text, llm):
+        ctx = mem.context(conv, history + [{"role": "user", "content": user_text}])
+        reply = llm(system=PERSONA + "\\n\\n" + ctx.block, messages=history + [{"role": "user", "content": user_text}])
+        mem.after_turn(conv, user_text, reply, llm=lambda prompt: llm(messages=[{"role": "user", "content": prompt}]))
+        return reply
+
+`context` searches memory for the turn and returns a block for the system prompt;
+`after_turn` stores the exchange in the chat log and, given an `llm` callable, lets
+that LLM decide which durable facts to save. Everything stays on this machine except
+what you send to your own LLM.
+
+`Memory` is thread-safe and releases the Python GIL during Rust indexing and search.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterable, Optional, Union
+
+from ._tephro import INSTRUCTIONS, Core
+
+__all__ = ["Memory", "Context", "INSTRUCTIONS", "ensure_model", "TephroError"]
+
+MODEL_REPO = "minishlab/potion-base-8M"
+MODEL_FILES = ("config.json", "tokenizer.json", "model.safetensors")
+
+
+class TephroError(RuntimeError):
+    """An operation was refused (bad arguments, unknown id, a vault already open elsewhere)."""
+
+
+def _cache_dir() -> Path:
+    base = os.environ.get("TEPHRO_HOME") or os.path.join(
+        os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+        "tephro",
+    )
+    return Path(base)
+
+
+def ensure_model(path: Optional[Union[str, Path]] = None, quiet: bool = False) -> Path:
+    """The embedding model directory: `path`, $TEPHRO_MODEL, or a cached copy of
+    potion-base-8M (about 30 MB, downloaded once from Hugging Face on first use)."""
+    if path:
+        return Path(path)
+    if os.environ.get("TEPHRO_MODEL"):
+        return Path(os.environ["TEPHRO_MODEL"])
+    d = _cache_dir() / "potion-base-8M"
+    if all((d / f).exists() for f in MODEL_FILES):
+        return d
+    d.mkdir(parents=True, exist_ok=True)
+    for f in MODEL_FILES:
+        if (d / f).exists():
+            continue
+        url = f"https://huggingface.co/{MODEL_REPO}/resolve/main/{f}"
+        if not quiet:
+            print(f"tephro: downloading {url} (first run only)", file=sys.stderr)
+        tmp = d / (f + ".part")
+        with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as out:
+            while chunk := r.read(1 << 20):
+                out.write(chunk)
+        tmp.replace(d / f)
+    return d
+
+
+@dataclass
+class Context:
+    """What `Memory.context` found for one turn."""
+
+    block: str
+    """Put this in the system prompt for this turn."""
+    turn_id: str
+    status: str
+    none_p: float
+    items: list = field(default_factory=list)
+
+    def __str__(self) -> str:
+        return self.block
+
+
+def _now() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _turns(messages: Iterable[Any]) -> list:
+    """Accept OpenAI-style dicts, {"role", "text"} dicts, or (role, text) pairs; keep user/assistant turns."""
+    out = []
+    for m in messages:
+        if isinstance(m, (tuple, list)):
+            role, text = m[0], m[1]
+            at = m[2] if len(m) > 2 else None
+        else:
+            role, text, at = m.get("role"), m.get("content", m.get("text")), m.get("at")
+        if role not in ("user", "assistant") or not isinstance(text, str) or not text.strip():
+            continue
+        t = {"role": role, "text": text}
+        if at:
+            t["at"] = at if isinstance(at, str) else at.isoformat()
+        out.append(t)
+    return out
+
+
+class Memory:
+    """One vault (a folder of Markdown notes plus Tephro's index in `.tephro/`).
+
+    One process at a time may open a vault, though a `Memory` instance is thread-safe
+    within that process. Use as a context manager, or call `close()`, so buffered chat
+    turns are written and the index is saved.
+    """
+
+    def __init__(
+        self,
+        vault: Union[str, Path],
+        model: Optional[Union[str, Path]] = None,
+        user_name: str = "User",
+        assistant_name: str = "Assistant",
+        watch: bool = True,
+        obsidian: Optional[bool] = None,
+        tephro_folder: str = "Tephro",
+        config: Optional[dict[str, Any]] = None,
+    ):
+        self._core = Core(
+            str(vault),
+            str(ensure_model(model)),
+            user_name,
+            assistant_name,
+            watch,
+            obsidian,
+            tephro_folder,
+            json.dumps(config) if config is not None else None,
+        )
+        self.vault = Path(vault)
+        self.user_name, self.assistant_name = user_name, assistant_name
+        self._lock = threading.Lock()
+        self._conv_start: dict = {}
+        self._since_extract: dict = {}
+
+    # -- plumbing -------------------------------------------------------------
+    def call(self, op: str, **args) -> Any:
+        """Run any operation of `tephro::api` by name (see README)."""
+        args = {k: v for k, v in args.items() if v is not None}
+        try:
+            return json.loads(self._core.call(op, json.dumps(args, default=str)))
+        except RuntimeError as e:
+            raise TephroError(str(e)) from None
+
+    def close(self) -> None:
+        self._core.close()
+
+    def __enter__(self) -> "Memory":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    # -- each turn ------------------------------------------------------------
+    def context(
+        self,
+        conv: str,
+        messages: Iterable[Any],
+        mode: str = "full",
+        k: int = 8,
+        as_of: Optional[str] = None,
+        context_since: Optional[str] = None,
+        facts: int = 5,
+        chunks: int = 10,
+        neighbours: int = 1,
+        bridge: bool = True,
+    ) -> Context:
+        """Search memory for the latest user message (with the turns before it as context).
+        Returns a `Context` whose `.block` goes in the system prompt for this turn."""
+        if context_since is None and as_of is None:
+            with self._lock:
+                context_since = self._conv_start.setdefault(conv, _now())
+        r = self.call(
+            "context",
+            conv=conv,
+            turns=_turns(messages)[-3:],
+            mode=mode,
+            k=k,
+            as_of=as_of,
+            context_since=context_since,
+            facts=facts,
+            chunks=chunks,
+            neighbours=neighbours,
+            bridge=bridge,
+        )
+        return Context(r["block"], r["turn_id"], r["status"], r["none_p"], r["items"])
+
+    def log(self, conv: str, messages: Iterable[Any]) -> list:
+        """Add chat turns to the conversation's transcript memory. Returns ids of notes written."""
+        turns = _turns(messages)
+        if turns:
+            with self._lock:
+                self._conv_start.setdefault(conv, turns[0].get("at") or _now())
+        return self.call("log", conv=conv, turns=turns)["written"]
+
+    def after_turn(
+        self,
+        conv: str,
+        user: str,
+        assistant: str,
+        llm: Optional[Callable[[str], str]] = None,
+        extract_every: int = 1,
+        window: int = 6,
+        at: Optional[str] = None,
+    ) -> dict:
+        """Log the exchange; with `llm` (prompt in, text out), every `extract_every` turns
+        ask it which durable memories to save from the last `window` messages."""
+        turns = [{"role": "user", "content": user, "at": at}, {"role": "assistant", "content": assistant, "at": at}]
+        out = {"written": self.log(conv, turns), "stored": []}
+        with self._lock:
+            hist = self._since_extract.setdefault(conv, [])
+            hist.extend(turns)
+            del hist[:-window]
+            n = self._since_extract.setdefault(conv + "\0n", 0) + 1
+            self._since_extract[conv + "\0n"] = n
+            snapshot = list(hist)
+        if llm is not None and n % max(1, extract_every) == 0:
+            out["stored"] = self.extract(snapshot, llm, as_of=at)
+        return out
+
+    def extract(self, messages: Iterable[Any], llm: Callable[[str], str], max: int = 5, as_of: Optional[str] = None) -> list:
+        """Have `llm` pick memories worth keeping from `messages` and store them
+        (deduplicated; updates supersede the old version). Returns what was stored."""
+        prompt = self.call(
+            "extract_prompt",
+            turns=_turns(messages),
+            max=max,
+            as_of=as_of,
+            user_name=self.user_name,
+            assistant_name=self.assistant_name,
+        )["prompt"]
+        answer = llm(prompt)
+        try:
+            return self.call("apply_extraction", answer=answer, as_of=as_of)["stored"]
+        except TephroError:
+            return []  # the LLM did not answer with JSON; skip this turn
+
+    # -- model tools ----------------------------------------------------------
+    def tools(self, fmt: str = "openai") -> list:
+        """Function-calling schemas: "openai" (OpenAI, DeepSeek, llama.cpp, Ollama) or "mcp"."""
+        return self.call("openai_tools" if fmt == "openai" else "tools")
+
+    instructions = INSTRUCTIONS
+    """Tool-usage instructions for the model; add them to the system prompt with `tools()`."""
+
+    def handle_tool_call(self, name: str, arguments: Union[str, dict, None], conv: Optional[str] = None) -> str:
+        """Run a tool call from the model and return the JSON string to send back as the
+        tool message. Errors come back as {"error": ...} so the model can recover."""
+        try:
+            args = json.loads(arguments) if isinstance(arguments, str) else dict(arguments or {})
+            if conv and name == "recall":
+                args.setdefault("conv", conv)
+            return json.dumps(self.call(name, **args), ensure_ascii=False)
+        except (TephroError, json.JSONDecodeError, TypeError) as e:
+            return json.dumps({"error": str(e)})
+
+    def recall(self, query: str, **kw) -> dict:
+        return self.call("recall", query=query, **kw)
+
+    def get(self, ids: Union[str, list]) -> list:
+        return self.call("get", ids=[ids] if isinstance(ids, str) else ids)
+
+    def remember(self, title: str, body: str, **kw) -> dict:
+        return self.call("remember", title=title, body=body, **kw)
+
+    def forget(self, id: str) -> dict:
+        return self.call("forget", id=id)
+
+    def feedback(self, turn_id: str, **kw) -> dict:
+        return self.call("feedback", turn_id=turn_id, **kw)
+
+    def drop_log(self, conv: str) -> None:
+        """Discard a conversation's not-yet-written turns (a private chat, or a forget request)."""
+        self.call("drop_log", conv=conv)
+
+    def flush(self) -> list:
+        """Write buffered chat turns now (they are also written on close and on next open)."""
+        return self.call("flush")["written"]
+
+    def compact(self) -> dict:
+        """Reclaim tombstoned in-memory rows without dropping live session state."""
+        return self.call("compact")
+
+    def import_export(self, source: Union[str, Path, dict, list]) -> dict:
+        """Import ChatGPT (`conversations.json` or `.zip`), Claude (`conversations.json` or `.zip`),
+        OpenAI/ShareGPT JSON or `.jsonl`, plain `.txt`/`.md` files, folders, or in-memory dicts/lists.
+        Idempotent: re-importing the same export skips already-ingested conversations and notes."""
+        if isinstance(source, (dict, list)):
+            return self.call("import", data=source)
+
+        def _merge(acc: dict, part: dict) -> dict:
+            for k in ("conversations", "turns", "transcript_chunks", "notes", "skipped_existing"):
+                acc[k] = acc.get(k, 0) + part.get(k, 0)
+            return acc
+
+        p = Path(source)
+        if not p.exists():
+            raise TephroError(f"import path does not exist: {p}")
+
+        if p.is_dir():
+            conv_json = p / "conversations.json"
+            if conv_json.is_file():
+                return self.import_export(conv_json)
+            totals = {"conversations": 0, "turns": 0, "transcript_chunks": 0, "notes": 0, "skipped_existing": 0}
+            for f in sorted(p.rglob("*")):
+                if f.is_file() and not any(part.startswith(".") for part in f.relative_to(p).parts):
+                    if f.suffix.lower() in (".json", ".jsonl", ".ndjson", ".txt", ".md", ".zip"):
+                        _merge(totals, self.import_export(f))
+            return totals
+
+        ext = p.suffix.lower()
+        if ext == ".zip":
+            import zipfile
+
+            totals = {"conversations": 0, "turns": 0, "transcript_chunks": 0, "notes": 0, "skipped_existing": 0}
+            with zipfile.ZipFile(p, "r") as zf:
+                names = zf.namelist()
+                conv_entries = [n for n in names if Path(n).name == "conversations.json"]
+                if conv_entries:
+                    for name in conv_entries:
+                        raw = zf.read(name).decode("utf-8-sig")
+                        _merge(totals, self.call("import", data=json.loads(raw)))
+                    return totals
+                for name in sorted(names):
+                    if name.endswith("/") or Path(name).name.startswith("."):
+                        continue
+                    sub_ext = Path(name).suffix.lower()
+                    if sub_ext == ".json":
+                        _merge(totals, self.call("import", data=json.loads(zf.read(name).decode("utf-8-sig"))))
+                    elif sub_ext in (".jsonl", ".ndjson"):
+                        _merge(totals, self.call("import", jsonl=zf.read(name).decode("utf-8-sig")))
+                    elif sub_ext in (".md", ".txt"):
+                        _merge(
+                            totals,
+                            self.call("import", text=zf.read(name).decode("utf-8-sig"), label=name, markdown=(sub_ext == ".md")),
+                        )
+            return totals
+
+        raw = p.read_text(encoding="utf-8-sig")
+        if ext == ".json":
+            return self.call("import", data=json.loads(raw))
+        if ext in (".jsonl", ".ndjson"):
+            return self.call("import", jsonl=raw)
+        if ext in (".md", ".txt"):
+            return self.call("import", text=raw, label=p.name, markdown=(ext == ".md"))
+        raise TephroError(f"unsupported import extension: {ext}")
+
+
+    def stats(self) -> dict:
+        return self.call("stats")

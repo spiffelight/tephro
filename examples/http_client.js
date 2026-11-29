@@ -1,35 +1,35 @@
-// Using Mneme from JavaScript / TypeScript (Node 18+, Electron, Tauri, a browser extension
-// talking to localhost): start `mneme-server <vault>` and call it over HTTP.
+// Using Tephro from JavaScript / TypeScript (Node 18+, Electron, Tauri, or a browser app
+// with `--cors "*"`): start `tephro-server <vault>` and use `TephroClient` from `sdk/js/`.
 //
-//   mneme-server ./vault --model ./models/potion-base-8M --port 7701
+//   tephro-server ./vault --port 7701
+//   # or multi-tenant: tephro-server --tenants-dir ./tenants --port 7701
 //   node examples/http_client.js
 
-const MNEME = "http://127.0.0.1:7701/v1/";
-
-async function mneme(op, args = {}) {
-  const r = await fetch(MNEME + op, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(args) });
-  const body = await r.json();
-  if (!r.ok) throw new Error(body.error);
-  return body;
-}
+import { TephroClient } from "../sdk/js/index.mjs";
 
 async function main() {
-  const conv = "demo";
-  await mneme("remember", { title: "Dog", body: "The user's dog is a beagle called Pixel." });
+  const mem = new TephroClient({
+    url: "http://127.0.0.1:7701",
+    userName: "Sam",
+    assistantName: "Nova",
+  });
 
-  // Every turn: memory block for the system prompt...
+  const conv = "demo";
+  await mem.remember("Dog", "Sam's dog is a beagle called Pixel.");
+
+  // 1. Every turn: get the memory block for the system prompt...
   const user = "Pixel chewed my shoe again";
-  const ctx = await mneme("context", { conv, turns: [{ role: "user", text: user }] });
+  const ctx = await mem.context(conv, [{ role: "user", content: user }]);
   console.log(ctx.block);
 
   // ...your LLM call goes here, with ctx.block in the system prompt...
   const reply = "Oh no, not again! Beagles and shoes...";
 
-  // ...then log the exchange (and optionally run extract_prompt / apply_extraction with your LLM).
-  await mneme("log", { conv, turns: [{ role: "user", text: user }, { role: "assistant", text: reply }] });
+  // 2. Log the exchange (pass `{ llm }` to also extract durable facts & living entity cards).
+  await mem.afterTurn(conv, user, reply);
 
   // Tools for function calling (OpenAI format):
-  const tools = await (await fetch(MNEME + "openai_tools")).json();
+  const tools = await mem.tools("openai");
   console.log(tools.map((t) => t.function.name));
 }
 

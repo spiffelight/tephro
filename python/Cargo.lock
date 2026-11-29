@@ -449,35 +449,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mneme"
-version = "0.1.0"
-dependencies = [
- "aho-corasick",
- "anyhow",
- "chrono",
- "clap",
- "notify",
- "rand 0.8.8",
- "rayon",
- "serde",
- "serde_json",
- "serde_yaml",
- "tiny_http",
- "ulid",
- "unicode-normalization",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "mneme-python"
-version = "0.2.0"
-dependencies = [
- "mneme",
- "pyo3",
- "serde_json",
-]
-
-[[package]]
 name = "notify"
 version = "8.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -712,6 +683,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex"
+version = "1.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
+name = "regex-automata"
+version = "0.4.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad8553b9b26413251cbf30e620595c7a41b3887f03da04579c0e6b0d6a06b4b2"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-syntax",
+]
+
+[[package]]
+name = "regex-syntax"
+version = "0.8.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -833,6 +833,36 @@ name = "target-lexicon"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
+
+[[package]]
+name = "tephro"
+version = "0.2.0"
+dependencies = [
+ "aho-corasick",
+ "anyhow",
+ "chrono",
+ "clap",
+ "notify",
+ "rand 0.8.8",
+ "rayon",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tiny_http",
+ "ulid",
+ "unicode-normalization",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "tephro-python"
+version = "0.2.0"
+dependencies = [
+ "pyo3",
+ "serde_json",
+ "tephro",
+]
 
 [[package]]
 name = "tiny_http"

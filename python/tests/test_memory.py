@@ -1,10 +1,10 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from pathlib import Path
 
 import pytest
 
-from mneme import Memory, MnemeError
+from tephro import Memory, TephroError
 
 MODEL = Path(__file__).resolve().parents[2] / "models" / "potion-base-8M"
 
@@ -78,7 +78,7 @@ def test_vault_opens_once(tmp_path):
 def test_closed_memory_refuses(tmp_path):
     m = Memory(tmp_path / "v", model=MODEL if MODEL.exists() else None)
     m.close()
-    with pytest.raises(MnemeError):
+    with pytest.raises(TephroError):
         m.stats()
 
 
@@ -92,3 +92,114 @@ def test_context_leaves_out_the_live_conversation_transcript(mem):
     convs = [it["title"] for it in ctx.items]
     assert ctx.items, "the old conversation is found"
     assert all("2026-01-01" in t for t in convs), convs
+
+
+def test_thread_safe_concurrent_access_and_compact(mem):
+    def worker(i: int):
+        r = mem.remember(f"Topic {i}", f"Worker {i} investigates quantum sensor {i}.", op_id=f"op-{i}")
+        hits = mem.recall(f"quantum sensor {i}")["items"]
+        ctx = mem.context(f"conv-{i}", [{"role": "user", "content": f"status of quantum sensor {i}"}])
+        return r["id"], len(hits), len(ctx.block)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(worker, range(24)))
+
+    assert len(results) == 24
+    assert all(nhits >= 1 and blen > 20 for _, nhits, blen in results)
+    for rid, _, _ in results[:10]:
+        mem.forget(rid)
+    res = mem.compact()
+    assert res["compacted"] is True
+    assert res["stats"]["notes"] == 14
+
+
+def test_config_overrides_stemming_and_static_colbert_abstention(tmp_path):
+    model = MODEL if MODEL.exists() else None
+    with Memory(tmp_path / "v", model=model, watch=False, config={"stem_bm25": True, "maxsim_weight": 2.0}) as m:
+        art = m.remember("Art", "Melanie loves painting watercolors of mountain lakes and plays the clarinet.")
+        m.remember("Groceries", "Bought oat milk, sourdough bread, and olive oil.")
+        hits = m.recall("What musical instrument does Melanie play and what has she painted?")["items"]
+        assert hits and hits[0]["id"] == art["id"]
+        unrelated = m.recall("quantum chromodynamics lattice gauge theory")
+        assert unrelated["status"] == "none"
+        m.forget(art["id"])
+        after = m.recall("Melanie clarinet watercolors")["items"]
+        assert all(h["id"] != art["id"] for h in after)
+
+
+@pytest.mark.skipif(not MODEL.exists(), reason="requires potion-base-8M static model")
+def test_speaker_scoped_attribution_prefers_named_speaker_utterance(tmp_path):
+    with Memory(tmp_path / "v", model=MODEL, user_name="Caroline", assistant_name="Melanie", watch=False) as m:
+        # Chunk 1: Caroline painted a sunset; Melanie only compliments her.
+        m.log(
+            "s1",
+            [
+                ("user", "I just finished painting a bright sunset over the ocean today, Melanie!"),
+                ("assistant", "Wow Caroline, that sounds awesome and so relaxing!"),
+            ],
+        )
+        c1 = m.flush()[0]
+        # Chunk 2: Melanie herself painted a horse and went running to de-stress.
+        m.log(
+            "s2",
+            [
+                ("user", "What have you been up to this weekend, Melanie?"),
+                ("assistant", "I painted a wild horse on wooden canvas and went running to de-stress!"),
+            ],
+        )
+        c2 = m.flush()[0]
+
+        r_paint = m.recall("What has Melanie painted?", transcript=True)["items"]
+        assert r_paint[0]["id"] == c2
+        r_stress = m.recall("What does Melanie do to destress?", transcript=True)["items"]
+        assert r_stress[0]["id"] == c2
+        r_caroline = m.recall("What has Caroline painted?", transcript=True)["items"]
+        assert r_caroline[0]["id"] == c1
+
+
+def test_import_export_zip_and_dictionary_typo_guard(tmp_path):
+    import zipfile
+
+    export_zip = tmp_path / "chatgpt-export.zip"
+    chatgpt_payload = [
+        {
+            "id": "conv-zip-1",
+            "create_time": 1716000000.0,
+            "current_node": "m2",
+            "mapping": {
+                "m1": {
+                    "id": "m1",
+                    "parent": None,
+                    "message": {
+                        "author": {"role": "user"},
+                        "create_time": 1716000005.0,
+                        "content": {"parts": ["Mirela taught me porcelain throwing on Tuesday."]},
+                    },
+                },
+                "m2": {
+                    "id": "m2",
+                    "parent": "m1",
+                    "message": {
+                        "author": {"role": "assistant"},
+                        "create_time": 1716000010.0,
+                        "content": {"parts": ["Porcelain takes steady centering!"]},
+                    },
+                },
+            },
+        }
+    ]
+    with zipfile.ZipFile(export_zip, "w") as zf:
+        zf.writestr("conversations.json", json.dumps(chatgpt_payload))
+
+    model = MODEL if MODEL.exists() else None
+    with Memory(tmp_path / "v", model=model, watch=False) as m:
+        rep = m.import_export(export_zip)
+        assert rep["conversations"] == 1 and rep["turns"] == 2
+        rep_again = m.import_export(export_zip)
+        assert rep_again["conversations"] == 0 and rep_again["skipped_existing"] == 1
+
+        # Name typo (`Mirella` -> `mirela`) finds the imported chat, while real English words
+        # absent from the vault (`quantum`, `parrot`) never false-match and abstain cleanly.
+        hits = m.recall("What did Mirella teach on Tuesday?")["items"]
+        assert hits and "porcelain" in hits[0]["text"]
+        assert m.recall("quantum chromodynamics lattice")["status"] == "none"

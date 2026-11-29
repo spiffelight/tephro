@@ -3,14 +3,14 @@ requires = ["maturin>=1.7,<2"]
 build-backend = "maturin"
 
 [project]
-name = "mneme-memory"
+name = "tephro"
 version = "0.2.0"
 description = "Local, fast long-term memory for AI companions and chat apps"
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "Apache-2.0" }
 requires-python = ">=3.9"
 classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: 3", "Topic :: Scientific/Engineering :: Artificial Intelligence"]
 
 [tool.maturin]
 python-source = "pysrc"
-module-name = "mneme._mneme"
+module-name = "tephro._tephro"

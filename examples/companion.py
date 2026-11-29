@@ -3,7 +3,7 @@
 Works with any OpenAI-compatible chat endpoint: Ollama, LM Studio, llama.cpp's server,
 vLLM, or a hosted API such as DeepSeek.
 
-    pip install mneme-memory
+    pip install tephro
     python examples/companion.py --base-url http://localhost:11434/v1 --model llama3.1
 
     # hosted: set the key in the environment first
@@ -14,7 +14,7 @@ Markdown notes you can read and edit.
 """
 import argparse, json, os, urllib.request, uuid
 
-from mneme import Memory
+from tephro import Memory
 
 PERSONA = ("You are Nova, the user's warm, attentive companion. Reply in a few natural sentences. "
            "Never invent shared history: if you don't find a memory and it matters, say so.")
