@@ -28,7 +28,7 @@ Most AI memory tools (**Mem0**, **Zep**, **Letta**) are full platforms: they ask
 **Tephro is not a platform — it is the engine.** Think **SQLite for AI memory**:
 
 * **No database. No server. Just a local folder.** Tephro runs in-process on plain CPU and stores everything inside a normal directory on disk.
-* **More accurate than feeding the entire chat.** On the LoCoMo multi-session memory benchmark (identical DeepSeek reader & judge), Tephro scores **84.7%** — ahead of Mem0 (**83.0%**) and ahead of dumping the entire 21k-token conversation (**78.3%**, where long context distracts the model).
+* **More accurate than feeding the entire chat.** On the LoCoMo multi-session memory benchmark (identical DeepSeek setup), Tephro reaches **88.0%** with agent tool-calling (`85.0%` single-shot `full` mode, `85.3%` on `deepseek-v4-pro`) — ahead of Mem0 (**83.0%**) and ahead of dumping the entire conversation (**78.3%–82.7%**, where long context distracts the model, especially on time questions).
 * **Sub-millisecond at personal scale, fast at 1,000,000 memories.** Searches `1,000` memories in **0.27 ms**, `10,000` in **0.91 ms**, `100,000` in **3.8 ms** (`25.7 MB` RAM, quantized `int8`), and scales to `1,000,000` in **~35 ms** (`~256 MB` RAM) — with **0 GPU** and **0 LLM calls** required to index.
 * **Works anywhere.** Drop it into **Python**, **Rust**, **JavaScript/TypeScript**, **HTTP**, **MCP** (Claude / Cursor / agents), or directly on an **Obsidian vault** (live `[[wikilinks]]` + backlinks without ever modifying your own notes).
 * **Clean lifecycle & provable `forget`.** Facts supersede old values cleanly when things change; deleting a memory scrubs its bytes out of files, logs, indexes, aliases, and caches before returning.
@@ -164,11 +164,11 @@ let mut mem = Tephro::open("./my-vault", embedder, Config::default())?;
 
 `context()` supports three modes depending on your token budget:
 
-| Mode | What goes in the prompt | LoCoMo accuracy | Avg prompt tokens |
+| Mode | What goes in the prompt | LoCoMo accuracy (`flash` / `v4-pro`) | Avg prompt tokens |
 |---|---|---|---|
-| `mode="full"` *(default)* | Top 5 saved facts + 10 non-overlapping chat episodes (each with ±1 neighbour chunks) | **84.7%** | ≈5,800 |
-| `mode="compact"` | Top 10 chat excerpts only (0 LLM extraction needed) | 79.7% | **≈2,600** |
-| `mode="shortlist"` | Compact candidate list with IDs & probabilities for tool-using models | Agent-driven *(93.7% recall@10)* | **≈400–700** |
+| `mode="full"` *(default)* | Top 5 saved facts + 10 non-overlapping chat episodes (each with ±1 neighbour chunks) | **85.0% / 85.3%** | ≈6,550 |
+| `mode="compact"` | Top 10 chat excerpts only (0 LLM extraction needed) | **82.0% / 84.0%** | **≈2,670** |
+| `mode="shortlist"` | Compact candidate list with IDs & probabilities + `get`/`recall` tools | **88.0% / 84.3%** | **≈500** initial *(≈5,100 w/ tools)* |
 
 ### Giving Your Model Direct Memory Tools
 
@@ -186,17 +186,41 @@ system_prompt += "\n\n" + mem.instructions
 
 ### Accuracy & Speed Head-to-Head (LoCoMo, Identical Setup)
 
-Evaluated on the same 300 stratified multi-session LoCoMo questions using the **exact same DeepSeek reader and judge** ([eval/mem0_locomo.py](eval/mem0_locomo.py), [eval/locomo_modes.py](eval/locomo_modes.py)):
+Evaluated on the same 300 stratified multi-session LoCoMo questions using the **exact same reader and judge** ([eval/mem0_locomo.py](eval/mem0_locomo.py), [eval/locomo_modes.py](eval/locomo_modes.py), [eval/results/tephro_locomo_summary.json](eval/results/tephro_locomo_summary.json)):
 
-| System | Answer accuracy | Multi-hop / Time / Open / Single | Search latency (p50) | Indexing LLM cost (10 convs) |
+#### 1. Standard Head-to-Head (`deepseek-flash`)
+
+| System | Answer accuracy | Multi-hop / Time / Open / Single | Context latency (p50) | Indexing LLM cost (10 convs) |
 |---|---|---|---|---|
-| **Tephro `full`** *(default)* | **84.7%** | **69.1 / 87.3 / 50.0 / 92.7** | **0.40 ms** *(0.47 ms p95)* | 0 for chat log; ~2 min optional facts |
-| **Tephro `compact`** | 79.7% | 58.2 / 81.0 / 44.4 / 90.2 | **0.22 ms** | **0 LLM calls** |
+| **Tephro `shortlist` + tools** | **88.0%** | **72.7 / 87.3 / 66.7 / 95.7** | **0.69 ms** *(1.00 ms p95)* | 0 for chat log; ~2 min optional facts |
+| **Tephro `full`** *(default)* | **85.0%** | 65.5 / 85.7 / 55.6 / 94.5 | **1.39 ms** *(3.11 ms p95)* | 0 for chat log; ~2 min optional facts |
 | **Mem0** (`v2.2.1 + bge-small`) | 83.0% | 67.3 / 87.3 / 38.9 / 91.5 | 156 ms *(288 ms p95)* | 6,022 LLM saves (~8 h serial) |
-| **Full chat dump** (21k tokens) | 78.3% | 65.5 / 63.5 / 50.0 / 91.5 | 0.00 ms *(no search)* | 0 |
+| **Tephro `compact`** | **82.0%** | 63.6 / 81.0 / 33.3 / 93.9 | **0.79 ms** *(1.12 ms p95)* | **0 LLM calls** |
+| **Full chat dump** (21k tokens) | 78.3% | 65.5 / 63.5 / 50.0 / 91.5 | 0.00 ms *(skips search)* | 0 |
 | **Keyword search** (BM25) | 68.3% | 61.8 / 31.7 / 27.8 / 89.0 | 0.09 ms *(0.16 ms p95)* | 0 |
 
-*Full 1,531-question LoCoMo evidence retrieval (no LLM): **93.7%** `any@10` (**62.5%** `any@1`) at **0.85 ms** p50; **96.8%** `any` / **88.4%** `all` gold episodes covered in `full` mode at **0.97 ms** p50.*
+#### 2. Frontier Reader & Judge (`deepseek-v4-pro`)
+
+| System | Answer accuracy | Multi-hop / Time / Open / Single | Avg prompt tokens | Gain vs. Full Chat |
+|---|---|---|---|---|
+| **Tephro `full`** | **85.3%** | 74.5 / **84.1** / 50.0 / 93.3 | 6,553 | **+2.6 pts** *(+23.8 pts on Time)* |
+| **Tephro `shortlist` + tools** | **84.3%** | 72.7 / 82.5 / 50.0 / 92.7 | 5,144 | **+1.6 pts** |
+| **Tephro `compact`** *(0 LLM indexing)* | **84.0%** | 72.7 / 79.4 / 50.0 / 93.3 | **2,667** | **+1.3 pts** *(at 10× fewer tokens)* |
+| **Full chat dump** (all sessions) | 82.7% | **80.0** / 60.3 / 55.6 / 95.1 | 25,478 | baseline |
+
+*Full 1,531-question LoCoMo evidence retrieval (no LLM): **93.7%** `any@10` (**62.5%** `any@1`) on raw `recall` at **0.85 ms** p50; **96.8%** `any` / **88.4%** `all` gold episodes covered in `full` mode at **0.97 ms** p50.*
+
+#### 3. Comparing Against Public Cloud Leaderboards (Why Full-Context Baselines Differ)
+
+Published LoCoMo blog posts use different LLM readers and judge rubrics (for example, GPT-4o-mini judges grade Full-Context around `~87.5%`, whereas DeepSeek judges grade the same Full-Context transcripts at `78.3%–82.7%`). Comparing **gain over each benchmark's own Full-Context baseline** puts systems on common ground:
+
+| System | Architecture | Reported Accuracy | Own Full-Context Baseline | Gain vs. Full-Context |
+|---|---|---|---|---|
+| **Tephro (`shortlist` + tools / `full`)** | **In-process local Rust CPU engine** | **88.0% / 85.0%** | 78.3% | **+9.7 / +6.7 pts** |
+| **OctaMem** *(vendor report)* | Cloud LLM insight & temporal pipeline | 93.5% | ~87.5% | ~+6.0 pts |
+| **Mem0** *(our identical run)* | Hybrid vector + LLM extraction platform | 83.0% | 78.3% | +4.7 pts |
+| **Backboard** *(vendor report)* | Managed cloud message-memory API | 90.1% | ~87.5% | ~+2.6 pts |
+| **Memori** *(vendor report)* | Cloud LLM semantic-triple pipeline | 87.0% | 87.5% | −0.5 pts |
 
 ### CPU Scaling Ladder (`potion-base-8M`, Pure CPU, No GPU)
 
