@@ -3,6 +3,13 @@
   "version": "0.2.0",
   "description": "Zero-dependency TypeScript/JavaScript client for Tephro (tephro-server)",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/spiffelight/tephro#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/spiffelight/tephro.git",
+    "directory": "sdk/js"
+  },
+  "keywords": ["memory", "ai", "rag", "llm", "agents", "tephro"],
   "type": "module",
   "main": "./index.mjs",
   "types": "./index.d.ts",

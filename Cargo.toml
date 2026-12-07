@@ -9,6 +9,8 @@ readme = "README.md"
 repository = "https://github.com/spiffelight/tephro"
 keywords = ["memory", "rag", "embeddings", "mcp", "obsidian"]
 categories = ["database-implementations", "science", "text-processing"]
+# Keep the published crate small: no benchmarks, datasets, media or bindings.
+include = ["/src/**", "/Cargo.toml", "/README.md", "/LICENSE", "/NOTICE", "/CHANGELOG.md"]
 
 [dependencies]
 anyhow = "1"
@@ -29,9 +31,12 @@ unicode-segmentation = "1"
 candle-core = { version = "0.11", optional = true }
 candle-nn = { version = "0.11", optional = true }
 candle-transformers = { version = "0.11", optional = true }
+ureq = { version = "3", optional = true }
 
 [features]
-default = ["transformer"]
+default = ["transformer", "download"]
+# Download the default embedding model (potion-base-8M, ~30 MB) on first run when none is found.
+download = ["dep:ureq"]
 # Small transformer embedders (bge-small, MiniLM) on CPU, pure Rust via candle.
 transformer = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers"]
 

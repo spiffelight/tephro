@@ -115,8 +115,19 @@ pub fn cache_dir() -> PathBuf {
     PathBuf::from(".tephro-cache")
 }
 
+/// Hugging Face repository of the default embedding model.
+pub const DEFAULT_MODEL_REPO: &str = "minishlab/potion-base-8M";
+/// Files that make up a Model2Vec model directory.
+pub const MODEL_FILES: [&str; 3] = ["config.json", "tokenizer.json", "model.safetensors"];
+
+fn model_complete(dir: &Path) -> bool {
+    MODEL_FILES.iter().all(|f| dir.join(f).exists())
+}
+
 /// Resolve the embedding model directory: explicit path, `$TEPHRO_MODEL`, local
-/// `./models/potion-base-8M` if present, or the standard OS cache directory.
+/// `./models/potion-base-8M` if present, or the standard OS cache directory. With the
+/// `download` feature, a missing default model is downloaded once (about 30 MB) into the
+/// cache directory; set `TEPHRO_OFFLINE=1` to prevent that.
 pub fn resolve_model_dir(explicit: Option<&Path>) -> PathBuf {
     if let Some(p) = explicit {
         return p.to_path_buf();
@@ -125,14 +136,48 @@ pub fn resolve_model_dir(explicit: Option<&Path>) -> PathBuf {
         return PathBuf::from(env_m);
     }
     let local = PathBuf::from("models").join("potion-base-8M");
-    if local.join("model.safetensors").exists() {
+    if model_complete(&local) {
         return local;
     }
     let cached = cache_dir().join("potion-base-8M");
-    if cached.join("model.safetensors").exists() {
+    if model_complete(&cached) {
         return cached;
     }
+    #[cfg(feature = "download")]
+    if std::env::var_os("TEPHRO_OFFLINE").filter(|s| !s.is_empty() && s != "0").is_none() {
+        match download_model(DEFAULT_MODEL_REPO, &cached) {
+            Ok(()) => return cached,
+            Err(e) => eprintln!(
+                "tephro: could not download the embedding model ({e:#}); pass --model <dir> or set TEPHRO_MODEL"
+            ),
+        }
+    }
     local
+}
+
+/// Download a Model2Vec model from Hugging Face into `dir` (skips files already there).
+/// Progress goes to stderr only, so stdio protocols such as MCP stay clean.
+#[cfg(feature = "download")]
+pub fn download_model(repo: &str, dir: &Path) -> Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    for f in MODEL_FILES {
+        let dest = dir.join(f);
+        if dest.exists() {
+            continue;
+        }
+        let url = format!("https://huggingface.co/{repo}/resolve/main/{f}");
+        eprintln!("tephro: downloading {url} (first run only)");
+        let resp = ureq::get(&url).call().with_context(|| format!("GET {url}"))?;
+        let tmp = dir.join(format!("{f}.part"));
+        {
+            let mut out = std::fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+            std::io::copy(&mut resp.into_body().into_reader(), &mut out).with_context(|| format!("read {url}"))?;
+            out.flush()?;
+        }
+        std::fs::rename(&tmp, &dest).with_context(|| format!("move {} into place", dest.display()))?;
+    }
+    Ok(())
 }
 
 /// Load a shared `Arc<dyn Embedder>` from a model directory: BERT-style transformer (with

@@ -5,6 +5,7 @@
     A fast, local, CPU-only Rust memory engine for AI apps, coding agents, and Obsidian vaults.
   </p>
   <p align="center">
+    <a href="https://github.com/spiffelight/tephro/actions/workflows/ci.yml"><img src="https://github.com/spiffelight/tephro/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-7c6cff.svg" alt="License: Apache 2.0"></a>
     <img src="https://img.shields.io/badge/Engine-Pure_Rust-orange.svg" alt="Pure Rust">
     <img src="https://img.shields.io/badge/Runtime-CPU_Only-f4c64f.svg" alt="CPU Only">
@@ -72,20 +73,18 @@ Add `tephro-mcp` to your MCP client config (Claude Desktop, Cursor, Windsurf, et
 }
 ```
 
+Get `tephro-mcp` from the [latest release](https://github.com/spiffelight/tephro/releases/latest) (Linux, macOS, Windows) or with `cargo install tephro`. The first run downloads the 30 MB embedding model once; for offline use, pass `--model <dir>` and set `TEPHRO_OFFLINE=1`.
+
 ---
 
 ### Option B — Add It Yourself in 3 Lines
 
 #### Python *(recommended for AI apps & companions)*
 
-Install a prebuilt wheel from [GitHub Releases](../../releases) (Python ≥ 3.9, **no Rust toolchain required**), or build locally:
+Python ≥ 3.9, **no Rust toolchain required**:
 
 ```bash
-# From a GitHub Release wheel:
-pip install tephro-*.whl
-
-# Or from source (requires Rust):
-pip install maturin && cd python && maturin develop --release
+pip install tephro
 ```
 
 ```python
@@ -119,10 +118,10 @@ tephro-server --vault ./my-vault --port 8765
 tephro-server --tenants-dir ./tenants --max-open-vaults 128 --token "$TEPHRO_TOKEN" --port 8765
 ```
 
-Connect from Node.js, Bun, Deno, or the browser using the zero-dependency typed SDK in [sdk/js/](sdk/js/):
+Connect from Node.js, Bun, Deno, or the browser using the zero-dependency typed client (`npm install tephro-client`, source in [sdk/js/](sdk/js/)):
 
 ```js
-import { TephroClient } from "./sdk/js/index.mjs";
+import { TephroClient } from "tephro-client";
 
 const mem = new TephroClient({ baseUrl: "http://127.0.0.1:8765", tenant: "user_42" });
 const { block } = await mem.context("conv-1", [{ role: "user", content: "What did I say about Tokyo?" }]);
@@ -151,6 +150,8 @@ mem = Memory("/path/to/MyObsidianVault")
 * **Safe delete & live sync.** Calling `forget` on a user note moves it to Obsidian's `.trash/`. External edits in Obsidian are indexed in milliseconds.
 
 #### Rust Crate
+
+`cargo add tephro`
 
 ```rust
 use tephro::{Config, Memory, Tephro};
