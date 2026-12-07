@@ -1,0 +1,2 @@
+# npm runs bin.mjs through its shebang; CRLF would break it on macOS and Linux.
+sdk/js/** text eol=lf

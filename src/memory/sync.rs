@@ -275,9 +275,16 @@ impl Tephro {
         let VaultBackend::Open { path, watch, .. } = &mut self.backend else { bail!("watch needs a vault") };
         let (tx, rx) = std::sync::mpsc::channel();
         let root = path.clone();
+        // Some backends (macOS FSEvents) report resolved paths, e.g. /private/var/... for a
+        // vault opened as /var/...; map those back under the vault path we index by.
+        let canon = std::fs::canonicalize(&root).ok().filter(|c| *c != root);
         let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(ev) = res {
                 for p in ev.paths {
+                    let p = match canon.as_ref().and_then(|c| p.strip_prefix(c).ok()) {
+                        Some(rel) => root.join(rel),
+                        None => p,
+                    };
                     if is_note_path(&root, &p) {
                         let _ = tx.send(p);
                     }
