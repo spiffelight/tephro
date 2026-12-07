@@ -1,7 +1,7 @@
 {
-  "name": "tephro-client",
+  "name": "tephro",
   "version": "0.2.0",
-  "description": "Zero-dependency TypeScript/JavaScript client for Tephro (tephro-server)",
+  "description": "Local long-term memory for AI apps and agents: npx tephro mcp <vault>, or a zero-dependency client for tephro-server",
   "license": "Apache-2.0",
   "homepage": "https://github.com/spiffelight/tephro#readme",
   "repository": {
@@ -9,19 +9,29 @@
     "url": "git+https://github.com/spiffelight/tephro.git",
     "directory": "sdk/js"
   },
-  "keywords": ["memory", "ai", "rag", "llm", "agents", "tephro"],
+  "keywords": ["memory", "ai", "rag", "llm", "agents", "mcp", "tephro"],
   "type": "module",
   "main": "./index.mjs",
   "types": "./index.d.ts",
+  "bin": {
+    "tephro": "./bin.mjs"
+  },
   "exports": {
     ".": {
       "types": "./index.d.ts",
       "import": "./index.mjs"
+    },
+    "./server": {
+      "types": "./server.d.ts",
+      "import": "./server.mjs"
     }
   },
   "files": [
     "index.mjs",
     "index.d.ts",
+    "server.mjs",
+    "server.d.ts",
+    "bin.mjs",
     "README.md"
   ],
   "engines": {

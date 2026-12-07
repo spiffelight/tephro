@@ -21,6 +21,9 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             archive: tephro-linux-x86_64.tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: tephro-linux-arm64.tar.gz
           # GitHub retired the macos-13 and macos-14 images; macos-15 (Apple Silicon)
           # builds both Mac targets, cross-compiling for Intel.
           - os: macos-15

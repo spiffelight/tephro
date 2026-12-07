@@ -60,20 +60,20 @@ Inspect this project and evaluate adding Tephro (https://github.com/spiffelight/
 
 #### Give Any MCP Agent Local Memory in 10 Seconds
 
-Add `tephro-mcp` to your MCP client config (Claude Desktop, Cursor, Windsurf, etc.) — works with an empty folder *or* straight on an existing Obsidian vault:
+Add Tephro to your MCP client config (Claude Desktop, Cursor, Windsurf, etc.) — works with an empty folder *or* straight on an existing Obsidian vault. Needs Node.js 18+:
 
 ```json
 {
   "mcpServers": {
     "tephro": {
-      "command": "tephro-mcp",
-      "args": ["/path/to/your-vault"]
+      "command": "npx",
+      "args": ["-y", "tephro", "mcp", "/path/to/your-vault"]
     }
   }
 }
 ```
 
-Get `tephro-mcp` from the [latest release](https://github.com/spiffelight/tephro/releases/latest) (Linux, macOS, Windows) or with `cargo install tephro`. The first run downloads the 30 MB embedding model once; for offline use, pass `--model <dir>` and set `TEPHRO_OFFLINE=1`.
+The first run downloads the binary (~10 MB) and the embedding model (~30 MB) once. Without Node, get `tephro-mcp` from the [latest release](https://github.com/spiffelight/tephro/releases/latest) or `cargo install tephro`, and use `"command": "tephro-mcp", "args": ["/path/to/your-vault"]`. For offline use, pass `--model <dir>` and set `TEPHRO_OFFLINE=1`.
 
 ---
 
@@ -108,24 +108,26 @@ def turn(conv, history, user_text):
 
 #### JavaScript / TypeScript + HTTP Server
 
-Start the lightweight local HTTP server (single-vault or multi-tenant with LRU vault eviction and bearer-token auth):
-
-```bash
-# Single vault:
-tephro-server --vault ./my-vault --port 8765
-
-# Multi-tenant SaaS / multi-user hosting:
-tephro-server --tenants-dir ./tenants --max-open-vaults 128 --token "$TEPHRO_TOKEN" --port 8765
-```
-
-Connect from Node.js, Bun, Deno, or the browser using the zero-dependency typed client (`npm install tephro-client`, source in [sdk/js/](sdk/js/)):
+`npm install tephro`, then start a local server and get a ready client (the binary downloads on first use; see [sdk/js/](sdk/js/)):
 
 ```js
-import { TephroClient } from "tephro-client";
+import { startServer } from "tephro/server";
 
-const mem = new TephroClient({ baseUrl: "http://127.0.0.1:8765", tenant: "user_42" });
+const { client: mem, stop } = await startServer({ vault: "./my-vault" });
 const { block } = await mem.context("conv-1", [{ role: "user", content: "What did I say about Tokyo?" }]);
 await mem.afterTurn("conv-1", "What did I say about Tokyo?", reply);
+```
+
+Or run `tephro-server` yourself (single vault, or multi-tenant with LRU vault eviction; set `TEPHRO_TOKEN` to require a bearer token) and connect with the zero-dependency client, which also works in Bun, Deno and browsers:
+
+```bash
+tephro-server ./my-vault --port 7701
+tephro-server --tenants-dir ./tenants --max-open 128 --port 7701
+```
+
+```js
+import { TephroClient } from "tephro";
+const mem = new TephroClient({ url: "http://127.0.0.1:7701", tenant: "user_42" });
 ```
 
 #### Import Existing Chat History or Notes
@@ -305,7 +307,7 @@ node --test sdk/js/test.mjs
 | [src/store.rs](src/store.rs), [src/reclog.rs](src/reclog.rs) | MFT-inspired scrubbable append-only logs, lineage-aware `forget`, OS vault lock |
 | [src/api.rs](src/api.rs), [src/import.rs](src/import.rs) | Unified JSON API, Temporal NMS context builder, universal idempotent importer |
 | [src/bin/](src/bin/) | `tephro` CLI, `tephro-server` (HTTP), `tephro-mcp` (stdio MCP) |
-| [python/](python/), [sdk/js/](sdk/js/) | Thread-safe GIL-releasing PyO3 package (`tephro`) & zero-dependency JS/TS SDK (`tephro-client`) |
+| [python/](python/), [sdk/js/](sdk/js/) | Thread-safe GIL-releasing PyO3 package (`tephro`) & zero-dependency JS/TS SDK and `npx` launcher (`tephro` on npm) |
 | [docs/](docs/), [eval/](eval/) | Design history (`CONCEPT.md`, `ARCHITECTURE.md`, `MODULE.md`, `TRAINING.md`) & benchmark harnesses |
 
 ---
