@@ -9,12 +9,20 @@
     "url": "git+https://github.com/spiffelight/tephro.git",
     "directory": "sdk/js"
   },
-  "keywords": ["memory", "ai", "rag", "llm", "agents", "mcp", "tephro"],
+  "keywords": [
+    "memory",
+    "ai",
+    "rag",
+    "llm",
+    "agents",
+    "mcp",
+    "tephro"
+  ],
   "type": "module",
   "main": "./index.mjs",
   "types": "./index.d.ts",
   "bin": {
-    "tephro": "./bin.mjs"
+    "tephro": "bin.mjs"
   },
   "exports": {
     ".": {
