@@ -24,6 +24,19 @@ def digest(data):
     return sha256(data).hexdigest()
 
 
+def cpu_name():
+    if os.name == "nt":
+        import winreg
+
+        try:
+            path = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
+                return winreg.QueryValueEx(key, "ProcessorNameString")[0].strip()
+        except OSError:
+            pass
+    return platform.processor() or platform.machine() or "unknown"
+
+
 def write_json(path, data):
     with path.open("x", encoding="utf-8") as f:
         json.dump(data, f, indent=2, sort_keys=True)
@@ -261,11 +274,12 @@ def replay(args, build_chat):
         raise ValueError("invalid sample size or modes")
     if "packed" in args.modes and ("compact" not in args.modes or not args.count_tokens):
         raise ValueError("packed replay requires compact and --count-tokens")
-    tokenizer = None
+    tokenizer = tokenizer_version = None
     if args.count_tokens:
-        from tokenizers import Tokenizer
+        import tokenizers
 
-        tokenizer = Tokenizer.from_file(str(LC.MODEL / "tokenizer.json"))
+        tokenizer_version = tokenizers.__version__
+        tokenizer = tokenizers.Tokenizer.from_file(str(LC.MODEL / "tokenizer.json"))
         tokenizer.no_truncation()
         tokenizer.no_padding()
     raw = (LC.ROOT / "datasets/locomo/locomo10.json").read_bytes()
@@ -290,7 +304,8 @@ def replay(args, build_chat):
         "model": {f: digest((LC.MODEL / f).read_bytes()) for f in MODEL_FILES},
         "rustc": command("rustc", "-Vv"),
         "rustflags": os.getenv("RUSTFLAGS", ""),
-        "cpu": platform.processor(),
+        "cpu": cpu_name(),
+        "logical_cpus": os.cpu_count(),
         "python": platform.python_version(),
         "as_of": AS_OF,
         "seed": 7,
@@ -302,6 +317,7 @@ def replay(args, build_chat):
         "judge_calls": 0,
         "cache": False,
         "token_counter": "local embedding tokenizer" if tokenizer else None,
+        "tokenizers_version": tokenizer_version,
         "skipped": ["reader", "judge", "extraction", "tool rounds", "gold-only QA"]
         + ([] if tokenizer else ["local token count"]),
     }
