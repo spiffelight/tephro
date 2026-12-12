@@ -1,5 +1,6 @@
 mod chat;
 mod learn;
+pub mod pack;
 mod sync;
 mod types;
 
@@ -413,6 +414,10 @@ impl Tephro {
 
     pub fn config(&self) -> &Config {
         &self.cfg
+    }
+
+    pub(crate) fn embedder_name(&self) -> String {
+        self.embedder.name()
     }
 
     pub fn stats(&self) -> Stats {
@@ -1543,6 +1548,10 @@ impl Tephro {
     /// sure some memory is meant (`none_p < τ` or conformal set excludes NONE), formats
     /// an inject block sized to the query's uncertainty.
     pub fn resolve(&mut self, conv: &str, turns: &[Turn], opts: &QueryOpts) -> Recall {
+        self.resolve_ranked(conv, turns, opts).0
+    }
+
+    pub(crate) fn resolve_ranked(&mut self, conv: &str, turns: &[Turn], opts: &QueryOpts) -> (Recall, Vec<Candidate>) {
         let mut opts = opts.clone();
         opts.conv = Some(conv.to_string());
         let ex = self.explain_resolve(turns, &opts);
@@ -1567,7 +1576,7 @@ impl Tephro {
         } else {
             self.after_turn(conv, &[]);
         }
-        r
+        (r, ex.candidates)
     }
 
     pub fn explain_resolve(&self, turns: &[Turn], opts: &QueryOpts) -> Explained {

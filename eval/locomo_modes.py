@@ -53,7 +53,15 @@ def main():
     ap.add_argument("--qa", type=int, default=300)
     ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--model", default="deepseek-flash")
+    ap.add_argument("--replay", action="store_true", help="offline transcript-only retrieval, no API key or provider calls")
+    ap.add_argument("--count-tokens", action="store_true", help="count local model tokens during replay (requires tokenizers)")
     args = ap.parse_args()
+    if args.replay:
+        from locomo_replay import replay
+        replay(args, build_full_chat_ctx)
+        return
+    if args.count_tokens or args.qa <= 0 or "packed" in args.modes:
+        ap.error("--count-tokens, packed and --qa 0 require --replay")
     key = L.load_key(None, ROOT / ".secrets" / "deepseek.key")
     data = json.load(open(ROOT / "datasets" / "locomo" / "locomo10.json", encoding="utf-8"))
     (args.out / "vaults").mkdir(parents=True, exist_ok=True)

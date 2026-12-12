@@ -34,6 +34,70 @@ def test_remember_then_context_finds_it(mem):
     assert ctx.items and ctx.items[0]["id"] == r["id"]
 
 
+def test_optional_trace_uses_exact_utf8_turns_and_respects_forget(mem):
+    at = "2024-01-02T03:04:05Z"
+    turns = [{"role": "user", "text": "räv 🦊\n\nNova: still the same message", "at": at},
+             {"role": "assistant", "text": "hello", "at": at}]
+    assert mem.call("log", conv="source", turns=turns) == {"written": []}
+    result = mem.call("flush", trace=True)
+    key, = result["written"]
+    body = mem.get(key)[0]["text"].split("\n\n", 1)[1].encode()
+    assert [body[t["start"]:t["end"]].decode() for t in result["spans"]] == [
+        "Sam: " + turns[0]["text"], "Nova: hello"]
+    def context(trace, date):
+        return mem.context("probe", [("user", "räv")], mode="compact", trace=trace, as_of=date)
+    before = context(True, "2024-01-01")
+    assert not before.excerpts and not before.trace["ranked"]
+    plain = context(False, "2024-02-01")
+    traced = context(True, "2024-02-01")
+    assert plain.trace is None and plain.block == traced.block
+    assert traced.excerpts == [key] and traced.trace["ranked"][0]["id"] == key
+    mem.call("forget", id=key)
+    after = context(True, "2024-02-01")
+    assert not after.excerpts and not after.trace["ranked"]
+
+
+def test_offline_diagnostics_fail_closed(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "eval"))
+    from locomo_replay import coverage, paired, summarize
+
+    with pytest.raises(ValueError, match="empty evidence"):
+        coverage([], [], [])
+    with pytest.raises(ValueError, match="incomplete replay"):
+        summarize([], 1)
+    sample = dict(sample="conv", index=1, category=1, bytes=20, tokens=4,
+                  block="abc", control="abc", visible_all=True, fallback=None)
+    with pytest.raises(ValueError, match="exceeded"):
+        paired([sample], [dict(sample, tokens=5)])
+    with pytest.raises(ValueError, match="compact changed"):
+        paired([sample], [dict(sample, control="xyz")])
+    assert paired([sample], [dict(sample, visible_all=False)])["losses"] == 1
+    result = coverage(["a", "b", "c"], ["a", "b"], ["a"])
+    assert result["dropped"] == ["b"] and result["absent_from_pool"] == ["c"]
+
+
+def test_pack_matches_reference_scores():
+    from tephro import _tephro
+    import random
+    rng = random.Random(7)
+    for _ in range(50):
+        turns = [(i//10, i, i//3, i%10 == 9, rng.uniform(0, 9), rng.randint(8, 90))
+                 for i in range(30)]
+        def priority(i):
+            session, pos, rank, edge, score, _ = turns[i]
+            for other, j, _, _, relevance, _ in turns:
+                if session == other and abs(pos-j) == 1:
+                    score = max(score, 0.55 * relevance)
+            return (edge or rank >= 2, -(1 + score)/(1 + (rank + 12*edge)/10), pos)
+        remaining = 650
+        expected = []
+        for i in sorted(range(len(turns)), key=priority):
+            if turns[i][-1] <= remaining:
+                remaining -= turns[i][-1]
+                expected.append(i)
+        assert [i for i, _ in _tephro._pack(turns, 650)] == expected
+
+
 def test_after_turn_logs_and_extracts(mem):
     llm = fake_llm(json.dumps({"memories": [{"title": "Sister", "body": "Sam's sister Anna lives in Oslo.", "type": "fact"}]}))
     out = mem.after_turn("c1", "My sister Anna lives in Oslo", "Oh nice, Oslo is lovely!", llm=llm)

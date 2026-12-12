@@ -494,24 +494,6 @@ impl StaticEmbedder {
     }
 }
 
-#[inline]
-fn dot_i8_16(a: &[i8], b: &[i8]) -> i32 {
-    let mut acc = [0i32; 16];
-    let ca = a.chunks_exact(16);
-    let cb = b.chunks_exact(16);
-    let (ra, rb) = (ca.remainder(), cb.remainder());
-    for (x, y) in ca.zip(cb) {
-        for i in 0..16 {
-            acc[i] += x[i] as i32 * y[i] as i32;
-        }
-    }
-    let mut s: i32 = acc.iter().sum();
-    for (x, y) in ra.iter().zip(rb) {
-        s += *x as i32 * *y as i32;
-    }
-    s
-}
-
 impl Embedder for StaticEmbedder {
     fn dim(&self) -> usize {
         self.dim
@@ -638,6 +620,7 @@ impl Embedder for StaticEmbedder {
         }
         let gen = sc.gen;
 
+        let kernel = crate::compute::Int8::detect();
         let mut score_slice = |toks: &[u32], best: &mut [u8; MAXSIM_Q]| {
             for &id in toks {
                 let slot = id as usize;
@@ -649,7 +632,7 @@ impl Embedder for StaticEmbedder {
                         let row = &self.emb_q8[slot * dim..(slot + 1) * dim];
                         for qi in 0..nq {
                             let q_row = &q_codes[qi * dim..(qi + 1) * dim];
-                            let cos = (dot_i8_16(q_row, row) as f32) * (r_scale * q_scales[qi]);
+                            let cos = (kernel.dot(q_row, row) as f32) * (r_scale * q_scales[qi]);
                             sc.sims[base + qi] = (cos.clamp(0.0, 1.0) * 255.0).round() as u8;
                         }
                     } else {

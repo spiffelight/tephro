@@ -105,8 +105,19 @@ impl Core {
     }
 }
 
+/// Research harness only. All arguments are caller-owned, with no vault access.
+#[pyfunction]
+fn _pack(turns: Vec<(usize, usize, usize, bool, f64, usize)>, budget: usize) -> Option<Vec<(usize, String)>> {
+    use tephro::memory::pack::{select, Turn};
+    let turns: Vec<_> = turns.into_iter()
+        .map(|(session, ordinal, rank, boundary, relevance, bytes)| Turn { session, ordinal, rank, boundary, relevance, bytes })
+        .collect();
+    select(&turns, budget).map(|picks| picks.into_iter().map(|(i, why)| (i, format!("{why:?}"))).collect())
+}
+
 #[pymodule]
 fn _tephro(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(_pack, m)?)?;
     m.add_class::<Core>()?;
     m.add("INSTRUCTIONS", api::INSTRUCTIONS)?;
     Ok(())

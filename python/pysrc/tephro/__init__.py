@@ -85,6 +85,8 @@ class Context:
     status: str
     none_p: float
     items: list = field(default_factory=list)
+    excerpts: list = field(default_factory=list)
+    trace: Optional[dict] = None
 
     def __str__(self) -> str:
         return self.block
@@ -180,6 +182,7 @@ class Memory:
         chunks: int = 10,
         neighbours: int = 1,
         bridge: bool = True,
+        trace: bool = False,
     ) -> Context:
         """Search memory for the latest user message (with the turns before it as context).
         Returns a `Context` whose `.block` goes in the system prompt for this turn."""
@@ -198,8 +201,10 @@ class Memory:
             chunks=chunks,
             neighbours=neighbours,
             bridge=bridge,
+            trace=trace,
         )
-        return Context(r["block"], r["turn_id"], r["status"], r["none_p"], r["items"])
+        return Context(r["block"], r["turn_id"], r["status"], r["none_p"], r["items"],
+                       r.get("excerpts", []), r.get("trace"))
 
     def log(self, conv: str, messages: Iterable[Any]) -> list:
         """Add chat turns to the conversation's transcript memory. Returns ids of notes written."""

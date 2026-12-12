@@ -273,14 +273,53 @@ Evaluated across **all 500 questions** of `LongMemEval_S` (`23,867` sessions / `
 
 ## 5. Building, Models & Repository Layout
 
+### Local research branch
+
+For in-memory lexical search, use `tephro::search` or depend on the same source
+through `tephro-lexical = { path = "minimal" }` from a local checkout. The latter
+builds with the Rust standard library alone. Use one index per trust boundary.
+The host supplies a collection and optional witness. Scores count distinct
+matching words, with stable ID ties. A candidate cap can truncate the search.
+The returned ranges are half-open UTF-8 byte offsets into the original text.
+
+```bash
+cargo test --manifest-path minimal/Cargo.toml --release
+cargo run --release --no-default-features --example folder -- docs retrieval
+cargo run --release --no-default-features --example witness
+```
+
+The folder example builds a fresh snapshot of a trusted directory, skips symlinks,
+hidden and ignored entries, and reads at most 1 MiB of UTF-8 text per file plus
+one byte for overflow detection. Its revision is local to that invocation.
+The witness example returns only event IDs known to the selected NPC.
+
+For an offline LoCoMo replay, build the local Python bindings as below, install
+`tokenizers` in the same environment and provide `datasets/locomo/locomo10.json`
+and `models/potion-base-8M`. Choose a new output directory for each run.
+
+```bash
+python eval/locomo_modes.py --replay --count-tokens --qa 300 --modes compact packed full shortlist full_chat --out target/replay-300
+```
+
+Use `--qa 0` for all category 1–4 questions with evidence. Replay indexes
+transcripts in RAM, records IDs and offsets, and never invokes an extraction
+model, reader, judge or tools. Shortlist coverage counts complete turns visible
+before tools. The experimental `packed` arm reuses compact's ranked pool and
+limits the rendered block by both UTF-8 bytes and local tokenizer counts.
+These counts differ from provider billing tokens. See [the research notes](docs/TRAINING.md)
+for limitations. The optional Cargo feature `simd` enables runtime selection
+of an AVX2 integer kernel on supported x86-64 hosts.
+
+### Standard builds
+
 ```bash
 # Portable release binaries (add RUSTFLAGS="-C target-cpu=native" for maximum local SIMD speed):
 cargo build --release --no-default-features --bins
 
-# Run full Rust unit + integration test suite (84 tests):
+# Run the Rust unit and integration test suite:
 cargo test --release --no-default-features
 
-# Build & test Python bindings (12 tests):
+# Build and test Python bindings:
 cd python && maturin develop --release && cd ..
 pytest python/tests
 

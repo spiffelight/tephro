@@ -1,0 +1,455 @@
+"""Offline LoCoMo diagnostics. No provider, persistent vault, or stored conversation text."""
+
+import json
+import math
+import os
+import platform
+import random
+import re
+import subprocess
+import time
+from collections import Counter, defaultdict
+from datetime import timedelta
+from hashlib import sha256
+from pathlib import Path
+
+import locomo as LC
+from locomo_ladder import sample_questions
+from tephro import MODEL_FILES, Memory, _tephro
+
+AS_OF = "2026-12-13T00:00:00Z"
+
+
+def digest(data):
+    return sha256(data).hexdigest()
+
+
+def write_json(path, data):
+    with path.open("x", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, sort_keys=True)
+
+
+def ingest(mem, sample):
+    """Match log+flush events to source turns in order, never by parsing a speaker prefix."""
+    conv = sample["conversation"]
+    spans, by_note = {}, defaultdict(list)
+    for n, when, turns in LC.session_dates(conv):
+        messages = [
+            {
+                "role": "user" if t["speaker"] == conv["speaker_a"] else "assistant",
+                "content": LC.turn_text(t),
+                "at": (when + timedelta(seconds=30 * i)).isoformat(),
+            }
+            for i, t in enumerate(turns)
+        ]
+        logged = mem.call("log", conv=f"s{n}", turns=messages, trace=True)
+        flushed = mem.call("flush", trace=True)
+        written = logged["spans"] + flushed["spans"]
+        source = [(t, m) for t, m in zip(turns, messages) if m["content"].strip()]
+        if len(written) != len(source):
+            raise ValueError(f"unmatched turns in session {n}")
+        for (t, m), span in zip(source, written):
+            dia = t["dia_id"]
+            if dia in spans or m["role"] != span["role"]:
+                raise ValueError(f"ambiguous turn {dia}")
+            spans[dia] = dict(span, session=n)
+            by_note[span["id"]].append(dia)
+    notes = {item["id"]: item["text"] for item in mem.get(list(by_note))}
+    lines = {}
+    for key, ids in by_note.items():
+        body = notes[key].split("\n\n", 1)[1].encode()
+        for dia in ids:
+            span = spans[dia]
+            lines[dia] = body[span["start"] : span["end"]].decode()
+        if "\n\n".join(lines[d] for d in ids).encode() != body:
+            raise ValueError("logged byte spans did not reconstruct note body")
+    return spans, by_note, notes, lines
+
+
+def flat(text):
+    return " ".join(text.split())
+
+
+def words(text):
+    return set(re.findall(r"\w+", text.casefold()))
+
+
+class TurnPool:
+    """Ephemeral index for one fully authorized, transcript-only replay.
+
+    All input is from a fresh in-memory vault, before the fixed as-of time.
+    No edits, deletes, live conversation, or cross-vault expansion are allowed.
+    """
+
+    def __init__(self, source, conv, tokenizer):
+        self.spans, self.chunks, _, lines = source
+        self.order = list(lines)
+        self.pos = {d: i for i, d in enumerate(self.order)}
+        self.speakers = words(conv["speaker_a"]) | words(conv["speaker_b"])
+        self.terms = {d: words(line) - self.speakers for d, line in lines.items()}
+        self.rendered = {d: f"[{self.spans[d]['at'][:10]}] {line}\n" for d, line in lines.items()}
+        self.cost = {d: len(line.encode()) for d, line in self.rendered.items()}
+        self.tokens = {
+            d: len(tokenizer.encode(line, add_special_tokens=False).ids) for d, line in self.rendered.items()
+        }
+        df = Counter()
+        for ids in self.chunks.values():
+            df.update(set().union(*(self.terms[d] for d in ids)))
+        self.idf = {w: math.log((len(self.chunks) + 1) / (n + 0.5)) for w, n in df.items()}
+        if any(s["at"] >= AS_OF for s in self.spans.values()):
+            raise ValueError("packing requires the entire conversation before as-of")
+
+    def pack(self, question, ctx, control, tokenizer):
+        header, marker, _ = ctx.block.partition("## From earlier conversations\n")
+        if not marker:
+            raise ValueError("missing compact header")
+        header += marker
+        budget = len(ctx.block.encode()) - len(header.encode())
+        ranked = ctx.trace["ranked"][:30]
+        pool = {d: (rank, False) for rank, c in enumerate(ranked) for d in self.chunks[c["id"]]}
+        for rank, c in enumerate(ranked):
+            ids = self.chunks[c["id"]]
+            for i in (self.pos[ids[0]] - 1, self.pos[ids[-1]] + 1):
+                if 0 <= i < len(self.order):
+                    d = self.order[i]
+                    if self.spans[d]["session"] == self.spans[ids[0]]["session"]:
+                        pool.setdefault(d, (rank, True))
+        if len(pool) > 1024 or sum(self.cost[d] for d in pool) > 128 * 1024:
+            return ctx.block, control, {"fallback": "work cap"}
+        query = words(question) - self.speakers
+        turns = [
+            (
+                self.spans[d]["session"],
+                self.pos[d],
+                rank,
+                edge,
+                math.fsum(self.idf[w] for w in self.terms[d] & query),
+                self.cost[d],
+            )
+            for d, (rank, edge) in pool.items()
+        ]
+        picks = _tephro._pack(turns, budget)
+        ids = list(pool)
+        token_cap = len(tokenizer.encode(ctx.block).ids)
+        # The local WordPiece tokenizer separates on whitespace. Still verify
+        # the complete block below in case tokenization crosses line boundaries.
+        estimate = len(tokenizer.encode(header).ids) + sum(self.tokens[ids[i]] for i, _ in picks or [])
+        while picks and estimate > token_cap and picks[-1][1] != "Protected":
+            i, _ = picks.pop()
+            estimate -= self.tokens[ids[i]]
+        while picks:
+            selected = sorted((ids[i] for i, _ in picks), key=self.pos.get)
+            block = header + "".join(self.rendered[d] for d in selected)
+            if len(tokenizer.encode(block).ids) <= token_cap:
+                return (
+                    block,
+                    selected,
+                    {
+                        "reasons": {ids[i]: why for i, why in picks},
+                        "control_tokens": token_cap,
+                        "control_bytes": len(ctx.block.encode()),
+                        "expanded_pool": ids,
+                    },
+                )
+            if picks[-1][1] == "Protected":
+                break
+            picks.pop()
+        return ctx.block, control, {"fallback": "protected chunk budget"}
+
+
+def visible_turns(ctx, mode, by_note, notes, lines):
+    if mode != "shortlist":
+        for key in ctx.excerpts:
+            if notes[key].strip() not in ctx.block:
+                raise ValueError("excerpt was not rendered in full")
+        return [d for key in ctx.excerpts for d in by_note[key]]
+    # Shortlist uses the best passage, which may start inside a chunk.
+    # Require the complete speaker-prefixed turn in the actual snippet.
+    visible = []
+    injection = ctx.block.partition("\nTephro is confident about this one:\n")[2]
+    for item in ctx.items:
+        key = item["id"]
+        passage = flat(item["text"])
+        snippet = passage[:240]
+        if snippet not in ctx.block:
+            raise ValueError("shortlist format changed")
+        if injection and passage[:300] in injection:
+            snippet = passage[:300]
+        body = flat(notes[key].split("\n\n", 1)[1])
+        for dia in by_note[key]:
+            turn = flat(lines[dia])
+            if turn in snippet and body.count(turn) == 1:
+                visible.append(dia)
+    return visible
+
+
+def measure(mem, mode, q, i, chat, source, selector, tokenizer, controls):
+    spans, by_note, notes, lines = source
+    if mode == "full_chat":
+        return chat, list(spans), list(spans), {"ranked": [], "context_us": None}
+    if mode == "packed":
+        ctx, elapsed = controls.pop(i)
+    else:
+        start = time.perf_counter_ns()
+        ctx = mem.context(f"q{i}_{mode}", [("user", q["question"])], k=10, mode=mode, as_of=AS_OF, trace=True)
+        elapsed = (time.perf_counter_ns() - start) // 1000
+        if selector and mode == "compact":
+            controls[i] = ctx, elapsed
+    if not ctx.trace or not ctx.trace["ranked"]:
+        raise ValueError("no ranked candidates, check native build and model")
+    trace = dict(
+        ctx.trace,
+        context_us=elapsed,
+        seeds=[it["id"] for it in ctx.items],
+        excerpts=ctx.excerpts,
+        none_p=ctx.none_p,
+    )
+    pool = [d for c in trace["ranked"] for d in by_note[c["id"]]]
+    visible = visible_turns(ctx, mode, by_note, notes, lines)
+    if mode == "packed":
+        pack_start = time.perf_counter_ns()
+        block, visible, extra = selector.pack(q["question"], ctx, visible, tokenizer)
+        trace["pack_us"] = (time.perf_counter_ns() - pack_start) // 1000
+        trace["context_us"] += trace["pack_us"]
+        trace["control_excerpts"] = trace.pop("excerpts")
+        trace["control_sha256"] = digest(ctx.block.encode())
+        return block, pool, visible, {**trace, **extra}
+    return ctx.block, pool, visible, trace
+
+
+def coverage(labels, pool, visible):
+    gold = set(labels)
+    if not gold:
+        raise ValueError("empty evidence")
+    covered = gold.intersection(visible)
+    missing = gold - covered
+    return {
+        "pool_all": gold.issubset(pool),
+        "pool_any": bool(gold.intersection(pool)),
+        "visible_all": not missing,
+        "visible_any": bool(covered),
+        "covered": sorted(covered),
+        "missing": sorted(missing),
+        "absent_from_pool": sorted(missing.difference(pool)),
+        "dropped": sorted(missing.intersection(pool)),
+    }
+
+
+def summarize(rows, expected):
+    if not expected or len(rows) != expected:
+        raise ValueError(f"incomplete replay: {len(rows)} of {expected}")
+    times = sorted(r["context_us"] for r in rows if r["context_us"] is not None)
+    if times and len(times) != expected:
+        raise ValueError("incomplete timing data")
+    return dict(
+        n=len(rows),
+        **{k: sum(row[k] for row in rows) for k in ("pool_all", "pool_any", "visible_all", "visible_any")},
+        mean_bytes=round(sum(r["bytes"] for r in rows) / len(rows)),
+        mean_local_tokens=round(sum(r["tokens"] for r in rows) / len(rows))
+        if rows[0]["tokens"] is not None
+        else None,
+        context_us_p50_p95_p99=[times[(len(times) * p - 1) // 100] for p in (50, 95, 99)] if times else None,
+    )
+
+
+def replay(args, build_chat):
+    if (
+        args.qa < 0
+        or len(set(args.modes)) != len(args.modes)
+        or not set(args.modes) <= {"full", "compact", "shortlist", "full_chat", "packed"}
+    ):
+        raise ValueError("invalid sample size or modes")
+    if "packed" in args.modes and ("compact" not in args.modes or not args.count_tokens):
+        raise ValueError("packed replay requires compact and --count-tokens")
+    tokenizer = None
+    if args.count_tokens:
+        from tokenizers import Tokenizer
+
+        tokenizer = Tokenizer.from_file(str(LC.MODEL / "tokenizer.json"))
+        tokenizer.no_truncation()
+        tokenizer.no_padding()
+    raw = (LC.ROOT / "datasets/locomo/locomo10.json").read_bytes()
+    data = json.loads(raw)
+    all_q, sampled = sample_questions(data, args.qa)
+    pairs = sampled if args.qa else all_q
+    if not pairs:
+        raise ValueError("empty sample")
+    if len({s["sample_id"] for s in data}) != len(data):
+        raise ValueError("duplicate sample IDs")
+    indices = {id(q): i for s in data for i, q in enumerate(s["qa"])}
+
+    def command(*cmd):
+        return subprocess.check_output(cmd, cwd=LC.ROOT, text=True).strip()
+
+    run = {
+        "schema": 1,
+        "git": command("git", "rev-parse", "HEAD"),
+        "dirty": bool(command("git", "status", "--porcelain")),
+        "dataset": digest(raw),
+        "binary": digest(Path(_tephro.__file__).read_bytes()),
+        "model": {f: digest((LC.MODEL / f).read_bytes()) for f in MODEL_FILES},
+        "rustc": command("rustc", "-Vv"),
+        "rustflags": os.getenv("RUSTFLAGS", ""),
+        "cpu": platform.processor(),
+        "python": platform.python_version(),
+        "as_of": AS_OF,
+        "seed": 7,
+        "modes": args.modes,
+        "qa": args.qa,
+        "k": 10,
+        "extraction_calls": 0,
+        "reader_calls": 0,
+        "judge_calls": 0,
+        "cache": False,
+        "token_counter": "local embedding tokenizer" if tokenizer else None,
+        "skipped": ["reader", "judge", "extraction", "tool rounds", "gold-only QA"]
+        + ([] if tokenizer else ["local token count"]),
+    }
+    out = args.out
+    out.mkdir(parents=True, exist_ok=False)
+    write_json(out / "manifest.json", run)
+    questions = [
+        {
+            "sample": s["sample_id"],
+            "index": indices[id(q)],
+            "category": q["category"],
+            "evidence": q["evidence"],
+        }
+        for s, q in pairs
+    ]
+    write_json(out / "questions.json", questions)
+    stats, ledger, rows, sources = {}, [], defaultdict(list), {}
+    with (out / "replay.jsonl").open("x", encoding="utf-8") as f:
+        for s in data:
+            sid, conv = s["sample_id"], s["conversation"]
+            selected = [(i, q) for i, (sample, q) in enumerate(pairs) if sample is s]
+            if not selected:
+                continue
+            start = time.perf_counter()
+            with Memory(
+                None,
+                model=LC.MODEL,
+                watch=False,
+                user_name=conv["speaker_a"],
+                assistant_name=conv["speaker_b"],
+            ) as mem:
+                source = ingest(mem, s)
+                stats[sid] = dict(mem.call("stats", trace=True), ingest_s=time.perf_counter() - start)
+                if stats[sid]["embedder"].startswith("hash-"):
+                    raise ValueError("model failed to load")
+                chat = build_chat(s) if "full_chat" in args.modes else None
+                chat_tokens = len(tokenizer.encode(chat).ids) if tokenizer and chat else None
+                spans = source[0]
+                sources[sid] = spans
+                selector = TurnPool(source, conv, tokenizer) if "packed" in args.modes else None
+                # resolve() updates session history. Run shortlist last, so no
+                # previous shortlist injection can bias another policy.
+                controls = {}
+                modes = sorted(args.modes, key=lambda mode: {"packed": 1, "shortlist": 2}.get(mode, 0))
+                for mode in modes:
+                    for i, q in selected:
+                        meta = questions[i]
+                        gold = set(meta["evidence"])
+                        labels = gold.intersection(spans)
+                        if labels != gold and mode == modes[0]:
+                            ledger.append(
+                                dict(
+                                    **meta,
+                                    unresolved=sorted(gold - labels),
+                                    status="partial" if labels else "excluded",
+                                )
+                            )
+                        if not labels:
+                            continue
+                        block, pool, visible, trace = measure(
+                            mem, mode, q, i, chat, source, selector, tokenizer, controls
+                        )
+                        cov = coverage(labels, pool, visible)
+                        tokens = (
+                            chat_tokens
+                            if mode == "full_chat"
+                            else (len(tokenizer.encode(block).ids) if tokenizer else None)
+                        )
+                        row = dict(
+                            **meta,
+                            **cov,
+                            **trace,
+                            mode=mode,
+                            partial=labels != gold,
+                            bytes=len(block.encode()),
+                            context_sha256=digest(block.encode()),
+                            tokens=tokens,
+                            selected_turns=visible,
+                        )
+                        f.write(json.dumps(row, separators=(",", ":")) + "\n")
+                        rows[mode].append(
+                            dict(
+                                **cov,
+                                context_us=trace["context_us"],
+                                bytes=row["bytes"],
+                                sample=sid,
+                                index=meta["index"],
+                                tokens=tokens,
+                                fallback=trace.get("fallback"),
+                                block=row["context_sha256"],
+                                control=trace.get("control_sha256"),
+                                partial=labels != gold,
+                                category=q["category"],
+                            )
+                        )
+    write_json(out / "spans.json", sources)
+    write_json(out / "ingest.json", stats)
+    write_json(out / "ledger.json", {"version": 1, "issues": ledger})
+    issues = Counter(r["status"] for r in ledger)
+    n = len(pairs) - issues["excluded"]
+    summary = {"sample": len(pairs), "issues": dict(issues), "skipped": run["skipped"], "modes": {}}
+    for mode in args.modes:
+        arm = rows[mode]
+        summary["modes"][mode] = dict(
+            **summarize(arm, n),
+            fully_mapped=summarize([r for r in arm if not r["partial"]], n - issues["partial"]),
+            by_category={
+                str(c): summarize(group, len(group))
+                for c in range(1, 5)
+                if (group := [r for r in arm if r["category"] == c])
+            },
+        )
+    if "packed" in rows:
+        summary["paired_vs_compact"] = paired(rows["compact"], rows["packed"])
+    write_json(out / "summary.json", summary)
+    print(json.dumps(summary))
+
+
+def paired(control, candidate):
+    changes = defaultdict(list)
+    categories = defaultdict(list)
+    if not control or len(control) != len(candidate):
+        raise ValueError("missing pairs")
+    for a, b in zip(control, candidate):
+        if any(a[k] != b[k] for k in ("sample", "index", "category")):
+            raise ValueError("unmatched question")
+        if a["block"] != b["control"]:
+            raise ValueError(f"compact changed during replay at {a['sample']} / {a['index']}")
+        if b["bytes"] > a["bytes"] or b["tokens"] > a["tokens"]:
+            raise ValueError("candidate exceeded control budget")
+        delta = int(b["visible_all"]) - int(a["visible_all"])
+        changes[a["sample"]].append(delta)
+        categories[a["category"]].append(delta)
+    clusters = [(sum(v), len(v)) for v in changes.values()]
+    rng = random.Random(7)
+    samples = []
+    for _ in range(5000):
+        diffs, sizes = zip(*rng.choices(clusters, k=len(clusters)))
+        samples.append(sum(diffs) / sum(sizes))
+    samples.sort()
+
+    def counts(values):
+        return {"n": len(values), "wins": values.count(1), "losses": values.count(-1), "net": sum(values)}
+
+    return dict(
+        **counts([d for group in changes.values() for d in group]),
+        fallbacks=dict(Counter(r["fallback"] for r in candidate if r["fallback"])),
+        cluster_ci95=[samples[125], samples[4874]],
+        conversations={k: counts(v) for k, v in changes.items()},
+        categories={k: counts(v) for k, v in categories.items()},
+    )
