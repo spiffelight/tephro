@@ -81,11 +81,26 @@ impl Int8 {
     }
 }
 
-// Compile the same widened, non-saturating reduction for the detected target.
+// Widen both signed inputs before multiplying. vpmaddwd sums pairs into
+// i32 lanes, avoiding the saturating byte multiply-add. The caller limits
+// the total absolute sum to i32::MAX and checks equal slice lengths.
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
 unsafe fn avx2(a: &[i8], b: &[i8]) -> i32 {
-    portable(a, b)
+    use std::arch::x86_64::*;
+    let mut acc = _mm256_setzero_si256();
+    let mut offset = 0;
+    while offset + 16 <= a.len() {
+        // SAFETY: both slices have at least 16 bytes left. Loads are unaligned.
+        let x = _mm_loadu_si128(a.as_ptr().add(offset).cast());
+        let y = _mm_loadu_si128(b.as_ptr().add(offset).cast());
+        let pairs = _mm256_madd_epi16(_mm256_cvtepi8_epi16(x), _mm256_cvtepi8_epi16(y));
+        acc = _mm256_add_epi32(acc, pairs);
+        offset += 16;
+    }
+    let mut lanes = [0i32; 8];
+    _mm256_storeu_si256(lanes.as_mut_ptr().cast(), acc);
+    lanes.iter().sum::<i32>() + portable(&a[offset..], &b[offset..])
 }
 
 #[cfg(test)]

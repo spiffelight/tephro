@@ -311,6 +311,36 @@ These counts differ from provider billing tokens. See [the research notes](docs/
 for limitations. The optional Cargo feature `simd` enables runtime selection
 of an AVX2 integer kernel on supported x86-64 hosts.
 
+### Smaller transcript prompts
+
+Use `mode="lean"` to return the same ranked transcript bodies as compact,
+with a timestamp in place of each generated chat title when its opener
+already appears in the body. Custom titles are retained when the pattern
+doesn't match. As in compact, saved facts and adjacent chunks are disabled.
+The `chunks` argument sets the maximum number of excerpts.
+
+```python
+from tephro import Memory
+
+with Memory("vault", model="models/potion-base-8M", watch=False) as mem:
+    ctx = mem.context("current", [("user", "When did we book the trip?")],
+                      mode="lean", chunks=10)
+```
+
+For a separate deployment, set `config={"max_candidates": 24, "maxsim_depth": 40}`
+when opening memory to limit the number of records passed to the static
+token scorer. This affects all searches on that instance. A zero depth keeps
+the stock policy. The cap cannot reduce the pool below `max_candidates`.
+For repeated comparisons, use the same local build, dataset and model.
+
+```bash
+maturin develop --manifest-path python/Cargo.toml --release --features tephro/simd
+python eval/locomo_modes.py --replay --count-tokens --qa 0 --modes lean --lean-chunks 16 --max-candidates 24 --maxsim-depth 40 --out target/lean-16
+```
+
+See the [paired measurements](docs/TRAINING.md#11-stock-and-lab-comparison)
+before choosing how many excerpts to send to a reader.
+
 ### Standard builds
 
 ```bash

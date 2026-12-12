@@ -34,6 +34,33 @@ def test_remember_then_context_finds_it(mem):
     assert ctx.items and ctx.items[0]["id"] == r["id"]
 
 
+def test_lean_keeps_full_bodies_and_source_time(mem):
+    at = "2024-06-02T10:11:12Z"
+    mem.log("history", [("user", "A fox 🦊 ate berries.", at), ("assistant", "Which berries?", at)])
+    key, = mem.flush()
+    def ask(mode):
+        return mem.context("probe", [("user", "fox")], mode=mode, as_of="2024-07-01")
+    compact = ask("compact")
+    lean = ask("lean")
+    assert compact.excerpts == lean.excerpts == [key]
+    assert "Chat 2024-06-02" in compact.block and "[2024-06-02 10:11]" in lean.block
+    assert mem.get(key)[0]["text"].partition("\n\n")[2].strip() in lean.block
+    assert lean.block.count("ate berries") == 1
+    mem.call("forget", id=key)
+    assert "berries" not in ask("lean").block
+
+
+def test_explicit_depth_limit():
+    with Memory(None, model=MODEL if MODEL.exists() else None,
+                config={"max_candidates": 4, "maxsim_depth": 6}) as m:
+        for i in range(10):
+            m.log(str(i), [("user", f"Fox number {i} enjoys berries.", "2024-01-01")])
+            m.flush()
+        ctx = m.context("probe", [("user", "fox berries")], mode="lean", trace=True)
+        assert len(ctx.excerpts) == len(ctx.trace["ranked"]) == 4
+        assert m.call("stats", trace=True)["maxsim_depth"] == 6
+
+
 def test_optional_trace_uses_exact_utf8_turns_and_respects_forget(mem):
     at = "2024-01-02T03:04:05Z"
     turns = [{"role": "user", "text": "räv 🦊\n\nNova: still the same message", "at": at},

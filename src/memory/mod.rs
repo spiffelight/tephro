@@ -1148,7 +1148,11 @@ impl Tephro {
         let keep = if self.rerank.is_some() && q2.is_some() {
             self.cfg.rerank_depth
         } else if q_maxsim.is_some() {
-            self.cfg.max_candidates.saturating_mul(3).div_ceil(2).max(64)
+            let depth = self.cfg.max_candidates.saturating_mul(3).div_ceil(2).max(64);
+            match self.cfg.maxsim_depth {
+                0 => depth,
+                cap => depth.min(cap.max(self.cfg.max_candidates)),
+            }
         } else {
             self.cfg.max_candidates
         };

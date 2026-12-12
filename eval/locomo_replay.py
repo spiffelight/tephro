@@ -228,7 +228,8 @@ class TurnPool:
 def visible_turns(ctx, mode, by_note, notes, lines):
     if mode != "shortlist":
         for key in ctx.excerpts:
-            if notes[key].strip() not in ctx.block:
+            expected = notes[key].partition("\n\n")[2] if mode == "lean" else notes[key]
+            if not expected.strip() or expected.strip() not in ctx.block:
                 raise ValueError("excerpt was not rendered in full")
         return [d for key in ctx.excerpts for d in by_note[key]]
     # Shortlist uses the best passage, which may start inside a chunk.
@@ -251,7 +252,7 @@ def visible_turns(ctx, mode, by_note, notes, lines):
     return visible
 
 
-def measure(mem, mode, q, i, chat, source, selector, tokenizer, controls):
+def measure(mem, mode, q, i, chat, source, selector, tokenizer, controls, lean_chunks):
     spans, by_note, notes, lines = source
     if mode == "full_chat":
         return chat, list(spans), list(spans), {"ranked": [], "context_us": None}
@@ -259,7 +260,15 @@ def measure(mem, mode, q, i, chat, source, selector, tokenizer, controls):
         ctx, elapsed = controls.pop(i)
     else:
         start = time.perf_counter_ns()
-        ctx = mem.context(f"q{i}_{mode}", [("user", q["question"])], k=10, mode=mode, as_of=AS_OF, trace=True)
+        ctx = mem.context(
+            f"q{i}_{mode}",
+            [("user", q["question"])],
+            k=10,
+            mode=mode,
+            as_of=AS_OF,
+            chunks=lean_chunks if mode == "lean" else 10,
+            trace=True,
+        )
         elapsed = (time.perf_counter_ns() - start) // 1000
         if selector and mode == "compact":
             controls[i] = ctx, elapsed
@@ -324,7 +333,9 @@ def replay(args, build_chat):
     if (
         args.qa < 0
         or len(set(args.modes)) != len(args.modes)
-        or not set(args.modes) <= {"full", "compact", "shortlist", "full_chat", "packed"}
+        or not set(args.modes) <= {"full", "compact", "shortlist", "full_chat", "packed", "lean"}
+        or not 1 <= args.lean_chunks <= args.max_candidates
+        or args.maxsim_depth < 0
     ):
         raise ValueError("invalid sample size or modes")
     if args.group_dates and "packed" not in args.modes:
@@ -368,6 +379,9 @@ def replay(args, build_chat):
         "seed": 7,
         "modes": args.modes,
         "group_dates": args.group_dates,
+        "lean_chunks": args.lean_chunks,
+        "max_candidates": args.max_candidates,
+        "maxsim_depth": args.maxsim_depth,
         "qa": args.qa,
         "k": 10,
         "extraction_calls": 0,
@@ -406,6 +420,7 @@ def replay(args, build_chat):
                 watch=False,
                 user_name=conv["speaker_a"],
                 assistant_name=conv["speaker_b"],
+                config={"max_candidates": args.max_candidates, "maxsim_depth": args.maxsim_depth},
             ) as mem:
                 source = ingest(mem, s)
                 stats[sid] = dict(mem.call("stats", trace=True), ingest_s=time.perf_counter() - start)
@@ -438,7 +453,7 @@ def replay(args, build_chat):
                         if not labels:
                             continue
                         block, pool, visible, trace = measure(
-                            mem, mode, q, i, chat, source, selector, tokenizer, controls
+                            mem, mode, q, i, chat, source, selector, tokenizer, controls, args.lean_chunks
                         )
                         cov = coverage(labels, pool, visible)
                         tokens = (

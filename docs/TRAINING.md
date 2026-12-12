@@ -785,3 +785,59 @@ estimates costs from cached turn counts and verifies the final rendered block.
 The separate span table avoids duplicating every offset in every trace.
 The negative tests cover empty evidence, missing runs, changed control hashes
 and over-budget candidates. Run the full sample after pilot checks.
+
+## 11. Stock and lab comparison
+
+These are paired measurements against the frozen `710374a` extension. Both
+release builds opened the same ten local transcript-only vaults, with four
+Rayon threads and the same CPU, model, date and dataset as section 10. The
+lab used the new signed AVX2 kernel. Compact reproduced every stock prompt
+hash and ordered excerpt list on the 1,531 eligible questions. Lean retained
+those same ten excerpts and removed duplicated opener text.
+
+Coverage requires **all labeled turns** in the rendered context. Each returned
+body was verified in the block. The denominator includes the four partial
+labels, evaluated on their known IDs. Tokens are local WordPiece counts.
+Timings are warm Python context calls on the historical 300 questions,
+four repetitions after warmup per vault and arm, with rotating arm order.
+The evaluation counted tokens separately. Reader, extraction, tool and judge
+calls were all zero. These results measure retrieval and cannot establish
+answer accuracy or end-to-end reader latency.
+
+| Arm | Chunks | Candidates / MaxSim cap | All turns | Mean tokens | p50 / p95 / p99 µs | Wins / losses vs stock compact |
+|---|---:|---|---:|---:|---|---|
+| Stock compact | 10 | 48 / auto | 1,267 (82.76%) | 2,586 | 792 / 1,128 / 1,340 | — |
+| Stock full | 10 + neighbours | 48 / auto | 1,354 (88.44%) | 6,054 | 882 / 1,274 / 1,489 | 87 / 0 |
+| Lab compact | 10 | 48 / auto | 1,267 (82.76%) | 2,586 | 684 / 957 / 1,081 | 0 / 0 |
+| Lean | 10 | 48 / auto | 1,267 (82.76%) | 2,318 | 699 / 972 / 1,127 | 0 / 0 |
+| Lean | 12 | 16 / 24 | 1,257 (82.10%) | 2,774 | 481 / 638 / 738 | 17 / 27 |
+| Lean | 16 | 24 / 40 | 1,302 (85.04%) | 3,663 | 617 / 846 / 1,014 | 47 / 12 |
+| Lean | 24 | 24 / 48 | 1,355 (88.50%) | 5,514 | 733 / 1,003 / 1,201 | 97 / 9 |
+| Lean | 48 | 48 / auto | 1,440 (94.06%) | 10,747 | 1,108 / 1,417 / 1,682 | 173 / 0 |
+| Lean | 64 | 96 / auto | 1,479 (96.60%) | 13,759 | 1,396 / 1,798 / 2,034 | 212 / 0 |
+
+Use the [README commands](../README.md#smaller-transcript-prompts) with the
+three numeric columns as `--lean-chunks`, `--max-candidates` and
+`--maxsim-depth` (0 means auto). Keep the 800-byte chunk target. A 500-byte
+trial used about 54% more vector memory on the first five conversations and
+gained just two questions over 800-byte chunks at around 2,500 tokens.
+Reducing the final candidate cap alone still scored at least 64 records in
+the static reranker. The extra depth setting limits that earlier work.
+
+At 16 excerpts the net gains by conversation were 4, 6, 5, 5, 3, 1, 3, 1, 5,
+2, or +2.29 percentage points overall (95% conversation bootstrap interval
++1.55 to +3.20). The first five conversations informed the parameter sweep.
+The other five gained 12 questions, from 634 to 646 of 772. The entire
+dataset had already informed earlier experiments. Treat these gains as
+exploratory until checked on independent data. Against stock full, 24
+excerpts gained 44 and lost 43. The advantage there is cost, with no
+convincing coverage improvement. The 64-excerpt arm covered 244/281
+multi-hop and 318/320 temporal questions, up from 121/281 and 288/320 for
+stock compact. The larger prompts could make reading slower or less accurate.
+
+Local run artifacts are under `target/probes/results/`. The paired benchmark
+uses an isolated extension per build and shares snapshots sequentially to
+avoid vault-lock contention. For repeated analysis, reuse the numeric timing
+arrays and question-level hashes in those artifacts. Recounting all nine
+arms' tokens dominated the runtime. An independent check reconciled all
+13,779 evidence records and 10,800 timing samples with the report.

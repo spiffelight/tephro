@@ -32,6 +32,9 @@ pub struct Config {
     pub scan_k: usize,
     /// Notes scored by the decision.
     pub max_candidates: usize,
+    /// Optional preselection limit for static token reranking. Zero preserves
+    /// the original adaptive depth. Never trims below max_candidates.
+    pub maxsim_depth: usize,
     /// Notes written within this many hours join the pool without a text match...
     pub recent_hours: i64,
     /// ...at most this many, newest first.
@@ -78,6 +81,7 @@ impl Default for Config {
             int8_threshold: 20_000,
             scan_k: 96,
             max_candidates: 48,
+            maxsim_depth: 0,
             recent_hours: 12,
             recent_max: 8,
             max_research: 2,
@@ -141,6 +145,9 @@ impl Config {
         }
         if let Some(x) = obj.get("max_candidates").and_then(|x| x.as_u64()) {
             self.max_candidates = x as usize;
+        }
+        if let Some(x) = obj.get("maxsim_depth").and_then(|x| x.as_u64()) {
+            self.maxsim_depth = usize::try_from(x)?;
         }
         if let Some(x) = obj.get("recent_hours").and_then(|x| x.as_i64()) {
             self.recent_hours = x;
