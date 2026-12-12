@@ -94,16 +94,22 @@ class TurnPool:
     No edits, deletes, live conversation, or cross-vault expansion are allowed.
     """
 
-    def __init__(self, source, conv, tokenizer):
+    def __init__(self, source, conv, tokenizer, group_dates):
         self.spans, self.chunks, _, lines = source
         self.order = list(lines)
         self.pos = {d: i for i, d in enumerate(self.order)}
         self.speakers = words(conv["speaker_a"]) | words(conv["speaker_b"])
         self.terms = {d: words(line) - self.speakers for d, line in lines.items()}
-        self.rendered = {d: f"[{self.spans[d]['at'][:10]}] {line}\n" for d, line in lines.items()}
+        self.group_dates = group_dates
+        self.lines = lines
+        self.prefix = {d: f"[{self.spans[d]['at'][:10]}] " for d in lines}
+        self.rendered = {d: self.prefix[d] + line + "\n" for d, line in lines.items()}
         self.cost = {d: len(line.encode()) for d, line in self.rendered.items()}
         self.tokens = {
             d: len(tokenizer.encode(line, add_special_tokens=False).ids) for d, line in self.rendered.items()
+        }
+        self.prefix_tokens = {
+            p: len(tokenizer.encode(p, add_special_tokens=False).ids) for p in set(self.prefix.values())
         }
         df = Counter()
         for ids in self.chunks.values():
@@ -111,6 +117,43 @@ class TurnPool:
         self.idf = {w: math.log((len(self.chunks) + 1) / (n + 0.5)) for w, n in df.items()}
         if any(s["at"] >= AS_OF for s in self.spans.values()):
             raise ValueError("packing requires the entire conversation before as-of")
+
+    def adjacent(self, a, b):
+        return (
+            a is not None
+            and self.pos[a] + 1 == self.pos[b]
+            and self.spans[a]["session"] == self.spans[b]["session"]
+            and self.prefix[a] == self.prefix[b]
+        )
+
+    def render(self, selected):
+        previous = None
+        for d in selected:
+            if self.group_dates and self.adjacent(previous, d):
+                yield self.lines[d] + "\n"
+            else:
+                yield self.rendered[d]
+            previous = d
+
+    def grouped_picks(self, ranked, ids, budget):
+        # A new turn can join the group on either side or bridge two
+        # groups. Each new adjacency removes exactly one date prefix.
+        used = set()
+        picks = []
+        for i, why in ranked or []:
+            d = ids[i]
+            pos = self.pos[d]
+            left = pos - 1 in used and self.adjacent(self.order[pos - 1], d)
+            right = pos + 1 in used and self.adjacent(d, self.order[pos + 1])
+            saved = int(left) + int(right)
+            size = self.cost[d] - saved * len(self.prefix[d].encode())
+            if size <= budget:
+                used.add(pos)
+                picks.append((i, why))
+                budget -= size
+            elif why == "Protected":
+                return None
+        return picks
 
     def pack(self, question, ctx, control, tokenizer):
         header, marker, _ = ctx.block.partition("## From earlier conversations\n")
@@ -141,19 +184,31 @@ class TurnPool:
             )
             for d, (rank, edge) in pool.items()
         ]
-        picks = _tephro._pack(turns, budget)
         ids = list(pool)
         token_cap = len(tokenizer.encode(ctx.block).ids)
+        header_tokens = len(tokenizer.encode(header).ids)
+        picks = _tephro._pack(turns, 128 * 1024 if self.group_dates else budget)
         # The local WordPiece tokenizer separates on whitespace. Still verify
         # the complete block below in case tokenization crosses line boundaries.
-        estimate = len(tokenizer.encode(header).ids) + sum(self.tokens[ids[i]] for i, _ in picks or [])
-        while picks and estimate > token_cap and picks[-1][1] != "Protected":
-            i, _ = picks.pop()
-            estimate -= self.tokens[ids[i]]
+        if self.group_dates:
+            picks = self.grouped_picks(picks, ids, budget)
         while picks:
             selected = sorted((ids[i] for i, _ in picks), key=self.pos.get)
-            block = header + "".join(self.rendered[d] for d in selected)
-            if len(tokenizer.encode(block).ids) <= token_cap:
+            estimate = header_tokens + sum(self.tokens[d] for d in selected)
+            if self.group_dates:
+                estimate -= sum(
+                    self.prefix_tokens[self.prefix[d]]
+                    for j, d in enumerate(selected)
+                    if j and self.adjacent(selected[j - 1], d)
+                )
+            if estimate > token_cap and picks[-1][1] != "Protected":
+                picks.pop()
+                continue
+            block = header + "".join(self.render(selected))
+            if (
+                len(block.encode()) <= len(ctx.block.encode())
+                and len(tokenizer.encode(block).ids) <= token_cap
+            ):
                 return (
                     block,
                     selected,
@@ -272,6 +327,8 @@ def replay(args, build_chat):
         or not set(args.modes) <= {"full", "compact", "shortlist", "full_chat", "packed"}
     ):
         raise ValueError("invalid sample size or modes")
+    if args.group_dates and "packed" not in args.modes:
+        raise ValueError("--group-dates requires packed")
     if "packed" in args.modes and ("compact" not in args.modes or not args.count_tokens):
         raise ValueError("packed replay requires compact and --count-tokens")
     tokenizer = tokenizer_version = None
@@ -310,6 +367,7 @@ def replay(args, build_chat):
         "as_of": AS_OF,
         "seed": 7,
         "modes": args.modes,
+        "group_dates": args.group_dates,
         "qa": args.qa,
         "k": 10,
         "extraction_calls": 0,
@@ -357,7 +415,9 @@ def replay(args, build_chat):
                 chat_tokens = len(tokenizer.encode(chat).ids) if tokenizer and chat else None
                 spans = source[0]
                 sources[sid] = spans
-                selector = TurnPool(source, conv, tokenizer) if "packed" in args.modes else None
+                selector = (
+                    TurnPool(source, conv, tokenizer, args.group_dates) if "packed" in args.modes else None
+                )
                 # resolve() updates session history. Run shortlist last, so no
                 # previous shortlist injection can bias another policy.
                 controls = {}

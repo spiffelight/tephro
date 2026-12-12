@@ -98,6 +98,27 @@ def test_pack_matches_reference_scores():
         assert [i for i, _ in _tephro._pack(turns, 650)] == expected
 
 
+def test_group_dates_only_on_contiguous_turns(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "eval"))
+    from locomo_replay import TurnPool
+
+    class Tokens:
+        def encode(self, text, **kwargs):
+            self.ids = text.split()
+            return self
+
+    ids = list("abcde")
+    spans = {d: dict(session=int(d >= "d"), at="2024-01-0" + ("2" if d == "e" else "1")) for d in ids}
+    lines = {d: f"Sam: {d}" for d in ids}
+    source = (spans, {"note": ids}, {}, lines)
+    pool = TurnPool(source, dict(speaker_a="Sam", speaker_b="Nova"), Tokens(), True)
+    assert "".join(pool.render(ids)).count("[2024-01-01]") == 2
+    assert "".join(pool.render(["a", "c"])).count("[2024-01-01]") == 2
+    assert "".join(pool.render(["d", "e"])).count("[2024-01-02]") == 1
+    ranked = [(0,"Direct"), (2,"Direct"), (1,"Direct")]
+    assert pool.grouped_picks(ranked, ids, 2 * pool.cost["a"]) == ranked
+
+
 def test_after_turn_logs_and_extracts(mem):
     llm = fake_llm(json.dumps({"memories": [{"title": "Sister", "body": "Sam's sister Anna lives in Oslo.", "type": "fact"}]}))
     out = mem.after_turn("c1", "My sister Anna lives in Oslo", "Oh nice, Oslo is lovely!", llm=llm)

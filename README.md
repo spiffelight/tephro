@@ -306,6 +306,7 @@ transcripts in RAM, records IDs and offsets, and never invokes an extraction
 model, reader, judge or tools. Shortlist coverage counts complete turns visible
 before tools. The experimental `packed` arm reuses compact's ranked pool and
 limits the rendered block by both UTF-8 bytes and local tokenizer counts.
+Add `--group-dates` to share a date across adjacent turns in the same session.
 These counts differ from provider billing tokens. See [the research notes](docs/TRAINING.md)
 for limitations. The optional Cargo feature `simd` enables runtime selection
 of an AVX2 integer kernel on supported x86-64 hosts.
