@@ -709,3 +709,79 @@ note.
 2. **Real users:** who are the 3–5 consenting users for a second real test set?
 3. **Teacher budget,** only if synthetic data passes its gate. I'll price it at current
    rates first.
+
+## 10. Tephro lab experiments, 13 December 2026
+
+The local branch starts at `710374a`. Reproduction commands are in the
+[README](../README.md#local-research-branch). The first two search examples
+share a single Rust implementation. The separate local manifest in `minimal/`
+has zero dependencies. The folder example uses a development dependency for
+ignore files. The RAM index keeps text for revision comparisons and postings
+for matching. Its candidate budget limits scoring. It does not bound the number
+of invisible postings visited or the total number of returned ranges.
+
+### Offline LoCoMo
+
+Use the release Python extension with four Rayon threads, the local 256-dimensional
+potion-base-8M model and tokenizers 0.23.2. The Windows host ran rustc 1.98.1 on
+a Ryzen 7 7800X3D. At `1bbb47b`, a fresh transcript-only replay across ten
+conversations had 114 to 234 vector rows per conversation. Of 1,536 questions
+with evidence in categories 1–4, five had no resolvable labels. Four more had
+partial labels. Count only known labels for those four and repeat on the
+1,527 fully mapped examples. No reader, judge, extraction or tool calls ran.
+
+| Arm | All known turns present / 1,531 | Fully mapped / 1,527 | Mean local block tokens |
+|---|---:|---:|---:|
+| Ranked transcript pool | 1,440 | 1,437 | — |
+| Compact | 1,267 | 1,265 | 2,586 |
+| Packed with a date on every turn | 1,255 | 1,253 | 2,559 |
+| Packed with dates shared across adjacent turns | 1,270 | 1,268 | 2,556 |
+| Full with neighbours | 1,354 | 1,351 | 6,054 |
+
+These are complete turn coverage results. QA accuracy remains unmeasured.
+Both packing experiments used compact's ranked result, protected the first
+two chunks and enforced each question's byte and local token budgets.
+The first version had 32 wins and 44 losses against compact. Grouped dates
+had 36 wins and 33 losses. The grouped difference was +0.20 percentage points,
+with a conversation bootstrap interval from −0.87 to +1.41 points. The ten
+conversation deltas in sample order were +1, +5, +2, −5, +2, −1, −3, −1, +2,
++1. The signed differences are counts of questions. The sample is small and
+the second layout followed inspection of the first. Keep both experimental.
+
+The grouped harness measured a 7.38 ms median including Python selection,
+rendering and token checks, versus 0.91 ms for instrumented compact. This
+fails the latency gate. Candidate ranking and selection are timed separately
+in the traces. The in-memory source map is valid only for the fresh, fully
+authorized, immutable conversation in this harness. No persistent turn cache
+or production expansion policy was installed. Shortlist coverage counts
+whole, identifiable turns in the visible snippet before tools. Repeated
+ambiguous text is conservatively excluded. The 300-question seed-7 sample
+had one exclusion and two partial cases. Compact covered 250 of 299, and
+per-turn dates covered 241.
+
+### Compute controls and working notes
+
+The baseline and the opt-in AVX2 build each scanned 256-dimensional synthetic
+rows with four Rayon threads, k = 48, seed 7, one initial query and 100 warm
+queries per size. The ordered row and score-bit checksums matched at 1k, 10k,
+100k and 1M rows. Disassembly showed XMM pmaddwd in the baseline and YMM
+vpmovsxbd and vpmaddwd in the AVX2 path. In one sequential comparison,
+1M INT8 scan p50 fell from 7.16 to 5.14 ms, while 100k p95 rose from 0.87
+to 1.04 ms. Peak working set at 1M was about 272 MB for both. The portable
+release CLI grew from 5,182,464 to 5,201,408 bytes. No end-to-end speed claim
+or mobile result follows from these scans.
+
+The baseline check used 900 normalized prompt hashes and ranked IDs on the
+same ten disk vaults. One full context changed its last seed on a warm reopen
+with the original binary too. A separate shortlist prompt varied with identical
+selected IDs. Investigate snapshot order, ties and formatting before claiming
+prompt equivalence. The AVX2 build stays opt-in.
+
+For repeat runs, use a fresh output directory and keep the JSONL, span table,
+manifest, ledger and summary together. Caching the compact result per question
+avoids ranking twice and prevents pool drift between policies. An early pilot
+spent most of its packing time re-tokenizing entire blocks. The harness now
+estimates costs from cached turn counts and verifies the final rendered block.
+The separate span table avoids duplicating every offset in every trace.
+The negative tests cover empty evidence, missing runs, changed control hashes
+and over-budget candidates. Run the full sample after pilot checks.
