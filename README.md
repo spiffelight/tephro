@@ -378,6 +378,24 @@ English question cues adjust the budget for dates and lists.
 See the [paired results](docs/TRAINING.md#13-focused-transcript-retrieval)
 for latency and coverage.
 
+### Aggregating conversation history
+
+Set `mode="aggregate"` with the Adaptive configuration above to group
+excerpts by conversation and UTC day, then read each group in time order.
+The block includes a short index of discussion dates for repeated query
+terms. English list and count questions get a wider budget and chronological
+groups. The reader still decides which mentions describe the same event.
+Source IDs stay in retrieval order in `ctx.excerpts`, and `ctx.items`
+is empty. No model calls are needed to assemble the block.
+
+Use `mode="aggregate_auto"` to apply aggregation only to likely list
+and count requests. Other questions use Adaptive Lite. Both modes are
+experimental and leave the default unchanged.
+
+See the [LoCoMo comparison](docs/TRAINING.md#14-aggregating-conversation-history).
+For offline replay use `--modes aggregate` and a fresh output directory
+with the Adaptive command above.
+
 ### Standard builds
 
 ```bash

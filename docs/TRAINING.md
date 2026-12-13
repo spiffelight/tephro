@@ -972,3 +972,92 @@ hashes and all 300 reader prompts using Lite. Reusing the saved responses
 also verified all judge prompts without another paid run. The Adaptive
 score belongs to the original run. Timings are in target/probes/speedlite.json.
 Use Lite for prompt-only clients and Adaptive for clients needing items.
+
+## 14. Aggregating conversation history
+
+The opt-in aggregate mode groups the selected excerpts by conversation
+and UTC day. Each group is sorted by source time. For English questions
+that look like lists or counts, the groups are also chronological.
+Otherwise the strongest matching group comes first. The list budget
+keeps at least 65% of the eligible pool and up to eight excerpts for
+short histories, always subject to the caller's cap. English plural
+endings are a heuristic and can misclassify names.
+
+Up to five query terms link repeated mentions across at most eight
+dates each. Only the first 48 selected excerpts are scanned for links.
+These dates locate discussions. The reader still has to distinguish
+events from retellings and plans. All selected passages remain intact.
+The source IDs retain retrieval order and the items array is empty.
+
+| Warm retrieval (ms) | Median | p95 | p99 |
+|---|---:|---:|---:|
+| Adaptive | 1.503 | 2.443 | 2.798 |
+| Adaptive Lite | 1.072 | 1.611 | 1.822 |
+| Aggregate | 1.151 | 1.733 | 1.974 |
+
+Same local protocol as section 13 with 1,200 measurements per mode
+in target/probes/speedag.json. The full offline replay covered all
+mapped labels on 1,511/1,531 questions (98.69%). It gained six multi-hop
+cases over Adaptive with no losses. Five questions had no usable labels.
+Excluding the four partial mappings gives 1,507/1,527. Mean block size
+grew from 13,788 to 14,864 local tokens. The public benchmark informed
+development, so these results are exploratory.
+
+For repeated analysis, filter the full replay by conversation and
+question index to get the 299 mapped QA cases. This avoids repeating
+tokenization. Rebuild the 300 live prompts and verify the mapped block
+hashes before any calls. The local diagnostic script reuses the saved
+responses, fails on missing judgments, and separates collection queries
+from the rest using the actual rendered guidance.
+
+### Answer results
+
+The new run used 300 DeepSeek Flash answers and 300 Flash judgments.
+It used the same seed 7 sample, reader and judge templates and settings.
+One reader response reached the 120-token limit and was judged wrong.
+No calls were retried. The 300 saved reader and judge prompt pairs
+matched the independent offline reconstruction.
+
+| Category | Adaptive | Aggregate | Selective (cached) |
+|---|---:|---:|---:|
+| Multi-hop | 38/55 | 46/55 | 44/55 |
+| Temporal | 55/63 | 53/63 | 55/63 |
+| Open-domain | 9/18 | 9/18 | 9/18 |
+| Single-hop | 155/164 | 152/164 | 155/164 |
+| Total | 257/300 | 260/300 | 263/300 |
+
+Aggregate gained 14 judgments and lost 11 relative to Adaptive. The
+overall difference is inconclusive (exact paired McNemar p = 0.69).
+Multi-hop gained eight and lost none. For example, the movie question
+gained both missing titles. One gain came from an identical judge prompt
+receiving a different verdict. One loss involved a change in punctuation.
+Keep the original labels when comparing these runs.
+
+Aggregate averaged 14,899 reader tokens versus 13,752 for Adaptive.
+Median remote reader time was 739 ms versus 705 ms across separate runs
+with uncontrolled network and service load. On the 294 questions with
+complete visible evidence it scored 255/294. Nine of the 32 questions
+missed by both Adaptive and Focused now passed.
+
+### Selective aggregation
+
+After inspecting the run, we added aggregate_auto. It applies the same
+collection heuristic used in Aggregate to choose between the two prompts.
+It uses no answer labels or benchmark categories at runtime. Of 74 likely
+collection queries, Aggregate scored 58 and Adaptive 52. On the other
+226 queries Adaptive scored 205 and Aggregate 202. The offline check
+matched every generated reader prompt to a saved hash and verified the
+corresponding judge prompt. The 263/300 result is a retrospective estimate
+on the development sample, including the truncated response. It needs a
+fresh sample for validation. No additional calls were made.
+
+| Final paired retrieval (ms) | Median | p95 | p99 |
+|---|---:|---:|---:|
+| Adaptive Lite | 1.137 | 1.747 | 2.062 |
+| Aggregate Auto | 1.164 | 1.816 | 2.051 |
+| Aggregate | 1.204 | 1.907 | 2.274 |
+
+The final build used the same 1,200 measurements per mode with rotated
+order in target/probes/speedauto.json. See target/aggregate-300/ for
+paired.json, changes.json, diagnostics.json, auto.json and qa/summary.json.
+Comparing hashes before reusing answers avoided another 600 paid calls.
