@@ -893,3 +893,82 @@ positions because equal question records can occur at distinct indices.
 It checked all 600 cached prompt hashes and all 299 comparable context
 hashes offline, avoiding duplicate charges. See summary.json alongside
 it and target/replay-adaptive/summary.json for the full retrieval run.
+
+## 13. Focused transcript retrieval
+
+Focused uses the same candidate pool as Adaptive. It narrows the budget
+for time questions, widens it for some lists, and puts the closest
+matches at the end of the prompt. Callers get source IDs in rank order
+and an empty items array. This avoids copying, serializing and parsing
+the same passage twice. The mode is opt-in. The English heuristics were
+tuned on these public questions and can misclassify plurals or intent.
+
+| Metric | Adaptive | Focused |
+|---|---:|---:|
+| All mapped evidence | 1,505 / 1,531 | 1,511 / 1,531 |
+| Multi-hop coverage | 262 / 281 | 268 / 281 |
+| Mean local block tokens | 13,788 | 13,119 |
+| Temporal block tokens | 12,914 | 9,242 |
+| Median retrieval (ms) | 1.664 | 1.117 |
+| p95 retrieval (ms) | 2.854 | 1.736 |
+| p99 retrieval (ms) | 3.287 | 2.075 |
+
+Both modes ran on the same release build with the same warm disk vaults,
+four Rayon threads, one warmup and four timed passes over 300 questions.
+Alternating the order by conversation produced 1,200 samples per mode.
+Timings include Python context construction and exclude model inference.
+The full offline replay gained six multi-hop cases and lost none on
+complete coverage. Five unmapped questions were excluded. Removing the
+four partially mapped cases leaves 1,507 / 1,527 for Focused. On the 43
+previous answer misses, coverage stayed at 42 and mean block length grew
+from 16,464 to 17,086 tokens. Coverage alone cannot establish QA gains.
+
+To reproduce, substitute `--modes focused --out target/replay-focused`
+in the adaptive replay command. During tuning, reuse the saved ranks to
+compare candidate budgets without rebuilding the vault. For verification,
+the local audit rechecked every selected source against the turn spans
+and paired questions by conversation and dataset index. A missing run
+fails the audit. Raw timing samples are in target/probes/speedfocus.json.
+
+### Paired answer test and Adaptive Lite
+
+Focused scored 255/300 (85.0%) with the same Flash reader and judge
+settings and seed 7 questions as Adaptive. The 600 new calls completed
+without retries or truncated responses. The independent replay matched
+all cached prompt hashes. Both modes covered 294/299 mapped questions
+in this subset and scored 252/294 on those cases.
+
+| Category | Adaptive | Focused |
+|---|---:|---:|
+| Multi-hop | 38/55 | 39/55 |
+| Temporal | 55/63 | 53/63 |
+| Open-domain | 9/18 | 9/18 |
+| Single-hop | 155/164 | 154/164 |
+
+Focused corrected 11 answers and lost 13 (exact paired McNemar p = 0.84).
+The sample provides no clear evidence of an accuracy gain. Mean reader
+input dropped from 13,752 to 13,314 tokens. Remote median reader time
+rose from 705 to 758 ms across separate runs. Service load and network
+timing were uncontrolled. See target/focused-300/paired.json.
+
+Both modes missed 32 questions, including 13 multi-hop questions.
+Several answers omitted list entries or gave vague counts. The current
+reader prompt asks for a very short answer even on aggregation questions.
+Test a separate list and count instruction on fresh examples before
+increasing context further.
+
+To isolate the local speedup, Adaptive Lite skips the duplicate item
+payload and preserves Adaptive's prompt. The final three-way run with
+the same warm benchmark protocol produced these times in milliseconds.
+
+| Mode | Median | p95 | p99 |
+|---|---:|---:|---:|
+| Adaptive | 1.647 | 2.811 | 3.529 |
+| Adaptive Lite | 1.126 | 1.786 | 2.061 |
+| Focused | 1.142 | 1.824 | 2.290 |
+
+The scratch verifier regenerated and matched all 1,531 Adaptive block
+hashes and all 300 reader prompts using Lite. Reusing the saved responses
+also verified all judge prompts without another paid run. The Adaptive
+score belongs to the original run. Timings are in target/probes/speedlite.json.
+Use Lite for prompt-only clients and Adaptive for clients needing items.

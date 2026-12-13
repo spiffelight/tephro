@@ -363,6 +363,21 @@ extension and tokenizer installed.
 python eval/locomo_modes.py --replay --count-tokens --qa 0 --modes adaptive --lean-chunks 128 --max-candidates 128 --scan-k 256 --out target/lo-adaptive
 ```
 
+### Focused transcript experiment
+
+For the original Adaptive prompt at lower local latency, set
+`mode="adaptive_lite"` with the configuration above. It preserves
+`ctx.block` and `ctx.excerpts` and leaves `ctx.items` empty.
+Use `adaptive` if you consume the individual passage objects.
+
+To try a different prompt, use `mode="focused"` and
+`chunks=128`. This mode returns a reader block and ranked source IDs
+in `ctx.excerpts`. It leaves `ctx.items` empty to avoid copying the
+passage text twice. The closest matches appear last in the block.
+English question cues adjust the budget for dates and lists.
+See the [paired results](docs/TRAINING.md#13-focused-transcript-retrieval)
+for latency and coverage.
+
 ### Standard builds
 
 ```bash
