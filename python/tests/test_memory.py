@@ -81,6 +81,29 @@ def test_adaptive_only_projects_eligible_ranked_bodies(mem):
     assert forgotten not in ask(100).excerpts
 
 
+def test_focused_returns_ranked_sources_and_renders_best_last(mem):
+    for i in range(10):
+        mem.log(str(i), [("user", f"Fox and berries number {i}.", "2024-01-01")])
+        mem.flush()
+    mem.log("future", [("user", "Future berries", "2025-01-01")])
+    mem.flush()
+
+    def ask(cap):
+        return mem.context("probe", [("user", "Fox and berries")], mode="focused",
+                           chunks=cap, trace=True, as_of="2024-02-01")
+
+    ctx = ask(7)
+    assert not ctx.items and ctx.excerpts
+    assert ctx.excerpts == [it["id"] for it in ctx.trace["ranked"]][:len(ctx.excerpts)]
+    assert len(ctx.excerpts) <= 7 and "Future berries" not in ctx.block
+    bodies = [mem.get(key)[0]["text"].partition("\n\n")[2].strip() for key in ctx.excerpts]
+    assert ctx.block.rstrip().endswith(bodies[0])
+    assert all(ctx.block.count(body) == 1 for body in bodies)
+    assert not ask(0).excerpts
+    mem.call("forget", id=ctx.excerpts[0])
+    assert bodies[0] not in ask(100).block
+
+
 def test_optional_trace_uses_exact_utf8_turns_and_respects_forget(mem):
     at = "2024-01-02T03:04:05Z"
     turns = [{"role": "user", "text": "räv 🦊\n\nNova: still the same message", "at": at},

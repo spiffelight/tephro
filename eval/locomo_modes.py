@@ -56,7 +56,7 @@ def main():
     ap.add_argument("--replay", action="store_true", help="offline transcript-only retrieval, no API key or provider calls")
     ap.add_argument("--count-tokens", action="store_true", help="count local model tokens during replay (requires tokenizers)")
     ap.add_argument("--group-dates", action="store_true", help="share a date across consecutive packed turns")
-    ap.add_argument("--lean-chunks", type=int, default=10, help="maximum excerpts in lean or adaptive mode")
+    ap.add_argument("--lean-chunks", type=int, default=10, help="maximum excerpts in lean, adaptive or focused mode")
     ap.add_argument("--scan-k", type=int, default=96, help="offline passage scan depth")
     ap.add_argument("--max-candidates", type=int, default=48, help="offline replay candidate cap")
     ap.add_argument("--maxsim-depth", type=int, default=0, help="offline reranking cap, 0 for stock")
