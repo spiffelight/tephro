@@ -106,6 +106,75 @@ def turn(conv, history, user_text):
 
 `Memory` is thread-safe, caches and shares the embedding model across instances in the same process, supports zero-disk ephemeral mode (`Memory(":memory:")` or `Memory()`), and releases the Python GIL during Rust indexing and search. See [examples/companion.py](examples/companion.py) for a complete ~60-line app.
 
+#### Workload profiles (Tephro-lab)
+
+Use the lab build for these options. Pick one default per vault, then override
+it for individual requests. Omitting both profile and features keeps the
+original behavior.
+
+```python
+from tephro import Memory
+
+# Automatically adapt - mixed workloads
+with Memory("inventory", profile="auto") as db:
+    # Instant - literal attributes
+    hits = db.recall("blue cotton gloves", profile="instant")
+    # Search - hybrid ranking
+    matches = db.recall("warm winter gloves", profile="search")
+    # Balanced - wider search
+    alternatives = db.recall("cold weather accessories", profile="balanced")
+    # Memory - conversation history
+    messages = [("user", "Which gloves did I return?")]
+    ctx = db.context("chat", messages, profile="memory")
+    # Reasoning - dated evidence
+    q = "How many returns did I make?"
+    prompt = db.context("chat", [("user", q)], profile="reasoning").answer_prompt(q)
+```
+
+| Profile | Recall | Default context |
+|---|---|---|
+| instant | Keyword candidates, depth 48, up to 24 scored, no vector scan or reranking | Mixed shortlist |
+| search | Vector and keyword candidates, depth 128, up to 32 scored | Mixed shortlist |
+| balanced | Hybrid depth 256, vault candidate setting | Facts and adjacent excerpts |
+| memory | Vault retrieval settings | Facts and adjacent excerpts |
+| reasoning | Hybrid depth 256, up to 128 scored | Facts and adaptive excerpts, grouping for collection questions |
+| auto | Shortlist vector scoring on eligible all-term matches, otherwise search | Vault retrieval with adaptive excerpts, grouping for collection questions |
+
+Auto routes by operation and question wording. Reasoning and auto provide a
+guided English prompt through Python's `answer_prompt`. The host runs its
+own reader if desired. Explicit `mode` selects the context format. Use
+`recall` for ranked records. Keep authoritative SKUs, totals, permissions
+and stock updates in your database. Instant matches complete tokens,
+so use a separate prefix index for autocomplete.
+
+```python
+with Memory("inventory", config={"profile": "search", "features": {"reranking": 0}}) as db:
+    hits = db.recall("red rain coat", features={"reranking": True})
+```
+
+The JSON operations `recall`, `resolve` and `context` accept the same
+profile and flags. The request profile replaces the default profile.
+Instance flags override presets and request flags override instance flags.
+Use booleans or 1/0. Unknown names and disabling both retrieval sources
+raise errors.
+
+* `semantic_search` controls the vector scan and candidate cosine scores.
+* `shortlist_vectors` lets auto recall skip the full vector scan when term
+  coverage finds a visible passage matching every query word. Candidates
+  still receive cosine scores. This can change the ranking and miss semantic
+  alternatives. Use search for broader discovery.
+* `keyword_search` controls lexical candidates. `term_coverage` lets instant
+  and search count distinct matching terms for dense 2–8 word queries.
+  Sparse, unknown and longer queries use BM25. Set it to 0 for BM25 throughout.
+* `reranking` controls token or secondary-model reranking.
+  `typo_tolerance` enables guarded correction.
+* `temporal_reasoning` controls date cues and calendar hints. Explicit time
+  filters always apply. `aggregation` groups related transcript excerpts
+  for collection questions. `answer_reasoning` controls prompt guidance.
+
+These are request switches. All profiles share the same model and indexes.
+An instant request skips vector search but the index still contains vectors.
+
 #### JavaScript / TypeScript + HTTP Server
 
 `npm install tephro`, then start a local server and get a ready client (the binary downloads on first use; see [sdk/js/](sdk/js/)):

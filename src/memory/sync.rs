@@ -92,6 +92,30 @@ impl Tephro {
             }
         }
         self.alias.build();
+        // The in-memory constructor has no persisted vectors to reconcile. Bound
+        // temporary embeddings without splitting alias discovery or changing row order.
+        if self.backend.path().is_none() && hashes.is_empty() && cached.is_empty() && notes.len() > 4096 {
+            let count = notes.len();
+            self.notes.reserve(count);
+            let mut iter = notes.into_iter();
+            loop {
+                let batch: Vec<_> = iter.by_ref().take(4096).collect();
+                if batch.is_empty() { break; }
+                let parts: Vec<_> = batch.iter().map(|n| self.passages_of(n)).collect();
+                let mut vectors = self.embed_passages(&batch, &parts).into_iter();
+                let mut secondary = self.rerank.as_ref().map(|(r, _)|
+                    r.embed_batch(&parts.iter().flatten().cloned().collect::<Vec<_>>()).into_iter());
+                for (note, passages) in batch.into_iter().zip(parts) {
+                    if let (Some((_, index)), Some(rows)) = (&mut self.rerank, &mut secondary) {
+                        for row in rows.by_ref().take(passages.len()) { index.push(&row); }
+                    }
+                    let rows = vectors.by_ref().take(passages.len()).collect();
+                    self.index_note_with(note, false, &passages, rows, None);
+                }
+            }
+            if self.obsidian { self.resolve_all_obsidian_links(); }
+            return (0, count);
+        }
         let model = self.index_model();
         let pc = self.cfg.effective_index_passage_chars() as u32;
         let parts: Vec<Vec<String>> = notes.iter().map(|n| self.passages_of(n)).collect();

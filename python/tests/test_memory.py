@@ -27,6 +27,48 @@ def fake_llm(answer):
     return llm
 
 
+def test_profiles_and_feature_precedence():
+    config = {"profile": "instant", "features": {"typo_tolerance": 0}}
+    with Memory(model=MODEL, config=config) as m:
+        key = m.remember("Banana", "Green banana smoothie.")["id"]
+        assert m.recall("banana")["items"][0]["id"] == key
+        assert not m.recall("banana", exclude=[key])["items"]
+        assert not m.recall("unrelated")["items"]
+        for profile in ("search", "balanced", "memory", "reasoning", "auto"):
+            assert m.recall("banana", profile=profile)["items"][0]["id"] == key
+        assert m.recall("unrelated", features={"semantic_search": 1, "keyword_search": 0})["items"]
+        assert not m.recall("unrelated")["items"]
+        for flags in [{"typo_tolerance": 2}, {"unknown": True}, {"reranking": "false"}, {"keyword_search": 0}]:
+            with pytest.raises(TephroError):
+                m.recall("banana", features=flags)
+        with pytest.raises(TephroError, match="unknown profile"):
+            m.recall("banana", profile="typo")
+        with pytest.raises(TephroError, match="features"):
+            m.recall("banana", features=[])
+    with pytest.raises(RuntimeError, match="unknown profile"):
+        Memory(model=MODEL, profile="turbo")
+
+
+def test_profile_context_routes_and_overrides(mem):
+    for day in (1, 3):
+        mem.log("travel", [("user", "I took a trip to Paris.", f"2024-01-0{day}")])
+        mem.flush()
+    q = "How many trips did Sam take?"
+    def ask(**kw):
+        return mem.context("probe", [("user", q)], **kw)
+    for profile in ("auto", "reasoning"):
+        ctx = ask(profile=profile)
+        assert "2024-01-01 2024-01-03" in ctx.block
+        assert "Give the total first" in ctx.answer_prompt(q)
+        simple = ask(profile=profile, features={"answer_reasoning": False, "aggregation": 0})
+        assert "Give the total first" not in simple.answer_prompt(q)
+        assert "2024-01-01 2024-01-03" not in simple.block
+        assert len(ask(profile=profile, mode="lean", chunks=1).excerpts) == 1
+    with Memory(model=MODEL, profile="reasoning", features={"answer_reasoning": 0}) as m:
+        assert not m.context("a", [("user", q)]).answer_reasoning
+        assert m.context("a", [("user", q)], features={"answer_reasoning": True}).answer_reasoning
+
+
 def test_remember_then_context_finds_it(mem):
     r = mem.remember("Dog", "Sam's dog is a beagle called Pixel.", type="fact")
     ctx = mem.context("c1", [{"role": "user", "content": "Pixel chewed my shoe again"}])

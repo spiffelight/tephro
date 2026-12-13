@@ -3,6 +3,44 @@ use tephro::{
     Config, Feedback, Filters, HashEmbedder, Tephro, NewNote, NoteType, QueryOpts, Relation, Slot, Status, Turn,
 };
 
+#[test]
+fn auto_shortlist_requires_visible_complete_match() {
+    let notes = (0..4096).map(|i| {
+        let text = if i == 0 { "blue wool" } else if i % 2 == 0 { "blue" } else { "wool" };
+        tephro::Note::new(i.to_string(), "", text)
+    }).collect();
+    let mut m = Tephro::from_notes(notes, Box::new(HashEmbedder::new(32)), Config::default());
+    for (profile, exclude, narrow) in [("auto", false, true), ("search", false, false), ("auto", true, false)] {
+        let mut req = serde_json::json!({"query":"blue wool","profile":profile});
+        if exclude { req["exclude"] = serde_json::json!(["0"]); }
+        let r = tephro::api::call(&mut m, "recall", &req).unwrap();
+        let items = r["items"].as_array().unwrap();
+        assert!(!items.is_empty());
+        assert_eq!(items[0]["id"] == "0", !exclude);
+        for item in items {
+            assert_eq!(item["why"].as_array().unwrap().iter().any(|w| w == "vector:shortlist"), narrow);
+            assert!(!exclude || item["id"] != "0");
+        }
+    }
+}
+
+#[test]
+fn bulk_index_preserves_aliases_and_rows_across_batches() {
+    let mut notes: Vec<_> = (0..4097).map(|i| tephro::Note::new(i.to_string(), "", "common")).collect();
+    notes[0].body = "found Orion in the garden".into();
+    notes[4096].aliases.push("Orion".into());
+    notes[4096].body = "last telescope".into();
+    let mut m = Tephro::from_notes_reranked(notes, Box::new(HashEmbedder::new(32)),
+        Some(Box::new(HashEmbedder::new(64))), Config::default());
+    assert_eq!(m.stats().passages, 4097);
+    let r = tephro::api::call(&mut m, "recall", &serde_json::json!({"query":"Orion", "profile":"instant"})).unwrap();
+    for id in ["0", "4096"] {
+        assert!(r["items"].as_array().unwrap().iter().any(|x| x["id"] == id));
+    }
+    let r = m.recall("last telescope", &QueryOpts::default());
+    assert_eq!(r.items[0].id, "4096");
+}
+
 fn store(dir: &std::path::Path) -> Tephro {
     let mut m = Tephro::open(dir, Box::new(HashEmbedder::new(256)), Config::default()).unwrap();
     m.set_clock(|| Utc.with_ymd_and_hms(2026, 10, 24, 12, 0, 0).unwrap());

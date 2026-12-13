@@ -1130,3 +1130,97 @@ transcripts only. For offline verification use `--replay --modes aggregate_auto
 --lean-chunks 128 --max-candidates 128 --scan-k 256 --qa 0 --count-tokens`.
 Local artifacts include target/reasoning-300/qa/summary.json,
 target/reasoning-300/auto-changes.json and target/replay-reasoning/summary.json.
+
+## 16. Workload profiles and the million-record catalog
+
+The Python Memory constructor accepts `profile` and `features` as keywords
+or in config. The Rust JSON dispatcher applies defaults to recall, context
+and resolve. Native Rust callers can set `QueryOpts.retrieval` directly.
+Profiles are opt-in. The original modes still select passage formatting.
+No new dependency, network call, persistent index format or deadline was added.
+
+### Measuring retrieval
+
+Stock 710374a and lab use the same release Rust driver, no default features,
+four Rayon threads, potion-base-8M, 256 dimensions and INT8 after 20,000
+passages. Lab enables its SIMD feature. The catalog is the Cartesian product
+of ten values each for color, size, material, use, style and product type.
+Insert 1,000,000 distinct six-word facts in a deterministic permutation,
+one passage per record. Build via Tephro::from_notes and verify note and
+passage counts and storage type before starting. The timer wraps api::call
+for recall with k=10, including query embedding when used, ranking, feedback
+bookkeeping and construction of the JSON value. It excludes transport,
+external readers and text serialization. One process runs at a time.
+
+Rotate lab profiles on the same live index, so they share caches. Discard
+ten warmups per arm. Measure 100 reordered descriptions, 100 four-attribute
+queries and 100 product word substitutions (including singular forms).
+The correct ID is known for complete and variant queries. Any product
+matching the four specified attributes qualifies for partial queries.
+Nearest-rank percentiles. Top-ten overlap is set intersection with stock
+divided by ten. It measures ranking changes, not relevance. The synthetic
+catalog has many ties, a small vocabulary and no concurrency. Confidence
+scores for the new retrieval paths have not been recalibrated.
+
+### Implementation and efficiency notes
+
+Initial literal-only measurements hid the cost of lexical shortcuts on
+variants. Use the mixed panel for decisions. Dense terms occurring in at
+least 1/64 of passages can use a lazy bitmap cache targeting 8 MiB of
+bitmap payload. The counter computes term coverage in 64-row groups.
+Masks apply before selection. Sparse and unknown terms use BM25.
+Auto's shortcut requires a visible all-term hit, uses candidate cosines
+and omits the global cosine distribution. Look for `vector:shortlist` in
+the result's why tags. Use search to retain a full vector scan.
+
+Building all temporary embeddings simultaneously dominated peak working
+set. In-memory bulk loads now process 4,096 notes per batch after global
+alias discovery. Disk vault loading retains the original cache path.
+In scratch under target/probes, catalog.rs, runcat.py and sumcat.py replace
+manual timing and log inspection. The checker rejects missing arms, counts,
+duplicate queries and invalid result lists. Verified rejection against the
+shorter pilot run. profci.py runs checks sequentially with the virtualenv
+set explicitly because session launch does not interpret POSIX environment
+prefixes. Use separate output names per experiment.
+
+### Results on this desktop
+
+| Recall setting | p50 ms | Mean ms | p95 ms | p99 ms | Valid first | Stock top-ten overlap |
+|---|---:|---:|---:|---:|---:|---:|
+| Stock | 19.075 | 19.189 | 20.724 | 21.858 | 300/300 | 100% |
+| Lab default | 17.727 | 17.872 | 19.687 | 20.662 | 300/300 | 100% |
+| Instant | 0.451 | 1.434 | 3.951 | 4.193 | 211/300 | 41.5% |
+| Search | 6.930 | 7.832 | 11.237 | 11.938 | 300/300 | 91.8% |
+| Balanced | 11.715 | 11.857 | 13.581 | 15.200 | 300/300 | 95.8% |
+| Memory | 17.783 | 17.933 | 19.803 | 20.657 | 300/300 | 100% |
+| Reasoning | 12.086 | 12.227 | 14.143 | 15.108 | 300/300 | 93.4% |
+| Auto | 0.709 | 3.835 | 10.930 | 11.983 | 300/300 | 82.5% |
+
+| Panel | Stock p50 ms | Instant p50 ms | Search p50 ms | Auto p50 ms |
+|---|---:|---:|---:|---:|
+| All six attributes | 19.978 | 0.451 | 6.449 | 0.674 |
+| Four attributes | 18.485 | 0.203 | 6.557 | 0.490 |
+| Word variants | 18.988 | 3.489 | 10.264 | 10.037 |
+
+Instant found the intended product first on only 11/100 word variants.
+All eight settings included a valid product in the top ten for every
+query. Every top-ten item satisfied all four attributes on partial
+queries. Auto reduces median time by 26.9× and mean time by 5.0× versus
+stock for this specific mixture. Within the earlier lab run without the
+shortlist optimization, auto took 6.778 ms median and had 91.8% top-ten
+overlap. A product search that prioritizes alternative recommendations
+can use search to keep full-vector discovery.
+
+Peak process working set across creation and queries was 3,882,127,360
+bytes for stock and 1,767,948,288 for lab, a 54.5% reduction. Both
+reported 256,002,048 vector bytes. Catalog generation through index
+construction took 15.983 s and 13.467 s respectively, one build each.
+Separate processes may encounter different system load. The lab default
+is the closest comparison for existing applications. Profile speedups
+also include changes to candidate depth, ranking and retrieval strategy.
+These numbers do not measure LoCoMo answers or production throughput.
+
+Local artifacts in target/probes include stockfinal.out, autorun.out,
+autorun.json and the independent recheck.py. The second checker
+reconstructs the four-attribute oracle using integer digits and verifies
+all 2,480 rows including 80 warmups, all percentiles, hit rates and overlap.

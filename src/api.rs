@@ -263,8 +263,104 @@ fn new_note(a: &Value) -> Result<NewNote> {
     Ok(n)
 }
 
+use crate::memory::Retrieval;
+
+#[derive(Default)]
+struct Plan {
+    retrieval: Retrieval,
+    aggregation: bool,
+    reasoning: bool,
+    shortlist: bool,
+}
+
+impl Plan {
+    fn parse(a: &Value, context: bool) -> Result<Self> {
+        let profile = match a.get("profile") {
+            None => "",
+            Some(p) => p.as_str().context("profile must be a string")?,
+        };
+        let mut plan = Plan::default();
+        let r = &mut plan.retrieval;
+        match profile {
+            "" if a.get("profile").is_none() => {}
+            "instant" => {
+                r.term_coverage = true;
+                r.semantic_search = Some(false);
+                r.reranking = Some(false);
+                r.typo_tolerance = Some(false);
+                r.temporal_reasoning = Some(false);
+                r.depth = Some(48);
+                r.candidates = Some(24);
+                plan.shortlist = true;
+            }
+            "search" | "auto" if profile == "search" || !context => {
+                r.shortlist_vectors = profile == "auto";
+                r.term_coverage = true;
+                r.depth = Some(128);
+                r.candidates = Some(32);
+                r.temporal_reasoning = Some(false);
+                plan.shortlist = true;
+            }
+            "balanced" => r.depth = Some(256),
+            "memory" => {}
+            "auto" | "reasoning" => {
+                plan.aggregation = true;
+                plan.reasoning = true;
+                if profile == "reasoning" {
+                    r.depth = Some(256);
+                    r.candidates = Some(128);
+                }
+            }
+            _ => anyhow::bail!("unknown profile {profile:?}"),
+        }
+        if let Some(flags) = a.get("features") {
+            for (name, value) in flags.as_object().context("features must be an object")? {
+                let on = match (value.as_bool(), value.as_u64()) {
+                    (Some(b), _) => b,
+                    (_, Some(n @ 0..=1)) => n == 1,
+                    _ => anyhow::bail!("{name} expects true, false, 1 or 0"),
+                };
+                match name.as_str() {
+                    "term_coverage" => r.term_coverage = on,
+                    "shortlist_vectors" => r.shortlist_vectors = on,
+                    "semantic_search" => r.semantic_search = Some(on),
+                    "keyword_search" => r.keyword_search = Some(on),
+                    "reranking" => r.reranking = Some(on),
+                    "typo_tolerance" => r.typo_tolerance = Some(on),
+                    "temporal_reasoning" => r.temporal_reasoning = Some(on),
+                    "aggregation" => plan.aggregation = on,
+                    "answer_reasoning" => plan.reasoning = on,
+                    _ => anyhow::bail!("unknown feature {name:?}"),
+                }
+            }
+        }
+        anyhow::ensure!(r.semantic_search != Some(false) || r.keyword_search != Some(false),
+            "enable semantic_search or keyword_search");
+        Ok(plan)
+    }
+}
+
+pub(crate) fn validate_profile(defaults: &Value) -> Result<()> {
+    Plan::parse(defaults, false).map(|_| ())
+}
+
 /// Run one tool or host operation.
 pub fn call(m: &mut Tephro, name: &str, a: &Value) -> Result<Value> {
+    let mut merged;
+    let a = if let Some(defaults) = m.config().request_defaults.as_ref()
+        .filter(|_| matches!(name, "context" | "resolve" | "recall")) {
+        anyhow::ensure!(a.is_object(), "expected request object");
+        merged = a.clone();
+        if a.get("profile").is_none() {
+            if let Some(p) = defaults.get("profile") { merged["profile"] = p.clone(); }
+        }
+        if let Some(flags) = defaults["features"].as_object() {
+            if a.get("features").is_none() { merged["features"] = json!({}); }
+            let request = merged["features"].as_object_mut().context("features must be an object")?;
+            for (key, value) in flags { request.entry(key).or_insert_with(|| value.clone()); }
+        }
+        &merged
+    } else { a };
     Ok(match name {
         "recall" => {
             let query = a["query"].as_str().context("query is required")?;
@@ -276,6 +372,7 @@ pub fn call(m: &mut Tephro, name: &str, a: &Value) -> Result<Value> {
             };
             let t = at(a, "as_of");
             let opts = QueryOpts {
+                retrieval: Plan::parse(a, false)?.retrieval,
                 now: t,
                 as_of: t,
                 context_since: at(a, "context_since"),
@@ -289,9 +386,17 @@ pub fn call(m: &mut Tephro, name: &str, a: &Value) -> Result<Value> {
         }
         "resolve" => {
             let conv = a["conv"].as_str().context("conv is required")?;
-            serde_json::to_value(m.resolve(conv, &turns(a)?, &resolve_opts(a)))?
+            serde_json::to_value(m.resolve(conv, &turns(a)?, &resolve_opts(a, Plan::parse(a, true)?.retrieval)))?
         }
-        "context" => context(m, a)?,
+        "context" => {
+            let plan = Plan::parse(a, true)?;
+            let mut out = context(m, a, &plan)?;
+            if a.get("profile").is_some() || a.get("features").is_some() {
+                out["answer_reasoning"] = json!(plan.reasoning);
+                out["temporal_reasoning"] = json!(plan.retrieval.temporal_reasoning.unwrap_or(true));
+            }
+            out
+        }
         "get" => {
             let found: Vec<Value> = m.get(&strs(&a["ids"])).into_iter().map(|(id, text)| json!({"id": id, "text": text})).collect();
             json!(found)
@@ -373,9 +478,9 @@ pub fn call(m: &mut Tephro, name: &str, a: &Value) -> Result<Value> {
     })
 }
 
-fn resolve_opts(a: &Value) -> QueryOpts {
+fn resolve_opts(a: &Value, retrieval: Retrieval) -> QueryOpts {
     let t = at(a, "as_of");
-    QueryOpts { k: a["k"].as_u64().unwrap_or(8) as usize, now: t, as_of: t, context_since: at(a, "context_since"), ..Default::default() }
+    QueryOpts { retrieval, k: a["k"].as_u64().unwrap_or(8) as usize, now: t, as_of: t, context_since: at(a, "context_since"), ..Default::default() }
 }
 
 fn ranked_trace(pool: &[crate::Candidate], search_us: u64) -> Value {
@@ -401,19 +506,20 @@ fn ranked_trace(pool: &[crate::Candidate], search_us: u64) -> Value {
 /// - `focused`: adjust the budget for English question cues and show closest matches last.
 /// - `shortlist`: one mixed list of `k` (8) short snippets with ids and probabilities,
 ///   for hosts that let the model pick and `get` (the least reading).
-fn context(m: &mut Tephro, a: &Value) -> Result<Value> {
+fn context(m: &mut Tephro, a: &Value, plan: &Plan) -> Result<Value> {
     match a["mode"].as_str() {
+        None if plan.shortlist && !plan.aggregation => {}
         Some("shortlist") => {}
         Some("compact" | "lean" | "adaptive" | "adaptive_lite" | "focused" | "aggregate" | "aggregate_auto") => {
             let mut a = a.clone();
             a["facts"] = json!(0);
             a["neighbours"] = json!(0);
-            return context_full(m, &a);
+            return context_full(m, &a, plan);
         }
-        _ => return context_full(m, a),
+        _ => return context_full(m, a, plan),
     }
     let conv = a["conv"].as_str().context("conv is required")?;
-    let (mut r, pool) = m.resolve_ranked(conv, &turns(a)?, &resolve_opts(a));
+    let (mut r, pool) = m.resolve_ranked(conv, &turns(a)?, &resolve_opts(a, plan.retrieval));
     // Transcript of the live conversation is already in the model's history.
     r.items.retain(|it| !(it.in_context && it.source == Source::Transcript.as_str()));
     let mut block = format!(
@@ -596,7 +702,7 @@ fn aggregate_order(m: &Tephro, ids: &[String], question: &str, block: &mut Strin
     groups.into_iter().flatten().collect()
 }
 
-fn context_full(m: &mut Tephro, a: &Value) -> Result<Value> {
+fn context_full(m: &mut Tephro, a: &Value, plan: &Plan) -> Result<Value> {
     let conv = a["conv"].as_str().context("conv is required")?;
     let ts = turns(a)?;
     // The search query: the user's message, plus the previous user turn when it is short.
@@ -606,10 +712,12 @@ fn context_full(m: &mut Tephro, a: &Value) -> Result<Value> {
         query = format!("{} {query}", users[users.len() - 2]);
     }
     let n_facts = a["facts"].as_u64().unwrap_or(5) as usize;
-    let n_chunks = a["chunks"].as_u64().unwrap_or(10) as usize;
-    let n_nb = a["neighbours"].as_u64().unwrap_or(1) as usize;
+    let routed = a["mode"].is_null() && (plan.aggregation || plan.reasoning);
+    let n_chunks = a["chunks"].as_u64().unwrap_or(if routed { 128 } else { 10 }) as usize;
+    let n_nb = a["neighbours"].as_u64().unwrap_or(if routed { 0 } else { 1 }) as usize;
     let t = at(a, "as_of");
     let opts = |k: usize, tx: bool| QueryOpts {
+        retrieval: plan.retrieval,
         now: t,
         as_of: t,
         context_since: at(a, "context_since"),
@@ -624,10 +732,10 @@ fn context_full(m: &mut Tephro, a: &Value) -> Result<Value> {
     // already covered by an earlier seed's `neighbours` window don't waste a slot.
     let pool_k = if n_nb > 0 { (n_chunks * 3).max(n_chunks) } else { n_chunks };
     let focused = a["mode"] == "focused";
-    let auto = a["mode"] == "aggregate_auto";
+    let auto = a["mode"] == "aggregate_auto" || (routed && plan.aggregation);
     let question = users.last().copied().unwrap_or_default();
     let aggregate = a["mode"] == "aggregate" || (auto && collection_question(question));
-    let ids_only = focused || aggregate || auto || a["mode"] == "adaptive_lite";
+    let ids_only = focused || aggregate || auto || routed || a["mode"] == "adaptive_lite";
     let adaptive = ids_only || a["mode"] == "adaptive";
     // Scoring returns the entire capped pool. Defer passage copies until the
     // adaptive budget is known, without running a second query.

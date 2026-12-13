@@ -11,6 +11,9 @@ pub struct Bits {
 }
 
 impl Bits {
+    pub(crate) fn word(&self, i: usize) -> u64 {
+        self.words.get(i).copied().unwrap_or(0)
+    }
     pub fn push(&mut self, v: bool) {
         if self.len % 64 == 0 {
             self.words.push(0);

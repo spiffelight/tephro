@@ -6,6 +6,8 @@ use crate::note::{NoteType, Slot, Source, TimeSpan};
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// Optional defaults for the JSON recall, resolve and context operations.
+    pub request_defaults: Option<serde_json::Value>,
     /// Target chat-log chunk size in bytes (and default passage size when `index_passage_chars == 0`).
     pub passage_chars: usize,
     /// Fine-grained sub-passage size in bytes used for vector and BM25 indexing (`0` uses
@@ -72,6 +74,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             passage_chars: 800,
+            request_defaults: None,
             index_passage_chars: 0,
             stem_bm25: true,
             scaffolding_downweight: true,
@@ -114,6 +117,14 @@ impl Config {
     /// Apply optional JSON overrides (used by Python/CLI/benchmark callers).
     pub fn apply_json(&mut self, v: &serde_json::Value) -> anyhow::Result<()> {
         let Some(obj) = v.as_object() else { return Ok(()) };
+        if obj.contains_key("profile") || obj.contains_key("features") {
+            let mut defaults = self.request_defaults.clone().unwrap_or_else(|| serde_json::json!({}));
+            for key in ["profile", "features"] {
+                if let Some(value) = obj.get(key) { defaults[key] = value.clone(); }
+            }
+            crate::api::validate_profile(&defaults)?;
+            self.request_defaults = Some(defaults);
+        }
         if let Some(x) = obj.get("passage_chars").and_then(|x| x.as_u64()) {
             self.passage_chars = x as usize;
         }
@@ -279,8 +290,24 @@ pub struct Filters {
     pub transcript: Option<bool>,
 }
 
+/// Request-local retrieval controls. None preserves the vault's tuning.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Retrieval {
+    /// Rerank only the lexical shortlist when it contains an all-term match.
+    pub shortlist_vectors: bool,
+    pub term_coverage: bool,
+    pub semantic_search: Option<bool>,
+    pub keyword_search: Option<bool>,
+    pub reranking: Option<bool>,
+    pub typo_tolerance: Option<bool>,
+    pub temporal_reasoning: Option<bool>,
+    pub depth: Option<usize>,
+    pub candidates: Option<usize>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct QueryOpts {
+    pub retrieval: Retrieval,
     /// "Now" for relative time expressions; defaults to the clock.
     pub now: Option<DateTime<Utc>>,
     /// Hide notes created after this moment (evaluation on past turns).

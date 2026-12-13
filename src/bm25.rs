@@ -63,6 +63,8 @@ struct BlockSummary {
 /// zero full-vault `memset`s per query.
 #[derive(Default)]
 struct Scratch {
+    // Term id -> (number of postings already packed, membership bitmap).
+    dense: HashMap<u32, (usize, Vec<u64>)>,
     gen: u32,
     word_gen: u32,
     /// Per row: `(last_gen, partial_score)`.
@@ -112,6 +114,66 @@ fn bm25_tf_norm(tf: f32, dl: f32, avg: f32) -> f32 {
 }
 
 impl Bm25 {
+    /// Opt-in candidate generator for short, common attribute lists. Count
+    /// distinct literal matches across 64 passages at once. Sparse or long
+    /// queries use normal BM25. Postings append only, deletions use the mask.
+    pub(crate) fn coverage(&self, query: &[String], k: usize, mask: &Bits) -> Option<Vec<(u32, f32)>> {
+        let n = self.doc_len.len();
+        if n < 4096 || !(2..=8).contains(&query.len()) { return None; }
+        let mut ids = Vec::new();
+        for token in query {
+            let &id = self.terms.get(token)?;
+            if self.postings[id as usize].len() < n / 64 { return None; }
+            if !ids.contains(&id) { ids.push(id); }
+        }
+        let words = n.div_ceil(64);
+        let capacity = (8 * 1024 * 1024 / (words * 8)).min(128);
+        if ids.len() < 2 || ids.len() > capacity { return None; }
+        let mut scratch = self.scratch.lock().unwrap();
+        let cache = &mut scratch.dense;
+        if cache.len() + ids.iter().filter(|id| !cache.contains_key(*id)).count() > capacity {
+            cache.retain(|id, _| ids.contains(id));
+        }
+        for &id in &ids {
+            let postings = &self.postings[id as usize];
+            let (done, bits) = cache.entry(id).or_default();
+            if bits.len() < words {
+                bits.reserve_exact(words - bits.len());
+                bits.resize(words, 0);
+            }
+            for &(row, _) in &postings[*done..] {
+                bits[row as usize / 64] |= 1 << (row % 64);
+            }
+            *done = postings.len();
+        }
+        let lists: Vec<_> = ids.iter().map(|id| &cache[id].1).collect();
+        let mut buckets: [Vec<u32>; 9] = Default::default();
+        let mut floor = 1;
+        for w in 0..words {
+            // at_least[j] marks rows matching j or more of the terms so far.
+            let mut at_least = [0u64; 9];
+            at_least[0] = !mask.word(w);
+            for (i, bits) in lists.iter().enumerate() {
+                for j in (1..=i+1).rev() {
+                    at_least[j] |= at_least[j-1] & bits[w];
+                }
+            }
+            let mut higher = 0;
+            for j in (floor..=ids.len()).rev() {
+                let mut hits = at_least[j] & !higher;
+                higher = at_least[j];
+                while hits != 0 && buckets[j].len() < k {
+                    buckets[j].push((64*w) as u32 + hits.trailing_zeros());
+                    hits &= hits - 1;
+                }
+                if buckets[j].len() == k { floor = j; break; }
+            }
+            if floor == ids.len() { break; }
+        }
+        Some(buckets.into_iter().enumerate().rev()
+            .flat_map(|(j, rows)| rows.into_iter().map(move |row| (row, j as f32))).take(k).collect())
+    }
+
     /// Add the next row (exact tokens only). Rows must be added in order.
     pub fn add(&mut self, row: u32, words: &[String]) {
         self.add_with_stems(row, words, false);
@@ -525,6 +587,37 @@ mod tests {
     use super::*;
     use crate::text::words;
     use rand::{seq::SliceRandom, Rng, SeedableRng};
+
+    #[test]
+    fn dense_coverage_matches_literal_counts_across_updates() {
+        let mut b = Bm25::default();
+        let mut mask = Bits::default();
+        let terms = words("red wool light coat long warm winter classic");
+        let mut start = 0;
+        for end in [4101, 4333] {
+            for row in start..end {
+                let tokens: Vec<_> = terms.iter().enumerate()
+                    .filter(|(j, _)| row % (j + 2) == 0).map(|(_, t)| t.clone()).collect();
+                b.add(row as u32, &tokens);
+                mask.push(row % 17 == 0);
+            }
+            mask.set(72);
+            for count in 2..=8 {
+                let mut expected = Vec::new();
+                for row in 0..end {
+                    let hits = (2..count+2).filter(|d| row % d == 0).count();
+                    if hits > 0 && !mask.get(row) { expected.push((row as u32, hits as f32)); }
+                }
+                expected.sort_by(|a, b| b.1.total_cmp(&a.1));
+                for k in [1, 48, 5000] {
+                    assert_eq!(b.coverage(&terms[..count], k, &mask).unwrap(), expected[..k.min(expected.len())]);
+                }
+            }
+            assert!(b.coverage(&words("red missing"), 10, &mask).is_none());
+            assert!(b.coverage(&words("red red"), 10, &mask).is_none());
+            start = end;
+        }
+    }
 
     #[test]
     fn ranks_rare_terms_higher() {

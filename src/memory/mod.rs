@@ -878,6 +878,14 @@ impl Tephro {
                 eff_params.w[13] = self.cfg.speaker_weight;
             }
         }
+        let plan = opts.retrieval;
+        let semantic = plan.semantic_search.unwrap_or(true);
+        let keywords = plan.keyword_search.unwrap_or(true);
+        let candidates = plan.candidates.unwrap_or(self.cfg.max_candidates);
+        if plan.reranking == Some(false) {
+            eff_params.w[12] = 0.0;
+            eff_params.w[13] = 0.0;
+        }
         let w_ms = eff_params.w[12];
         let w_spk = eff_params.w[13];
         let hidden = self.hidden(opts);
@@ -891,14 +899,14 @@ impl Tephro {
                 && want_tx.is_none_or(|tx| (n.note.source == Source::Transcript) == tx)
         };
         let mask = self.mask(&hidden, want_type, want_tx);
-        let depth = self.cfg.scan_k.max((self.vecs.len() / 50).min(1000));
+        let depth = plan.depth.unwrap_or_else(|| self.cfg.scan_k.max((self.vecs.len() / 50).min(1000)));
         prof.mark("mask");
 
         // Guarded OOV typo resolution: only fires on `>= 6`-letter ASCII alphabetic words
         // absent from both the vault and the embedder's dictionary, requiring matching first
         // character, exact Damerau-Levenshtein distance == 1, and a unique stem target.
         let mut typos: Vec<(String, String)> = Vec::new();
-        if self.cfg.typo_tolerance {
+        if plan.typo_tolerance.unwrap_or(self.cfg.typo_tolerance) {
             let mut seen_typo = HashSet::new();
             for w in qwords {
                 if w.len() >= 6
@@ -933,17 +941,29 @@ impl Tephro {
 
         // Recompute `qvec` only when an OOV typo was unambiguously resolved, using the
         // in-place corrected query so the misspelled token isn't double-counted.
-        let typo_qvec: Option<Vec<f32>> = (!typos.is_empty()).then(|| self.embedder.embed_query(&eff_alias_text));
+        let typo_qvec = (semantic && !typos.is_empty()).then(|| self.embedder.embed_query(&eff_alias_text));
         let eff_qvec = typo_qvec.as_deref().unwrap_or(qvec);
 
-        let scan = self.vecs.scan(eff_qvec, depth, &mask);
+        let coverage = (keywords && plan.term_coverage && typos.is_empty())
+            .then(|| self.bm25.coverage(qwords, depth, &mask)).flatten();
+        // A visible literal match is required before narrowing vector work.
+        // Repeated terms, unknown words and post-ranking filters fall back.
+        let literal = coverage.is_some();
+        let narrow = semantic && plan.shortlist_vectors && opts.filters.about.is_none()
+            && coverage.as_ref().and_then(|rows| rows.first())
+                .is_some_and(|(_, matches)| *matches as usize == qwords.len());
+        let scan = if semantic && !narrow { self.vecs.scan(eff_qvec, depth, &mask) } else { Default::default() };
         prof.mark("vector scan");
-        let mut bm_q = self.weighted_bm25_query(alias_text, qwords);
-        for (_, corr) in &typos {
-            bm_q.push((corr.clone(), 0.65));
-        }
-        let bm_refs: Vec<(&str, f32)> = bm_q.iter().map(|(w, wt)| (w.as_str(), *wt)).collect();
-        let bm = self.bm25.search_weighted(&bm_refs, depth, &mask, self.cfg.stem_bm25);
+        let bm = if let Some(rows) = coverage {
+            rows
+        } else if keywords {
+            let mut bm_q = self.weighted_bm25_query(alias_text, qwords);
+            for (_, corr) in &typos {
+                bm_q.push((corr.clone(), 0.65));
+            }
+            let refs: Vec<_> = bm_q.iter().map(|(w, wt)| (w.as_str(), *wt)).collect();
+            self.bm25.search_weighted(&refs, depth, &mask, self.cfg.stem_bm25)
+        } else { Vec::new() };
         prof.mark("bm25");
         let mut agg: HashMap<u32, Agg> = HashMap::new();
 
@@ -965,6 +985,7 @@ impl Tephro {
             let idx = self.row_note[*row as usize];
             let a = agg.entry(idx).or_default();
             if a.bm_rank.is_none() {
+                if !semantic { a.best_row = *row; }
                 a.bm_rank = Some(rank);
                 rank += 1;
             }
@@ -1071,7 +1092,7 @@ impl Tephro {
         let cutoff = now - chrono::Duration::hours(self.cfg.recent_hours);
         let lo = self.by_created.partition_point(|(t, _)| *t < cutoff);
         let hi = self.by_created.partition_point(|(t, _)| *t <= now);
-        for &(_, idx) in self.by_created[lo..hi].iter().rev().take(self.cfg.recent_max) {
+        for &(_, idx) in self.by_created[lo..hi].iter().rev().take(if semantic { self.cfg.recent_max } else { 0 }) {
             if visible(idx) {
                 agg.entry(idx).or_default();
             }
@@ -1088,6 +1109,10 @@ impl Tephro {
         prof.mark("merge/alias/recency");
         // Notes found only by BM25, aliases, spreading, or recency still need an exact cosine.
         for (idx, a) in agg.iter_mut() {
+            if !semantic {
+                if a.bm_rank.is_none() { a.best_row = self.notes[*idx as usize].rows[0]; }
+                continue;
+            }
             if a.cos.is_none() {
                 let rec = &self.notes[*idx as usize];
                 let (row, s) = rec
@@ -1102,9 +1127,12 @@ impl Tephro {
 
         prof.mark("exact cosines");
         let max_bm = agg.values().map(|a| a.bm).fold(0.0f32, f32::max);
-        let span = timeparse::parse(time_text, now);
-        let lower = text::normalize(time_text);
-        let past = PAST_CUES.iter().any(|c| lower.contains(c));
+        let temporal = plan.temporal_reasoning.unwrap_or(true);
+        let span = if temporal { timeparse::parse(time_text, now) } else { None };
+        let past = temporal && {
+            let lower = text::normalize(time_text);
+            PAST_CUES.iter().any(|c| lower.contains(c))
+        };
         let session = opts.conv.as_ref().and_then(|c| self.sessions.get(c));
 
         // ACT-R hybrid activation: exponential creation recency plus power-law practice
@@ -1148,13 +1176,13 @@ impl Tephro {
         let keep = if self.rerank.is_some() && q2.is_some() {
             self.cfg.rerank_depth
         } else if q_maxsim.is_some() {
-            let depth = self.cfg.max_candidates.saturating_mul(3).div_ceil(2).max(64);
+            let depth = candidates.saturating_mul(3).div_ceil(2).max(64);
             match self.cfg.maxsim_depth {
                 0 => depth,
-                cap => depth.min(cap.max(self.cfg.max_candidates)),
+                cap => depth.min(cap.max(candidates)),
             }
         } else {
-            self.cfg.max_candidates
+            candidates
         };
         let mut keyed: Vec<(f32, u32, Agg)> = agg
             .into_iter()
@@ -1168,11 +1196,14 @@ impl Tephro {
                 (k, i, x)
             })
             .collect();
+        let order = |a: &(f32, u32, Agg), b: &(f32, u32, Agg)| {
+            b.0.total_cmp(&a.0).then_with(|| if semantic { std::cmp::Ordering::Equal } else { a.1.cmp(&b.1) })
+        };
         if keyed.len() > keep {
-            keyed.select_nth_unstable_by(keep, |a, b| b.0.total_cmp(&a.0));
+            keyed.select_nth_unstable_by(keep, order);
             keyed.truncate(keep);
         }
-        keyed.sort_by(|a, b| b.0.total_cmp(&a.0));
+        keyed.sort_by(order);
         let mut rows: Vec<(u32, Agg)> = keyed.into_iter().map(|(_, i, x)| (i, x)).collect();
 
         // Static ColBERT token-level MaxSim reranking (+ optional speaker-scoped utterance
@@ -1318,7 +1349,7 @@ impl Tephro {
             rows = keyed.into_iter().map(|(_, r)| r).collect();
         }
         let z = |c: f32| if stats.1 > 1e-6 { (c - stats.0) / stats.1 } else { 0.0 };
-        rows.truncate(self.cfg.max_candidates);
+        rows.truncate(candidates);
         prof.mark("sort/rerank/cut");
 
         let idx_pc = self.cfg.effective_index_passage_chars();
@@ -1367,13 +1398,14 @@ impl Tephro {
                     None => format!("alias:{al}"),
                 });
             }
+            if narrow { why.push("vector:shortlist".into()); }
             if a.bm > 0.0 {
                 let mut terms: Vec<(&String, f32)> = uniq_q
                     .iter()
                     .filter(|w| {
                         w.chars().count() > 2
                             && rec.rows.iter().any(|r| {
-                                if self.cfg.stem_bm25 {
+                                if !literal && self.cfg.stem_bm25 {
                                     self.bm25.contains_or_stem(w, *r)
                                 } else {
                                     self.bm25.contains(w, *r)
@@ -1384,7 +1416,8 @@ impl Tephro {
                     .collect();
                 terms.sort_by(|x, y| y.1.total_cmp(&x.1));
                 for (t, _) in terms.into_iter().take(2) {
-                    why.push(format!("bm25:{t}"));
+                    let source = if literal { "coverage" } else { "bm25" };
+                    why.push(format!("{source}:{t}"));
                 }
                 for (orig, corr) in &typos {
                     if rec.rows.iter().any(|r| self.bm25.contains(corr, *r)) {
@@ -1539,8 +1572,8 @@ impl Tephro {
 
     pub fn explain_recall(&self, query: &str, opts: &QueryOpts) -> Explained {
         let t = Instant::now();
-        let q = self.embedder.embed_query(query);
-        let q2 = self.rerank.as_ref().map(|(r, _)| r.embed_query(query));
+        let q = if opts.retrieval.semantic_search == Some(false) { Vec::new() } else { self.embedder.embed_query(query) };
+        let q2 = self.rerank.as_ref().filter(|_| opts.retrieval.reranking != Some(false)).map(|(r, _)| r.embed_query(query));
         let words = text::words(query);
         let (cands, none_p, g) = self.score(&q, q2.as_deref(), &words, query, query, opts);
         let recall = self.decide(&cands, none_p, &g, opts, t);
@@ -1589,8 +1622,8 @@ impl Tephro {
             return Explained { recall: self.decide(&[], 1.0, &[0.0; NN], opts, t), candidates: Vec::new(), none_p: 1.0, g: [0.0; NN] };
         };
         let recent: Vec<&Turn> = turns.iter().rev().take(5).collect();
-        let q = blend(self.embedder.as_ref(), &recent);
-        let q2 = self.rerank.as_ref().map(|(r, _)| blend(r.as_ref(), &recent));
+        let q = if opts.retrieval.semantic_search == Some(false) { Vec::new() } else { blend(self.embedder.as_ref(), &recent) };
+        let q2 = self.rerank.as_ref().filter(|_| opts.retrieval.reranking != Some(false)).map(|(r, _)| blend(r.as_ref(), &recent));
         let prev_user: Option<&str> = recent.iter().skip(1).find(|t| t.role == Role::User).map(|t| t.text.as_str());
         let mut words = text::words(&current.text);
         let mut alias_text = current.text.clone();
