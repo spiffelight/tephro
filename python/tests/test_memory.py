@@ -61,6 +61,26 @@ def test_explicit_depth_limit():
         assert m.call("stats", trace=True)["maxsim_depth"] == 6
 
 
+def test_adaptive_only_projects_eligible_ranked_bodies(mem):
+    for i in range(12):
+        mem.log(str(i), [("user", f"Fox {i} enjoys berries.", "2024-01-01")])
+        mem.flush()
+    mem.log("later", [("user", "Future fox", "2025-02-01")])
+    future, = mem.flush()
+    def ask(chunks):
+        return mem.context("probe", [("user", "fox berries")], mode="adaptive",
+                           chunks=chunks, trace=True, as_of="2024-03-01")
+    ctx = ask(4)
+    ranked = [r["id"] for r in ctx.trace["ranked"]]
+    assert 0 < len(ctx.excerpts) <= 4 and ctx.excerpts == ranked[:len(ctx.excerpts)]
+    assert [item["id"] for item in ctx.items] == ctx.excerpts
+    assert not ask(0).excerpts
+    assert future not in ranked and "Future fox" not in ctx.block
+    forgotten = ctx.excerpts[0]
+    mem.call("forget", id=forgotten)
+    assert forgotten not in ask(100).excerpts
+
+
 def test_optional_trace_uses_exact_utf8_turns_and_respects_forget(mem):
     at = "2024-01-02T03:04:05Z"
     turns = [{"role": "user", "text": "räv 🦊\n\nNova: still the same message", "at": at},

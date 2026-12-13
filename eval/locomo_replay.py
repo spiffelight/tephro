@@ -228,7 +228,7 @@ class TurnPool:
 def visible_turns(ctx, mode, by_note, notes, lines):
     if mode != "shortlist":
         for key in ctx.excerpts:
-            expected = notes[key].partition("\n\n")[2] if mode == "lean" else notes[key]
+            expected = notes[key].partition("\n\n")[2] if mode in ("lean", "adaptive") else notes[key]
             if not expected.strip() or expected.strip() not in ctx.block:
                 raise ValueError("excerpt was not rendered in full")
         return [d for key in ctx.excerpts for d in by_note[key]]
@@ -266,7 +266,7 @@ def measure(mem, mode, q, i, chat, source, selector, tokenizer, controls, lean_c
             k=10,
             mode=mode,
             as_of=AS_OF,
-            chunks=lean_chunks if mode == "lean" else 10,
+            chunks=lean_chunks if mode in ("lean", "adaptive") else 10,
             trace=True,
         )
         elapsed = (time.perf_counter_ns() - start) // 1000
@@ -333,7 +333,8 @@ def replay(args, build_chat):
     if (
         args.qa < 0
         or len(set(args.modes)) != len(args.modes)
-        or not set(args.modes) <= {"full", "compact", "shortlist", "full_chat", "packed", "lean"}
+        or not set(args.modes) <= {"full", "compact", "shortlist", "full_chat", "packed", "lean", "adaptive"}
+        or args.scan_k < 1
         or not 1 <= args.lean_chunks <= args.max_candidates
         or args.maxsim_depth < 0
     ):
@@ -380,6 +381,7 @@ def replay(args, build_chat):
         "modes": args.modes,
         "group_dates": args.group_dates,
         "lean_chunks": args.lean_chunks,
+        "scan_k": args.scan_k,
         "max_candidates": args.max_candidates,
         "maxsim_depth": args.maxsim_depth,
         "qa": args.qa,
@@ -420,7 +422,11 @@ def replay(args, build_chat):
                 watch=False,
                 user_name=conv["speaker_a"],
                 assistant_name=conv["speaker_b"],
-                config={"max_candidates": args.max_candidates, "maxsim_depth": args.maxsim_depth},
+                config={
+                    "max_candidates": args.max_candidates,
+                    "maxsim_depth": args.maxsim_depth,
+                    "scan_k": args.scan_k,
+                },
             ) as mem:
                 source = ingest(mem, s)
                 stats[sid] = dict(mem.call("stats", trace=True), ingest_s=time.perf_counter() - start)

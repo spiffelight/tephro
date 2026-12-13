@@ -1451,7 +1451,7 @@ impl Tephro {
         (cands, none_p, g)
     }
 
-    fn item(&self, c: &Candidate) -> RecallItem {
+    pub(crate) fn item(&self, c: &Candidate) -> RecallItem {
         let idx = self.by_id[&c.id];
         let n = &self.notes[idx as usize].note;
         RecallItem {
