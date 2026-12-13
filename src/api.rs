@@ -395,12 +395,14 @@ fn ranked_trace(pool: &[crate::Candidate], search_us: u64) -> Value {
 /// - `compact`: the top `chunks` (10) chat excerpts only, no neighbours, no facts.
 /// - `lean`: compact without duplicated chat opener titles. Retains the timestamp and complete body.
 /// - `adaptive`: vary the lean excerpt count with the strongest eligible score, up to `chunks`.
+/// - `adaptive_lite`: same prompt and excerpt IDs as adaptive, without duplicate items.
+/// - `focused`: adjust the budget for English question cues and show closest matches last.
 /// - `shortlist`: one mixed list of `k` (8) short snippets with ids and probabilities,
 ///   for hosts that let the model pick and `get` (the least reading).
 fn context(m: &mut Tephro, a: &Value) -> Result<Value> {
     match a["mode"].as_str() {
         Some("shortlist") => {}
-        Some("compact" | "lean" | "adaptive" | "focused") => {
+        Some("compact" | "lean" | "adaptive" | "adaptive_lite" | "focused") => {
             let mut a = a.clone();
             a["facts"] = json!(0);
             a["neighbours"] = json!(0);
@@ -529,7 +531,8 @@ fn context_full(m: &mut Tephro, a: &Value) -> Result<Value> {
     // already covered by an earlier seed's `neighbours` window don't waste a slot.
     let pool_k = if n_nb > 0 { (n_chunks * 3).max(n_chunks) } else { n_chunks };
     let focused = a["mode"] == "focused";
-    let adaptive = focused || a["mode"] == "adaptive";
+    let ids_only = focused || a["mode"] == "adaptive_lite";
+    let adaptive = ids_only || a["mode"] == "adaptive";
     // Scoring returns the entire capped pool. Defer passage copies until the
     // adaptive budget is known, without running a second query.
     let ranked = m.explain_recall(&query, &opts(if adaptive { 1 } else { pool_k }, true));
@@ -540,12 +543,16 @@ fn context_full(m: &mut Tephro, a: &Value) -> Result<Value> {
         let eligible = ranked.candidates.iter().filter(|c| !c.in_context);
         let best = eligible.clone().next().map_or(0.0, |c| c.p);
         let len = eligible.clone().count();
-        if focused {
-            let count = focused_count(users.last().copied().unwrap_or_default(), len, best, n_chunks);
+        let count = if focused {
+            focused_count(users.last().copied().unwrap_or_default(), len, best, n_chunks)
+        } else {
+            adaptive_count(len, best, n_chunks)
+        };
+        if ids_only {
             ids.extend(eligible.take(count).map(|c| c.id.clone()));
             raw_chunks.items.clear();
         } else {
-            raw_chunks.items = eligible.take(adaptive_count(len, best, n_chunks)).map(|c| m.item(c)).collect();
+            raw_chunks.items = eligible.take(count).map(|c| m.item(c)).collect();
         }
     }
     drop(ranked.candidates);

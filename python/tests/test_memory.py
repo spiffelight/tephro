@@ -74,6 +74,9 @@ def test_adaptive_only_projects_eligible_ranked_bodies(mem):
     ranked = [r["id"] for r in ctx.trace["ranked"]]
     assert 0 < len(ctx.excerpts) <= 4 and ctx.excerpts == ranked[:len(ctx.excerpts)]
     assert [item["id"] for item in ctx.items] == ctx.excerpts
+    lite = mem.context("probe", [("user", "fox berries")], mode="adaptive_lite",
+                       chunks=4, trace=True, as_of="2024-03-01")
+    assert lite.block == ctx.block and lite.excerpts == ctx.excerpts and not lite.items
     assert not ask(0).excerpts
     assert future not in ranked and "Future fox" not in ctx.block
     forgotten = ctx.excerpts[0]
