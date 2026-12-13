@@ -1061,3 +1061,72 @@ The final build used the same 1,200 measurements per mode with rotated
 order in target/probes/speedauto.json. See target/aggregate-300/ for
 paired.json, changes.json, diagnostics.json, auto.json and qa/summary.json.
 Comparing hashes before reusing answers avoided another 600 paid calls.
+
+## 15. Single-pass answer reasoning
+
+The Python Context.answer_prompt method puts the question before and
+after the retrieved evidence. It extracts simple English answer types,
+asks the reader to bridge clues with ordinary background knowledge,
+and handles counts, lists and predictions separately. For date queries
+it calculates the weekday and previous day for up to six distinct
+timestamps near the start of the evidence. These are lookup hints.
+The reader still has to identify the relevant statement. A timestamp
+inside user text can look like a heading. Use the prompt as user content.
+
+The live benchmark uses aggregate_auto with scan_k 256, max_candidates
+128, chunks 128, and allow_guess enabled to match the existing task.
+The default for applications asks the reader to acknowledge missing
+evidence. Neither the routing nor the prompt sees benchmark categories,
+reference answers or evidence labels.
+
+Offline replay of aggregate_auto showed all mapped evidence for
+1,511/1,531 questions (98.69%). Five questions lacked usable labels.
+Excluding four partial mappings gives 1,507/1,527. The live sample had
+294/299 mapped questions fully covered. All 300 went to the reader.
+
+| Warm local work (ms) | Median | p95 | p99 |
+|---|---:|---:|---:|
+| Adaptive Lite retrieval | 1.165 | 1.805 | 2.176 |
+| Aggregate Auto retrieval | 1.192 | 1.915 | 2.300 |
+| Aggregate Auto plus answer prompt | 1.206 | 1.955 | 2.276 |
+
+The benchmark rotated three arms over the same warm vaults and collected
+1,200 measurements per arm in target/probes/speedreason.json. To verify
+the new live CLI without paying twice, the scratch smoke test replaced
+the provider with a stub, required 300 reader and 300 judge requests,
+rejected extraction and checked that an all-wrong run reported zero.
+The paid run reused the CLI's reasoning_prompts generator and cached
+each response and prompt hash for verification.
+
+### Results on the seed 7 development sample
+
+| Category | Aggregate live | Aggregate Auto cached | Reasoning live |
+|---|---:|---:|---:|
+| Multi-hop | 46/55 | 44/55 | 44/55 |
+| Temporal | 53/63 | 55/63 | 56/63 |
+| Open-domain | 9/18 | 9/18 | 14/18 |
+| Single-hop | 152/164 | 155/164 | 159/164 |
+| Total | 260/300 | 263/300 | 273/300 |
+
+DeepSeek Flash answered and judged the questions in 600 calls. No
+responses were truncated or retried. Offline verification matched all
+600 prompt hashes and all 299 comparable context hashes. Against the
+previous live Aggregate run, 21 judgments improved and eight regressed.
+Against the cached Auto baseline with the same retrieved evidence,
+19 improved and nine regressed. Five open-domain questions improved
+and none regressed. One answer changed from Paris to France when
+the question requested a country. The sample is small, model judgments
+can vary and earlier misses informed the design. This is a development
+result with no independent holdout.
+
+Reader prompts averaged 14,827 tokens. Median remote reader latency was
+759 ms (p95 1,104 ms) versus 739 ms (p95 1,010 ms) for Aggregate in a
+separate run. Network and service load were uncontrolled. All 27 misses
+had complete visible evidence. Eleven involved multi-hop questions.
+
+The paid CLI option is `--modes reasoning --qa 300 --workers 12` with
+a fresh `--out` directory and the standard DeepSeek credentials. It uses
+transcripts only. For offline verification use `--replay --modes aggregate_auto
+--lean-chunks 128 --max-candidates 128 --scan-k 256 --qa 0 --count-tokens`.
+Local artifacts include target/reasoning-300/qa/summary.json,
+target/reasoning-300/auto-changes.json and target/replay-reasoning/summary.json.

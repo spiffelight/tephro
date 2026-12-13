@@ -396,6 +396,24 @@ See the [LoCoMo comparison](docs/TRAINING.md#14-aggregating-conversation-history
 For offline replay use `--modes aggregate` and a fresh output directory
 with the Adaptive command above.
 
+### Single-pass answers (Python)
+
+For English questions, build a reader prompt from an existing context.
+Tephro picks guidance for the requested answer type and can calculate
+calendar references for time questions. Prompt construction runs locally.
+
+```python
+question = "In which country did we meet?"
+with Memory("vault", model="models/potion-base-8M", watch=False,
+            config={"scan_k": 256, "max_candidates": 128}) as mem:
+    ctx = mem.context("current", [("user", question)], mode="aggregate_auto", chunks=128)
+    prompt = ctx.answer_prompt(question)
+```
+
+Send the resulting prompt as user content to your reader. The default
+asks it to flag uncertainty. The [LoCoMo answer test](docs/TRAINING.md#15-single-pass-answer-reasoning)
+uses `allow_guess=True` to match the benchmark's best-guess setting.
+
 ### Standard builds
 
 ```bash
