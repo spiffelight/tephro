@@ -46,6 +46,25 @@ def summarize(res, lat=None):
     return out
 
 
+def reasoning_prompts(data, sample):
+    """Prepare a single reader request per question from transcript-only memory."""
+    from locomo_replay import AS_OF, ingest
+
+    for s in data:
+        conv = s["conversation"]
+        with Memory(None, model=MODEL, watch=False, config={"max_candidates": 128, "scan_k": 256},
+                    user_name=conv["speaker_a"], assistant_name=conv["speaker_b"]) as mem:
+            ingest(mem, s)
+            for i, (source, q) in enumerate(sample):
+                if source is not s:
+                    continue
+                start = time.perf_counter()
+                ctx = mem.context(f"q{i}_reasoning", [("user", q["question"])], k=10,
+                                  mode="aggregate_auto", chunks=128, as_of=AS_OF)
+                prompt = ctx.answer_prompt(q["question"], allow_guess=True)
+                yield i, prompt, ctx.block, (time.perf_counter() - start) * 1000
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True, type=Path)
@@ -61,6 +80,8 @@ def main():
     ap.add_argument("--max-candidates", type=int, default=48, help="offline replay candidate cap")
     ap.add_argument("--maxsim-depth", type=int, default=0, help="offline reranking cap, 0 for stock")
     args = ap.parse_args()
+    if "reasoning" in args.modes and (args.replay or args.modes != ["reasoning"]):
+        ap.error("run reasoning alone for live QA, or replay aggregate_auto for its retrieval")
     if args.replay:
         from locomo_replay import replay
         replay(args, build_full_chat_ctx)
@@ -81,9 +102,10 @@ def main():
         return s["sample_id"]
 
     t0 = time.perf_counter()
-    with ThreadPoolExecutor(min(10, args.workers)) as ex:
-        list(ex.map(build, data))
-    print(f"ingested in {time.perf_counter() - t0:.0f} s", flush=True)
+    if args.modes != ["reasoning"]:
+        with ThreadPoolExecutor(min(10, args.workers)) as ex:
+            list(ex.map(build, data))
+        print(f"ingested in {time.perf_counter() - t0:.0f} s", flush=True)
 
     _, sample = sample_questions(data, args.qa)
     by_sid = {}
@@ -94,7 +116,14 @@ def main():
     report = {}
 
     for mode in args.modes:
-        if mode == "full_chat":
+        if mode == "reasoning":
+            ctxs, lat = [None] * len(sample), []
+            for i, prompt, _, elapsed in reasoning_prompts(data, sample):
+                ctxs[i] = prompt
+                lat.append(elapsed)
+            if not ctxs or not all(ctxs):
+                raise ValueError("incomplete reasoning prompts")
+        elif mode == "full_chat":
             ctxs = [full_chat_by_sid[sample[i][0]["sample_id"]] for i in range(len(sample))]
             lat = [0.0] * len(sample)
         else:
@@ -152,7 +181,8 @@ def main():
             def answer_and_judge(i):
                 s, q = sample[i]
                 conv = s["conversation"]
-                prompt = LC.ANSWER.format(a=conv["speaker_a"], b=conv["speaker_b"], ctx=ctxs[i], q=q["question"])
+                prompt = ctxs[i] if mode == "reasoning" else LC.ANSWER.format(
+                    a=conv["speaker_a"], b=conv["speaker_b"], ctx=ctxs[i], q=q["question"])
                 msg, usage, _ = L.chat(key, args.model, [{"role": "user", "content": prompt}], max_tokens=120)
                 gen = (msg.get("content") or "").strip()
                 jm, _, _ = L.chat(key, args.model, [{"role": "user", "content": LC.JUDGE.format(q=q["question"], gold=q["answer"], gen=gen)}], json_mode=True, max_tokens=50)

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tephro import Memory, TephroError
+from tephro import Context, Memory, TephroError
 
 MODEL = Path(__file__).resolve().parents[2] / "models" / "potion-base-8M"
 
@@ -105,6 +105,26 @@ def test_focused_returns_ranked_sources_and_renders_best_last(mem):
     assert not ask(0).excerpts
     mem.call("forget", id=ctx.excerpts[0])
     assert bodies[0] not in ask(100).block
+
+
+def test_answer_prompt_infers_target_without_changing_evidence():
+    ctx = Context("[2024-03-01 09:00] Pat: I arrived yesterday.", "test", "ok", 0)
+    for q, expected in [
+        ("In what country did Pat land?", "Required answer type: country."),
+        ("What kind of dance would Pat like?", "Required answer type: dance."),
+        ("Which towns did Pat visit?", "Collect all distinct towns"),
+        ("How many times did Pat travel?", "same instance adds zero"),
+        ("Would Pat return?", "indirect evidence"),
+        ("When did Pat arrive?", "2024-03-01 (Fri) -> 2024-02-29"),
+    ]:
+        prompt = ctx.answer_prompt(q)
+        assert expected in prompt and prompt.count(ctx.block) == 1
+        assert "insufficient" in prompt and "estimate" not in prompt
+    assert "estimate" in ctx.answer_prompt("Who arrived?", allow_guess=True)
+    assert "Required answer type" not in ctx.answer_prompt("What did Pat write for Jo?")
+    assert "Collect all distinct foods" in ctx.answer_prompt("What are some foods that Pat likes?")
+    ctx.block = "[2023-02-29] invalid\n[0001-01-01] earliest\n[2025-01-01] valid"
+    assert "2024-12-31" in ctx.answer_prompt("When was that?")
 
 
 def test_aggregate_distinct_dates_and_eligible_sources(mem):
