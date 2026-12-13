@@ -107,6 +107,27 @@ def test_focused_returns_ranked_sources_and_renders_best_last(mem):
     assert bodies[0] not in ask(100).block
 
 
+def test_aggregate_distinct_dates_and_eligible_sources(mem):
+    keys = []
+    for day, body in [(3, "Two trips to Rome."), (1, "First trip to Paris."),
+                      (1, "A trip to Paris again."), (9, "Future trip.")]:
+        mem.log("travel", [("user", body, f"2024-01-{day:02d}")])
+        keys.extend(mem.flush())
+
+    def ask(cap):
+        return mem.context("probe", [("user", "How many trips did Sam take?")],
+                           mode="aggregate", trace=True, chunks=cap, as_of="2024-01-05")
+
+    ctx = ask(10)
+    assert not ctx.items and ctx.excerpts == [it["id"] for it in ctx.trace["ranked"]][:3]
+    assert "2024-01-01 2024-01-03" in ctx.block
+    assert ctx.block.index("Paris") < ctx.block.index("Rome")
+    assert "Future" not in ctx.block and "2024-01-09" not in ctx.block
+    assert len(ask(1).excerpts) == 1 and not ask(0).excerpts
+    mem.call("forget", id=keys[0])
+    assert "Mentions of trip" not in ask(10).block and "Rome" not in ask(10).block
+
+
 def test_optional_trace_uses_exact_utf8_turns_and_respects_forget(mem):
     at = "2024-01-02T03:04:05Z"
     turns = [{"role": "user", "text": "räv 🦊\n\nNova: still the same message", "at": at},
