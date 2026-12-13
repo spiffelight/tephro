@@ -341,6 +341,28 @@ python eval/locomo_modes.py --replay --count-tokens --qa 0 --modes lean --lean-c
 See the [paired measurements](docs/TRAINING.md#11-stock-and-lab-comparison)
 before choosing how many excerpts to send to a reader.
 
+### Adaptive transcript experiment
+
+The opt-in `adaptive` mode selects a fraction of eligible ranked excerpts
+based on the leading score. Use an explicit upper bound via `chunks`.
+Large budgets can return nearly the entire conversation. Check the
+[coverage and QA results](docs/TRAINING.md#12-adaptive-transcript-retrieval)
+before using this setting for an answer model.
+
+```python
+with Memory("vault", model="models/potion-base-8M", watch=False,
+            config={"scan_k": 256, "max_candidates": 128}) as mem:
+    ctx = mem.context("current", [("user", "Which trips did we plan?")],
+                      mode="adaptive", chunks=128)
+```
+
+Reproduce the offline measurement in a fresh directory with the local
+extension and tokenizer installed.
+
+```bash
+python eval/locomo_modes.py --replay --count-tokens --qa 0 --modes adaptive --lean-chunks 128 --max-candidates 128 --scan-k 256 --out target/lo-adaptive
+```
+
 ### Standard builds
 
 ```bash

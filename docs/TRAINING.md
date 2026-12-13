@@ -841,3 +841,55 @@ avoid vault-lock contention. For repeated analysis, reuse the numeric timing
 arrays and question-level hashes in those artifacts. Recounting all nine
 arms' tokens dominated the runtime. An independent check reconciled all
 13,779 evidence records and 10,800 timing samples with the report.
+
+## 12. Adaptive transcript retrieval
+
+The opt-in adaptive mode takes 12% of eligible excerpts for a leading
+score of at least 0.90, 35% for at least 0.60 and 95% otherwise, subject
+to the chunk cap. This experiment used scan_k 256, max_candidates 128
+and chunks 128. The public LoCoMo data informed tuning, so treat these
+as exploratory results. The default stays unchanged.
+
+| Transcript replay | All mapped evidence visible | Coverage |
+|---|---:|---:|
+| Stock compact | 1,267 / 1,531 | 82.76% |
+| Stock full | 1,354 / 1,531 | 88.44% |
+| Lab Deep | 1,479 / 1,531 | 96.60% |
+| Lab adaptive | 1,505 / 1,531 | 98.30% |
+
+Five questions lacked usable labels. Excluding four more with partial
+labels gives 1,501 / 1,527. Adaptive gained 35 and lost 9 versus Deep.
+Mean block size was 13,788 local tokens versus 13,759 for Deep and
+2,586 for stock compact. In 735 cases adaptive returned at least 90%
+of the conversation. On a Ryzen 7 7800X3D with four Rayon threads,
+four warm passes over 300 questions took 1.498 ms median and 2.517 ms
+p95 per adaptive retrieval, versus 1.397 and 1.867 ms for Deep.
+These timings exclude model calls.
+
+### Answer test
+
+On the seed 7 sample, DeepSeek Flash judged 257 of 300 answers correct
+(85.67%). The transcript-only run used 300 reader and 300 judge calls,
+zero extraction calls and a mean of 13,752 reader prompt tokens.
+
+| Question type | Correct | Accuracy |
+|---|---:|---:|
+| Multi-hop | 38 / 55 | 69.1% |
+| Temporal | 55 / 63 | 87.3% |
+| Open-domain | 9 / 18 | 50.0% |
+| Single-hop | 155 / 164 | 94.5% |
+
+Of 294 questions with all mapped evidence visible, 252 passed.
+Four of five with missing evidence passed, as did the one unmapped
+question. Thus 42 of 43 errors occurred with all mapped evidence in
+view. Test focused evidence selection and multi-hop reasoning next.
+The historical Flash runs in the README used different indexing settings.
+Only adaptive received a fresh answer test.
+
+For repeat analysis, cache ranked IDs during budget sweeps and materialize
+only selected passages at runtime. Check final rendered spans independently.
+The local audit in target/adaptive-300/qa/verified.json uses dataset
+positions because equal question records can occur at distinct indices.
+It checked all 600 cached prompt hashes and all 299 comparable context
+hashes offline, avoiding duplicate charges. See summary.json alongside
+it and target/replay-adaptive/summary.json for the full retrieval run.
