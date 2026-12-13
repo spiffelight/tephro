@@ -186,7 +186,7 @@ class Memory:
     ) -> Context:
         """Search memory for the latest user message (with the turns before it as context).
         Returns a `Context` whose `.block` goes in the system prompt for this turn.
-        The experimental focused, aggregate and adaptive_lite modes return ranked IDs
+        The experimental focused, aggregate, aggregate_auto and adaptive_lite modes return ranked IDs
         in .excerpts and leave .items empty to avoid duplicating passage text."""
         if context_since is None and as_of is None:
             with self._lock:

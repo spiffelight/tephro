@@ -121,6 +121,12 @@ def test_aggregate_distinct_dates_and_eligible_sources(mem):
     ctx = ask(10)
     assert not ctx.items and ctx.excerpts == [it["id"] for it in ctx.trace["ranked"]][:3]
     assert "2024-01-01 2024-01-03" in ctx.block
+    for query, expected in [("How many trips did Sam take?", "aggregate"),
+                            ("Where did Sam go?", "adaptive_lite")]:
+        def render(mode):
+            return mem.context("probe", [("user", query)], mode=mode, chunks=10, as_of="2024-01-05")
+        auto, baseline = render("aggregate_auto"), render(expected)
+        assert auto.block == baseline.block and auto.excerpts == baseline.excerpts
     assert ctx.block.index("Paris") < ctx.block.index("Rome")
     assert "Future" not in ctx.block and "2024-01-09" not in ctx.block
     assert len(ask(1).excerpts) == 1 and not ask(0).excerpts

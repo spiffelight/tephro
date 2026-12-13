@@ -225,7 +225,7 @@ class TurnPool:
         return ctx.block, control, {"fallback": "protected chunk budget"}
 
 
-LEAN_MODES = {"lean", "adaptive", "adaptive_lite", "focused", "aggregate"}
+LEAN_MODES = {"lean", "adaptive", "adaptive_lite", "focused", "aggregate", "aggregate_auto"}
 
 
 def visible_turns(ctx, mode, by_note, notes, lines):
@@ -280,7 +280,7 @@ def measure(mem, mode, q, i, chat, source, selector, tokenizer, controls, lean_c
     trace = dict(
         ctx.trace,
         context_us=elapsed,
-        seeds=ctx.excerpts if mode in ("focused", "adaptive_lite", "aggregate") else [it["id"] for it in ctx.items],
+        seeds=ctx.excerpts if mode in LEAN_MODES - {"lean", "adaptive"} else [it["id"] for it in ctx.items],
         excerpts=ctx.excerpts,
         none_p=ctx.none_p,
     )
