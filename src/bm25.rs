@@ -114,6 +114,45 @@ fn bm25_tf_norm(tf: f32, dl: f32, avg: f32) -> f32 {
 }
 
 impl Bm25 {
+    // The top three overlap counts can be computed without a quadratic
+    // counter. Return only if those buckets suffice, preserving row-order ties.
+    #[cfg(feature = "ivf-pq")]
+    fn frequent<const N: usize>(lists: &[&Vec<u64>], k: usize, mask: &Bits) -> Option<Vec<(u32, f32)>> {
+        let lists: [&Vec<u64>; N] = lists.try_into().ok()?;
+        let mut buckets: [Vec<u32>; 3] = Default::default();
+        for w in 0..lists[0].len() {
+            let mut all = !mask.word(w);
+            let mut one = 0u64;
+            let mut two = 0u64;
+            for list in lists {
+                let hit = list[w];
+                two = (two & hit) | (one & !hit);
+                one = (one & hit) | (all & !hit);
+                all &= hit;
+            }
+            for (bucket, mut bits) in buckets.iter_mut().zip([all, one, two]) {
+                while bits != 0 && bucket.len() < k {
+                    bucket.push((64 * w) as u32 + bits.trailing_zeros());
+                    bits &= bits - 1;
+                }
+            }
+            if buckets[0].len() == k {
+                break;
+            }
+        }
+        if buckets.iter().map(Vec::len).sum::<usize>() < k {
+            return None;
+        }
+        Some(
+            buckets
+                .into_iter()
+                .enumerate()
+                .flat_map(|(misses, ids)| ids.into_iter().map(move |id| (id, (N - misses) as f32)))
+                .take(k)
+                .collect(),
+        )
+    }
+
     /// Opt-in candidate generator for short, common attribute lists. Count
     /// distinct literal matches across 64 passages at once. Sparse or long
     /// queries use normal BM25. Postings append only, deletions use the mask.
@@ -147,6 +186,15 @@ impl Bm25 {
             *done = postings.len();
         }
         let lists: Vec<_> = ids.iter().map(|id| &cache[id].1).collect();
+        #[cfg(feature = "ivf-pq")]
+        if let Some(rows) = match ids.len() {
+            4 => Self::frequent::<4>(&lists, k, mask),
+            5 => Self::frequent::<5>(&lists, k, mask),
+            6 => Self::frequent::<6>(&lists, k, mask),
+            7 => Self::frequent::<7>(&lists, k, mask),
+            8 => Self::frequent::<8>(&lists, k, mask),
+            _ => None,
+        } { return Some(rows); }
         let mut buckets: [Vec<u32>; 9] = Default::default();
         let mut floor = 1;
         for w in 0..words {

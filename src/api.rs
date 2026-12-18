@@ -321,6 +321,8 @@ impl Plan {
                     _ => anyhow::bail!("{name} expects true, false, 1 or 0"),
                 };
                 match name.as_str() {
+                    #[cfg(feature = "ivf-pq")]
+                    "ivf_pq" => r.ivf_pq = on,
                     "term_coverage" => r.term_coverage = on,
                     "shortlist_vectors" => r.shortlist_vectors = on,
                     "semantic_search" => r.semantic_search = Some(on),
@@ -388,6 +390,8 @@ pub fn call(m: &mut Tephro, name: &str, a: &Value) -> Result<Value> {
             let conv = a["conv"].as_str().context("conv is required")?;
             serde_json::to_value(m.resolve(conv, &turns(a)?, &resolve_opts(a, Plan::parse(a, true)?.retrieval)))?
         }
+        #[cfg(feature = "ivf-pq")]
+        "prepare_ivf" => json!({"bytes": m.prepare_ivf()}),
         "context" => {
             let plan = Plan::parse(a, true)?;
             let mut out = context(m, a, &plan)?;

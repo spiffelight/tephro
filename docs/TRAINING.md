@@ -1224,3 +1224,98 @@ Local artifacts in target/probes include stockfinal.out, autorun.out,
 autorun.json and the independent recheck.py. The second checker
 reconstructs the four-attribute oracle using integer digits and verifies
 all 2,480 rows including 80 warmups, all percentiles, hit rates and overlap.
+
+## 17. Guarded IVF-PQ
+
+### Design
+
+Cargo feature `ivf-pq` adds a derived index for large 256-dimensional
+INT8 collections. Train 256 coarse centers on a deterministic sample of
+8,192 rows, assign by approximate squared distance, then encode residuals
+in 32 eight-dimensional subspaces. Each subspace uses a 16-entry codebook.
+Two four-bit assignments share each byte. Aligned 640-byte tiles contain
+32 row IDs and 512 transposed code bytes. Const-generic kernels specialize
+training and dense term counting. The optional AVX2 implementation and
+the portable implementation share the fixed-size ProductKernel interface
+in src/compute.rs. This is a Rust boundary for a possible future adapter.
+No Blood compiler, library, FFI or new dependency is required.
+
+The search probes 4 to 12 cells according to the spread of coarse scores,
+rescoring survivors with the stored INT8 vectors. Quantized lookup tables
+sum into u16 lanes. Merge lexical seeds into vector ranking so candidates
+outside probed cells can compete. A separate 512-row sample estimates
+score moments. Low sample counts and too few survivors trigger full scans.
+The low-level VecIndex::scan_ivf API accepts approximate vector-only
+search and can initialize lazily. The normal recall path requires host
+preparation, a visible dense lexical match covering all or all but one term,
+no about filter and depth at most 256. Without these conditions the full
+vector path remains available. Auto's existing all-term shortcut runs first.
+The in-memory cache is dropped on erasure and after 4,096 appends. Newly
+appended rows are checked until rebuild. Do not rely on these measured
+scores as calibrated probabilities.
+
+### One million records
+
+Same setup as section 16. Stock 710374a and previous lab 113fb6c were
+rerun using their archived release binaries stock2 and labauto. New builds
+use the same harness with explicit preparation, the new flag and in-process
+controls. Each process runs alone, rotating arms within a shared index.
+The old and new processes differ in cache sharing and system load. Lab Auto
+and Search had identical top-ten sets between the old and new controls.
+Numbers are microseconds across 300 measured queries after ten warmups.
+The comparison covers retrieval only and uses four Rayon workers.
+
+| Setting | Median | Mean | p95 | p99 | Valid first |
+|---|---:|---:|---:|---:|---:|
+| Stock | 19532 | 20227 | 28838 | 31509 | 300 |
+| Previous lab Auto | 804 | 3475 | 9757 | 10921 | 300 |
+| Previous lab Search | 5893 | 6866 | 9634 | 10554 | 300 |
+| New Auto, flag off | 471 | 3192 | 9008 | 9755 | 300 |
+| New Auto, flag on | 466 | 518 | 925 | 1056 | 300 |
+| New Search, flag off | 5702 | 6711 | 8999 | 9804 | 300 |
+| New Search, flag on | 655 | 701 | 959 | 1136 | 300 |
+
+The faster dense bitmap kernel also benefits flag-off requests in the
+feature build. Most Auto median gains come from that change and run
+conditions. The main effect of IVF-PQ is on slower queries. Median Auto
+latency for word variants fell from 8,989 to 761 microseconds. The p95
+for that subset alone was 1,027 microseconds. Both hybrid settings kept
+the previous first result on every measured query. Auto retained 2,982
+of 3,000 top-ten slots by set overlap and Search retained 2,978. All
+1,000 partial-query results matched the specified attributes.
+
+A second panel used disjoint product IDs with the same vocabulary and
+query templates. Auto median/mean/p95 were 457/508/890 microseconds,
+Search 647/691/923. Both matched all 300 first choices from their flag-off
+controls. Top-ten sets retained 2,939 and 2,930 of 3,000 slots respectively.
+This validates the synthetic product task only. A production corpus can
+have much sparser terms, skew, frequent updates and concurrent load.
+
+The derived index reported 20,367,232 bytes in addition to the 256,002,048
+bytes for INT8. It took 1.337 seconds to prepare after 11.624 seconds of
+catalog generation and indexing, versus 12.762 seconds for previous lab
+and 15.526 for stock. Peak working sets were 1.762 GB, 1.764 GB and
+3.882 GB respectively. The temporary ingestion peak can hide additional
+resident storage. No reduction in resident memory versus previous lab
+is inferred.
+
+### Failures, safeguards and efficiency
+
+The initial unseeded run lost two first choices on word variants. Merging
+lexical seeds restored them. A separate trial disabling lexical candidates
+also lost two first choices and retained only 69.4% of variant top-ten
+neighbors. Consequently the high-level API uses the full scan without
+strong lexical support. The final vector-only check matched all 300 top-ten
+sets and took about 5.3 to 5.6 ms median per subset. Direct approximate
+VecIndex usage does not have this guarantee.
+
+Scratch in target/probes contains ivfbuild.py, ivfcat.rs, ivfcompare.py,
+ivfhold.py, ivfraw.py and ivfci.py. The main comparison uses ivfstock,
+ivfbase and ivfguard. The extra panels use ivfguardhold and ivfguardraw.
+The fixed arm and row checker rejected an incompatible earlier run.
+A second checker reconstructs expected attributes from decimal digits
+and verifies disjoint IDs. These checks replace repeated inspection of
+individual rankings. Comparing controls in the same process avoids
+attributing bitmap improvements to vector pruning. The benchmark build
+and checks run serially with separate outputs, so linking and indexing
+do not compete with timing. CI logs use the ivfcheck prefix.

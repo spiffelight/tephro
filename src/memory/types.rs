@@ -293,6 +293,8 @@ pub struct Filters {
 /// Request-local retrieval controls. None preserves the vault's tuning.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Retrieval {
+    #[cfg(feature = "ivf-pq")]
+    pub ivf_pq: bool,
     /// Rerank only the lexical shortlist when it contains an all-term match.
     pub shortlist_vectors: bool,
     pub term_coverage: bool,

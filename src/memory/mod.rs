@@ -420,6 +420,11 @@ impl Tephro {
         self.embedder.name()
     }
 
+    #[cfg(feature = "ivf-pq")]
+    pub fn prepare_ivf(&self) -> usize {
+        self.vecs.prepare_ivf()
+    }
+
     pub fn stats(&self) -> Stats {
         Stats {
             notes: self.notes.iter().filter(|n| n.is_live()).count(),
@@ -946,13 +951,37 @@ impl Tephro {
 
         let coverage = (keywords && plan.term_coverage && typos.is_empty())
             .then(|| self.bm25.coverage(qwords, depth, &mask)).flatten();
-        // A visible literal match is required before narrowing vector work.
-        // Repeated terms, unknown words and post-ranking filters fall back.
+        // Serving never trains an index. Host preparation controls the build cost.
+        #[cfg(feature = "ivf-pq")]
+        let prepared = plan.ivf_pq && semantic && self.vecs.ivf_ready()
+            && (1..=256).contains(&depth) && opts.filters.about.is_none();
+        #[cfg(feature = "ivf-pq")]
+        let coverage = coverage.or_else(|| {
+            // One out-of-vocabulary term can coexist with strong lexical
+            // evidence. Keep vector discovery enabled for that missing term.
+            if !(prepared && keywords && plan.term_coverage && typos.is_empty()
+                && (4..=8).contains(&qwords.len())) { return None; }
+            let known: Vec<_> = qwords.iter().filter(|w| self.bm25.df(w) > 0).cloned().collect();
+            if known.len() + 1 != qwords.len() { return None; }
+            self.bm25.coverage(&known, depth, &mask)
+                .filter(|rows| rows.first().is_some_and(|r| r.1 as usize == known.len()))
+        });
         let literal = coverage.is_some();
         let narrow = semantic && plan.shortlist_vectors && opts.filters.about.is_none()
             && coverage.as_ref().and_then(|rows| rows.first())
                 .is_some_and(|(_, matches)| *matches as usize == qwords.len());
-        let scan = if semantic && !narrow { self.vecs.scan(eff_qvec, depth, &mask) } else { Default::default() };
+        let scan = if semantic && !narrow {
+            #[cfg(feature = "ivf-pq")]
+            // Without a strong visible lexical match use the original full scan.
+            if let Some(seeds) = coverage.as_deref().filter(|rows| prepared
+                && rows.first().is_some_and(|r| r.1 as usize + 1 >= qwords.len())) {
+                self.vecs.scan_seeded(eff_qvec, depth, &mask, seeds)
+            } else {
+                self.vecs.scan(eff_qvec, depth, &mask)
+            }
+            #[cfg(not(feature = "ivf-pq"))]
+            self.vecs.scan(eff_qvec, depth, &mask)
+        } else { Default::default() };
         prof.mark("vector scan");
         let bm = if let Some(rows) = coverage {
             rows

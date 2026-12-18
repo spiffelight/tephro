@@ -155,6 +155,8 @@ enum Store {
 /// Packed row-major vectors with an exact scan. Rows stay f32 until `int8_threshold`
 /// rows, then switch to int8 (4x smaller; bandwidth-bound scan at 100k+).
 pub struct VecIndex {
+    #[cfg(feature = "ivf-pq")]
+    ivf: std::sync::OnceLock<ivf::Index>,
     dim: usize,
     rows: usize,
     store: Store,
@@ -247,7 +249,10 @@ impl Quant8 {
 
 impl VecIndex {
     pub fn new(dim: usize, int8_threshold: usize) -> Self {
-        Self { dim, rows: 0, store: Store::F32(Vec::new()), int8_threshold, sum: vec![0.0; dim], live: 0 }
+        Self {
+            #[cfg(feature = "ivf-pq")]
+            ivf: std::sync::OnceLock::new(),
+            dim, rows: 0, store: Store::F32(Vec::new()), int8_threshold, sum: vec![0.0; dim], live: 0 }
     }
 
     /// Mean of the live rows (zero rows removed by `zero_row` excluded), and how many there are.
@@ -317,6 +322,8 @@ impl VecIndex {
             Store::Q8(q) => q.push(v),
         }
         self.rows += 1;
+        #[cfg(feature = "ivf-pq")]
+        self.invalidate_delta();
         if self.rows == self.int8_threshold {
             self.quantize();
         }
@@ -334,6 +341,8 @@ impl VecIndex {
     /// Overwrite a row with zeros (used by `forget`, together with the tombstone bit).
     pub fn zero_row(&mut self, row: usize) {
         let dim = self.dim;
+        #[cfg(feature = "ivf-pq")]
+        self.ivf.take();
         let old = self.row_f32(row);
         if old.iter().any(|x| *x != 0.0) {
             self.sum.iter_mut().zip(&old).for_each(|(s, x)| *s -= *x as f64);
@@ -463,10 +472,396 @@ impl VecIndex {
     }
 }
 
+// A derived index for the 256-dimensional static model. The canonical
+// vectors and row numbers stay untouched. Other dimensions use full scans.
+#[cfg(feature = "ivf-pq")]
+mod ivf {
+    use super::*;
+    use crate::compute::{NativeProduct, ProductKernel};
+
+    const D: usize = 256;
+    const CELLS: usize = 256;
+    const SUB: usize = 8;
+    type Book = [[f32; SUB]; 16];
+
+    // Store a tile of IDs next to 32 packed bytes per subspace pair.
+    // Each line of codes supplies two lookup tables to one batch of 32 rows.
+    #[repr(align(64))]
+    #[derive(Clone)]
+    struct Tile {
+        ids: [u32; 32],
+        codes: [[u8; 32]; 16],
+    }
+
+    pub(super) struct Index {
+        rows: usize,
+        centers: Vec<[f32; D]>,
+        books: Vec<Book>,
+        lists: Vec<Vec<Tile>>,
+    }
+
+    #[inline]
+    fn nearest<const N: usize>(x: &[f32; N], centers: &[[f32; N]]) -> usize {
+        let mut best = (f32::INFINITY, 0);
+        for (i, c) in centers.iter().enumerate() {
+            let mut s = [0.0; 8];
+            for j in 0..N {
+                let d = x[j] - c[j];
+                s[j % 8] += d * d;
+            }
+            let distance = s.iter().sum::<f32>();
+            if distance < best.0 {
+                best = (distance, i);
+            }
+        }
+        best.1
+    }
+
+    fn train<const N: usize>(xs: &[[f32; N]], count: usize) -> Vec<[f32; N]> {
+        let mut centers: Vec<_> = (0..count).map(|i| xs[i * xs.len() / count]).collect();
+        for _ in 0..4 {
+            let groups: Vec<_> = xs.par_iter().map(|x| nearest(x, &centers)).collect();
+            let mut sums = vec![[0.0; N]; count];
+            let mut counts = vec![0; count];
+            for (x, group) in xs.iter().zip(groups) {
+                counts[group] += 1;
+                for (s, v) in sums[group].iter_mut().zip(x) {
+                    *s += *v;
+                }
+            }
+            for (i, center) in centers.iter_mut().enumerate() {
+                if counts[i] > 0 {
+                    for j in 0..N {
+                        center[j] = sums[i][j] / counts[i] as f32;
+                    }
+                }
+            }
+        }
+        centers
+    }
+
+    impl Index {
+        fn build(data: &Quant8, rows: usize) -> Self {
+            let sample: Vec<[f32; D]> = (0..8192)
+                .map(|i| {
+                    let row = data.row((i * rows + rows / 2) / 8192, D);
+                    std::array::from_fn(|j| row[j] as f32 * data.scale[j] / 127.0)
+                })
+                .collect();
+            let centers = train(&sample, CELLS);
+            // Assign by squared distance in centered space. Quantize the
+            // center weights just once, using the existing INT8 backend.
+            let kernel = Int8::detect();
+            let routing: Vec<_> = centers.iter().map(|c| (data.prep(c), dot_f32(c, c))).collect();
+            let assign = |row: &[i8]| {
+                let mut best = (f32::NEG_INFINITY, 0);
+                for (i, (p, norm)) in routing.iter().enumerate() {
+                    let s = 2.0 * p.factor * kernel.dot(&p.w, row) as f32 - norm;
+                    if s > best.0 {
+                        best = (s, i);
+                    }
+                }
+                best.1
+            };
+            let mut residuals = sample;
+            residuals.par_iter_mut().for_each(|x| {
+                let center = &centers[nearest(x, &centers)];
+                for j in 0..D {
+                    x[j] -= center[j];
+                }
+            });
+            let books: Vec<Book> = (0..32)
+                .into_par_iter()
+                .map(|s| {
+                    let xs: Vec<[f32; SUB]> = residuals
+                        .iter()
+                        .map(|x| std::array::from_fn(|j| x[s * SUB + j]))
+                        .collect();
+                    train(&xs, 16).try_into().unwrap()
+                })
+                .collect();
+
+            let mut lists: Vec<Vec<Tile>> = (0..CELLS).map(|_| Vec::new()).collect();
+            let mut sizes = [0usize; CELLS];
+            // Bounded temporary memory. Gather in row order for deterministic ties.
+            for start in (0..rows).step_by(8192) {
+                let end = (start + 8192).min(rows);
+                let batch: Vec<_> = (start..end)
+                    .into_par_iter()
+                    .map(|r| {
+                        let row = data.row(r, D);
+                        let cell = assign(row);
+                        let mut code = [0u8; 16];
+                        for (s, book) in books.iter().enumerate() {
+                            let x = std::array::from_fn(|j| {
+                                let i = s * SUB + j;
+                                row[i] as f32 * data.scale[i] / 127.0 - centers[cell][i]
+                            });
+                            code[s / 2] |= (nearest(&x, book) as u8) << ((s % 2) * 4);
+                        }
+                        (cell, code)
+                    })
+                    .collect();
+                for (offset, (cell, code)) in batch.into_iter().enumerate() {
+                    let lane = sizes[cell] % 32;
+                    if lane == 0 {
+                        lists[cell].push(Tile {
+                            ids: [u32::MAX; 32],
+                            codes: [[0; 32]; 16],
+                        });
+                    }
+                    let tile = lists[cell].last_mut().unwrap();
+                    tile.ids[lane] = (start + offset) as u32;
+                    for (dst, c) in tile.codes.iter_mut().zip(code) {
+                        dst[lane] = c;
+                    }
+                    sizes[cell] += 1;
+                }
+            }
+            for list in &mut lists {
+                list.shrink_to_fit();
+            }
+            Self {
+                rows,
+                centers,
+                books,
+                lists,
+            }
+        }
+
+        fn bytes(&self) -> usize {
+            use std::mem::size_of;
+            self.centers.capacity() * size_of::<[f32; D]>()
+                + self.books.capacity() * size_of::<Book>()
+                + self.lists.capacity() * size_of::<Vec<Tile>>()
+                + self
+                    .lists
+                    .iter()
+                    .map(|l| l.capacity() * size_of::<Tile>())
+                    .sum::<usize>()
+        }
+
+        fn search<K: ProductKernel>(&self, data: &Quant8, q: &[f32], k: usize, mask: &Bits) -> Option<Scan> {
+            let mut cells: Vec<_> = self
+                .centers
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !self.lists[*i].is_empty())
+                .map(|(i, c)| (dot_f32(q, c), i))
+                .collect();
+            if cells.len() < 16 {
+                return None;
+            }
+            cells.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            let spread = cells[0].0 - cells[cells.len() / 2].0;
+            if !spread.is_finite() || spread <= 1e-8 {
+                return None;
+            }
+            let probes = cells
+                .iter()
+                .take(12)
+                .take_while(|c| cells[0].0 - c.0 < spread * 0.30)
+                .count()
+                .max(4);
+            let mut lut = [[0f32; 16]; 32];
+            let mut width = 1e-12f32;
+            for (s, book) in self.books.iter().enumerate() {
+                let mut low = f32::INFINITY;
+                for (i, c) in book.iter().enumerate() {
+                    lut[s][i] = dot_f32(&q[s * SUB..(s + 1) * SUB], c);
+                    low = low.min(lut[s][i]);
+                }
+                for v in &mut lut[s] {
+                    *v -= low;
+                    width = width.max(*v);
+                }
+            }
+            // Every row shares the same subtracted minima and scale.
+            let scale = 255.0 / width;
+            let table = lut.map(|part| part.map(|v| (v * scale).round() as u8));
+            let per_cell = (k * 6).div_ceil(probes).max(64);
+            let groups: Vec<_> = cells[..probes]
+                .par_iter()
+                .map(|&(_, i)| {
+                    let mut hits = Vec::with_capacity(self.lists[i].len() * 32);
+                    for tile in &self.lists[i] {
+                        let sums = K::distances(&tile.codes, &table);
+                        for (&row, score) in tile.ids.iter().zip(sums) {
+                            if row != u32::MAX && !mask.get(row as usize) {
+                                hits.push((score, row));
+                            }
+                        }
+                    }
+                    if hits.len() > per_cell {
+                        hits.select_nth_unstable_by(per_cell, |a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                        hits.truncate(per_cell);
+                    }
+                    hits.into_iter()
+                        .map(|(_, row)| (row, data.dot_decoded(q, row as usize, D)))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let mut top = TopK::new(k);
+            let mut scored = 0;
+            for (row, score) in groups.into_iter().flatten() {
+                top.push(score, row);
+                scored += 1;
+            }
+            for row in self.rows..data.codes.len() / D {
+                if !mask.get(row) {
+                    top.push(data.dot_decoded(q, row, D), row as u32);
+                    scored += 1;
+                }
+            }
+            if scored < k {
+                return None;
+            }
+            // Estimate the vault distribution independently of the selected
+            // lists. A selective mask with too few samples needs a full scan.
+            let mut sum = 0.0f64;
+            let mut sq = 0.0f64;
+            let mut n = 0;
+            let kernel = Int8::detect();
+            let prepared = data.prep(q);
+            for i in 0..512 {
+                let row = (i * self.rows + self.rows / 2) / 512;
+                if mask.get(row) {
+                    continue;
+                }
+                let s = (prepared.base + prepared.factor * kernel.dot(&prepared.w, data.row(row, D)) as f32) as f64;
+                sum += s;
+                sq += s * s;
+                n += 1;
+            }
+            if n < 128 {
+                return None;
+            }
+            let mean = sum / n as f64;
+            Some(Scan {
+                top: top.into_sorted(),
+                mean: mean as f32,
+                std: (sq / n as f64 - mean * mean).max(0.0).sqrt() as f32,
+                live: mask.len() - mask.count_ones(),
+            })
+        }
+    }
+
+    impl VecIndex {
+        pub(crate) fn ivf_ready(&self) -> bool {
+            self.ivf.get().is_some()
+        }
+
+        fn coarse(&self) -> Option<(&Quant8, &Index)> {
+            let Store::Q8(data) = &self.store else { return None };
+            if self.dim != D || self.rows < 32768 || self.rows >= u32::MAX as usize {
+                return None;
+            }
+            Some((data, self.ivf.get_or_init(|| Index::build(data, self.rows))))
+        }
+
+        /// Build the optional derived index before serving traffic. Returns
+        /// allocated payload bytes or zero for unsupported collections.
+        pub fn prepare_ivf(&self) -> usize {
+            self.coarse().map_or(0, |(_, index)| index.bytes())
+        }
+
+        /// Approximate retrieval with decoded INT8 reranking. Unsupported,
+        /// small and heavily filtered queries fall back to the full scan.
+        pub fn scan_ivf(&self, q: &[f32], k: usize, mask: &Bits) -> Scan {
+            self.scan_seeded(q, k, mask, &[])
+        }
+
+        pub(crate) fn scan_seeded(&self, q: &[f32], k: usize, mask: &Bits, seeds: &[(u32, f32)]) -> Scan {
+            if (1..=256).contains(&k) && q.len() == D && mask.len() == self.rows {
+                if let Some((data, index)) = self.coarse() {
+                    if let Some(mut s) = index.search::<NativeProduct>(data, q, k, mask) {
+                        // A strong lexical candidate can land outside the probed lists.
+                        // Include its exact cosine in vector rank as well as lexical rank.
+                        if !seeds.is_empty() {
+                            for &(row, _) in seeds {
+                                if !mask.get(row as usize) {
+                                    s.top.push((row, data.dot_decoded(q, row as usize, D)));
+                                }
+                            }
+                            s.top.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                            s.top.dedup_by_key(|r| r.0);
+                            s.top.truncate(k);
+                        }
+                        return s;
+                    }
+                }
+            }
+            self.scan(q, k, mask)
+        }
+
+        pub(super) fn invalidate_delta(&mut self) {
+            if self.ivf.get().is_some_and(|index| self.rows - index.rows >= 4096) {
+                self.ivf.take();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rand::{Rng, SeedableRng};
+
+
+    #[test]
+    #[cfg(feature = "ivf-pq")]
+    fn ivf_mask_append_forget_and_fallback() {
+        let mut v = VecIndex::new(256, 4096);
+        let mut mask = Bits::default();
+        let mut seed = 13u32;
+        let mut next = || {
+            let mut x = [0f32; 256];
+            for val in &mut x {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                *val = seed as i32 as f32;
+            }
+            crate::embed::l2_normalize(&mut x);
+            x
+        };
+        for _ in 0..32768 {
+            v.push(&next());
+            mask.push(false);
+        }
+        let bytes = v.prepare_ivf();
+        assert!(bytes > 0 && bytes < 2_000_000);
+        let query = next();
+        let id = v.push(&query);
+        mask.push(false);
+        let found = v.scan_seeded(&query, 16, &mask, &[(id, 1.0)]);
+        assert_eq!(found.live, 32769);
+        assert_eq!(found.top[0].0, id);
+        assert_eq!(found.top.len(), 16);
+        assert_eq!(
+            found
+                .top
+                .iter()
+                .map(|x| x.0)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            16
+        );
+        for &(row, score) in &found.top {
+            assert_eq!(score, v.score_row(&query, row as usize));
+            mask.set(row as usize);
+        }
+        let filtered = v.scan_seeded(&query, 16, &mask, &[(id, 1.0)]);
+        assert!(filtered.top.iter().all(|(r, _)| !mask.get(*r as usize)));
+        assert_eq!(filtered.live, 32769 - 16);
+        for row in 0..32760 {
+            mask.set(row);
+        }
+        assert_eq!(v.scan_ivf(&query, 16, &mask).top, v.scan(&query, 16, &mask).top);
+        v.zero_row(id as usize);
+        assert!(v.ivf.get().is_none());
+        let small = VecIndex::new(64, 1000);
+        assert_eq!(small.prepare_ivf(), 0);
+        assert!(small.scan_ivf(&[0.0; 64], 1, &Bits::default()).top.is_empty());
+    }
 
     fn random_unit(rng: &mut impl Rng, dim: usize) -> Vec<f32> {
         let mut v: Vec<f32> = (0..dim).map(|_| rng.gen_range(-1.0..1.0)).collect();

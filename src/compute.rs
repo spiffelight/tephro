@@ -149,3 +149,99 @@ mod tests {
         }
     }
 }
+
+// A backend only handles fixed-size numerical blocks. Index ownership,
+// filtering and row IDs stay in Rust even with a future foreign kernel.
+#[cfg(feature = "ivf-pq")]
+pub(crate) trait ProductKernel {
+    fn distances(block: &[[u8; 32]; 16], table: &[[u8; 16]; 32]) -> [u16; 32];
+}
+
+#[cfg(feature = "ivf-pq")]
+pub(crate) struct NativeProduct;
+
+#[cfg(feature = "ivf-pq")]
+impl ProductKernel for NativeProduct {
+    #[inline]
+    fn distances(block: &[[u8; 32]; 16], table: &[[u8; 16]; 32]) -> [u16; 32] {
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if std::is_x86_feature_detected!("avx2") {
+            // SAFETY: checked at runtime and all buffers have fixed extents.
+            return unsafe { pq_avx2(block, table) };
+        }
+        let mut sums = [0u16; 32];
+        for (pair, codes) in block.iter().enumerate() {
+            let lo = &table[pair * 2];
+            let hi = &table[pair * 2 + 1];
+            for (sum, &code) in sums.iter_mut().zip(codes) {
+                *sum += u16::from(lo[(code & 15) as usize]) + u16::from(hi[(code >> 4) as usize]);
+            }
+        }
+        sums
+    }
+}
+
+// Subspace table scores fit in a byte. Widen before accumulating the
+// 32 contributions, so even an all-255 table fits in a u16.
+#[cfg(all(feature = "ivf-pq", feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn pq_avx2(block: &[[u8; 32]; 16], table: &[[u8; 16]; 32]) -> [u16; 32] {
+    use std::arch::x86_64::*;
+    let mask = _mm256_set1_epi8(15);
+    let mut even = _mm256_setzero_si256();
+    let mut odd = even;
+    let byte = _mm256_set1_epi16(255);
+    for (codes, pair) in block.iter().zip(table.chunks_exact(2)) {
+        // SAFETY: exactly 32 code bytes and two 16-byte lookup tables.
+        let packed = _mm256_loadu_si256(codes.as_ptr().cast());
+        let a = _mm256_broadcastsi128_si256(_mm_loadu_si128(pair[0].as_ptr().cast()));
+        let b = _mm256_broadcastsi128_si256(_mm_loadu_si128(pair[1].as_ptr().cast()));
+        let x = _mm256_shuffle_epi8(a, _mm256_and_si256(packed, mask));
+        let y = _mm256_shuffle_epi8(b, _mm256_and_si256(_mm256_srli_epi16::<4>(packed), mask));
+        even = _mm256_add_epi16(
+            even,
+            _mm256_add_epi16(_mm256_and_si256(x, byte), _mm256_and_si256(y, byte)),
+        );
+        odd = _mm256_add_epi16(
+            odd,
+            _mm256_add_epi16(_mm256_srli_epi16::<8>(x), _mm256_srli_epi16::<8>(y)),
+        );
+    }
+    let a = _mm256_unpacklo_epi16(even, odd);
+    let b = _mm256_unpackhi_epi16(even, odd);
+    let mut result = [0u16; 32];
+    // SAFETY: the two stores cover disjoint 16-element halves.
+    _mm256_storeu_si256(result.as_mut_ptr().cast(), _mm256_permute2x128_si256::<0x20>(a, b));
+    _mm256_storeu_si256(
+        result.as_mut_ptr().add(16).cast(),
+        _mm256_permute2x128_si256::<0x31>(a, b),
+    );
+    result
+}
+
+#[cfg(all(test, feature = "ivf-pq"))]
+#[test]
+fn pq_backend_matches_unsigned_oracle() {
+    for seed in 0..=255 {
+        let codes = std::array::from_fn(|p| std::array::from_fn(|j| (j * 13 + p * 31 + seed) as u8));
+        let lut = std::array::from_fn(|s| {
+            std::array::from_fn(|i| {
+                if seed == 255 {
+                    255
+                } else {
+                    (i * 17 + s * 7 + seed) as u8
+                }
+            })
+        });
+        let scores = NativeProduct::distances(&codes, &lut);
+        for lane in 0..32 {
+            let expected: u16 = (0..32)
+                .map(|s| {
+                    let key = (codes[s / 2][lane] >> (4 * (s % 2))) & 15;
+                    lut[s][key as usize] as u16
+                })
+                .sum();
+            assert_eq!(scores[lane], expected);
+        }
+    }
+}

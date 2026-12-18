@@ -175,6 +175,45 @@ raise errors.
 These are request switches. All profiles share the same model and indexes.
 An instant request skips vector search but the index still contains vectors.
 
+#### Optional IVF-PQ for large catalogs
+
+Build the lab Python extension with the two Cargo features below. Omit
+`tephro/ivf-pq` to compile out the index and its scoring backend entirely.
+The regular Rust library uses `--features simd,ivf-pq`.
+
+```sh
+maturin develop --manifest-path python/Cargo.toml --release --features tephro/simd,tephro/ivf-pq
+```
+
+```python
+from tephro import Memory
+
+with Memory("inventory", profile="auto") as db:
+    # Prepare after bulk ingestion, outside the request path.
+    allocated = db.call("prepare_ivf")["bytes"]
+    hits = db.recall("blue winter hiking boots", features={"ivf_pq": True})
+    # Keep full vector discovery for comparisons.
+    reference = db.recall("blue winter hiking boots", profile="search",
+                          features={"ivf_pq": False})
+```
+
+Use `features={"ivf_pq": True}` on the constructor for a vault-wide
+preference. A build without this feature rejects the unknown flag.
+The index needs 256-dimensional INT8 vectors and at least 32,768 passages.
+Preparation returns zero for unsupported collections. It holds a derived
+index in RAM, approximately 20.4 MB for the measured million records.
+Prepare again after reopening the vault, compaction, row erasure or
+4,096 subsequent appends. Earlier appends are scored directly.
+
+Auto keeps its shortcut for exact term coverage. For broader discovery,
+Auto and Search can use approximate candidates when dense keyword
+evidence supports the query. The original vectors rescore shortlisted
+rows. Unprepared, vector-only and weak lexical queries keep full vector
+scans. Approximation can change neighbors and confidence scores. Keep
+the flag off when exact parity with the existing ranking is required.
+See [catalog measurements](docs/TRAINING.md#17-guarded-ivf-pq) for the
+speed, memory and quality tradeoffs.
+
 #### JavaScript / TypeScript + HTTP Server
 
 `npm install tephro`, then start a local server and get a ready client (the binary downloads on first use; see [sdk/js/](sdk/js/)):
