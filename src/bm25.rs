@@ -383,9 +383,49 @@ impl Bm25 {
         if st != word && self.terms.contains_key(&format!("~{st}")) {
             return None;
         }
+        // For a large dictionary, generate the edit neighborhood instead of
+        // visiting every key. Both paths use the same live/ambiguity checks.
+        if self.terms.len() >= 8192 && word.len() <= 48 && word.bytes().all(|b| b.is_ascii_lowercase()) {
+            let mut candidates = Vec::new();
+            let mut probe = |bytes: &[u8]| {
+                if let Some(pair) = self.terms.get_key_value(std::str::from_utf8(bytes).unwrap()) {
+                    candidates.push(pair);
+                }
+            };
+            let mut buf = word.as_bytes().to_vec();
+            for i in 1..buf.len() {
+                let old = buf.remove(i);
+                probe(&buf);
+                buf.insert(i, old);
+                for b in (b'a'..=b'z').chain(b'A'..=b'Z') {
+                    buf[i] = b;
+                    probe(&buf);
+                }
+                buf[i] = old;
+                if i+1 < buf.len() {
+                    buf.swap(i,i+1);
+                    probe(&buf);
+                    buf.swap(i,i+1);
+                }
+            }
+            for i in 1..=buf.len() {
+                buf.insert(i, b'a');
+                for b in (b'a'..=b'z').chain(b'A'..=b'Z') {
+                    buf[i] = b;
+                    probe(&buf);
+                }
+                buf.remove(i);
+            }
+            return self.choose_typo(word, mask, candidates);
+        }
+        self.choose_typo(word, mask, &self.terms)
+    }
+
+    fn choose_typo<'a>(&self, word: &str, mask: &Bits,
+        terms: impl IntoIterator<Item=(&'a String, &'a u32)>) -> Option<String> {
         let w0 = word.as_bytes()[0];
         let mut best: Option<(String, String, usize)> = None; // (surface, stem, live_df)
-        for (term, &tid) in &self.terms {
+        for (term, &tid) in terms {
             if term.starts_with('~')
                 || term.len() < 6
                 || term.len().abs_diff(word.len()) > 1
@@ -449,6 +489,76 @@ impl Bm25 {
     pub fn search_with_stem(&self, query: &[String], k: usize, mask: &Bits, use_stem: bool) -> Vec<(u32, f32)> {
         let weighted: Vec<(&str, f32)> = query.iter().map(|w| (w.as_str(), 1.0)).collect();
         self.search_weighted(&weighted, k, mask, use_stem)
+    }
+
+    // Work on contiguous ranges of passage IDs so the score array and
+    // exact/stem markers stay in L1. Each posting is read at most once.
+    pub(crate) fn document_search(&self, query: &[(&str, f32)], k: usize, mask: &Bits, use_stem: bool) -> Vec<(u32, f32)> {
+        if query.len() > 32 || self.doc_len.len() < 4096 {
+            return self.search_weighted(query, k, mask, use_stem);
+        }
+        let n = self.doc_len.len() as f32;
+        let avg = (self.total_len as f32 / n).max(1e-6);
+        let mut streams = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut stems = std::collections::HashSet::new();
+        for (i, &(word, weight)) in query.iter().enumerate() {
+            if !seen.insert(word) || weight <= 0.0 {
+                continue;
+            }
+            let mut add = |key: &str, stem: bool| {
+                if let Some(&tid) = self.terms.get(key) {
+                    let rows = &self.postings[tid as usize][..];
+                    let df = rows.len() as f32;
+                    let idf = (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
+                    let multiplier = if stem { weight * STEM_WEIGHT } else { weight };
+                    streams.push((rows, multiplier * idf, i as u8, stem));
+                }
+            };
+            add(word, false);
+            if use_stem {
+                let root = text::stem(word);
+                if root != word && stems.insert(root.clone()) {
+                    add(&format!("~{root}"), true);
+                }
+            }
+        }
+        const TILE: usize = 2048;
+        let mut scores = [0f32; TILE];
+        let mut exact = [u8::MAX; TILE];
+        let mut touched = Vec::with_capacity(TILE);
+        let mut top = TopK::new(k);
+        while let Some(first) = streams.iter().filter_map(|s| s.0.first().map(|p| p.0)).min() {
+            let start = first as usize / TILE * TILE;
+            for (list, idf, group, stem) in &mut streams {
+                let mut consumed = 0;
+                for &(row, tf) in list.iter() {
+                    let r = row as usize;
+                    if r >= start + TILE {
+                        break;
+                    }
+                    consumed += 1;
+                    let offset = r - start;
+                    if mask.get(r) || (*stem && exact[offset] == *group) {
+                        continue;
+                    }
+                    if !*stem {
+                        exact[offset] = *group;
+                    }
+                    if scores[offset] == 0.0 {
+                        touched.push(offset);
+                    }
+                    scores[offset] += *idf * bm25_tf_norm(tf as f32, self.doc_len[r] as f32, avg);
+                }
+                *list = &list[consumed..];
+            }
+            for offset in touched.drain(..) {
+                top.push(scores[offset], (start + offset) as u32);
+                scores[offset] = 0.0;
+                exact[offset] = u8::MAX;
+            }
+        }
+        top.into_sorted()
     }
 
     /// Like `search_with_stem`, with per-query-term importance multipliers (e.g. downweighting
@@ -635,6 +745,59 @@ mod tests {
     use super::*;
     use crate::text::words;
     use rand::{seq::SliceRandom, Rng, SeedableRng};
+
+    #[test]
+    fn bounded_typos_match_exhaustive_with_masks() {
+        let mut b = Bm25::default();
+        let mut mask = Bits::default();
+        for row in 0..8200 {
+            b.add(row, &[format!("item{row}")]);
+            mask.push(false);
+        }
+        for word in ["library", "liberty", "libraries", "kitten", "bitten", "kitted", "libRary"] {
+            b.add(mask.len() as u32, &[word.to_string()]);
+            mask.push(false);
+        }
+        for row in [8206,8205,8200] {
+            mask.set(row);
+            for w in ["libray", "librery", "libraary", "librayr", "libraies", "kitter", "kittenn"] {
+                assert_eq!(b.unique_typo_match(w,&mask), b.choose_typo(w,&mask,&b.terms), "{w}");
+            }
+        }
+        assert_eq!(b.unique_typo_match("kittenn",&mask).as_deref(), Some("kitten"));
+    }
+
+    #[test]
+    fn tiled_document_scores_match_weighted_bm25() {
+        let mut b = Bm25::default();
+        let mut mask = Bits::default();
+        for row in 0..8201 {
+            let mut tokens=words("common");
+            if row%3==0 { tokens.extend(words("bright bright painting")); }
+            if row%5==1 { tokens.extend(words("painted rusty")); }
+            if row%31==0 { tokens.extend(words("orchard")); }
+            b.add_with_stems(row,&tokens,true);
+            mask.push(row%7==0);
+        }
+        for terms in [vec![("bright",0.5),("painted",1.0),("orchard",1.0),("painted",1.0)],
+                      vec![("common",1.0),("absent",1.0),("painting",1.0)]] {
+            for stem in [true,false] {
+                let all=b.search_weighted(&terms,9000,&mask,stem);
+                let mut expected=all.clone();
+                expected.sort_by_key(|x|x.0);
+                let mut actual=b.document_search(&terms,9000,&mask,stem);
+                actual.sort_by_key(|x|x.0);
+                assert_eq!(actual.len(),expected.len());
+                for ((i,x),(j,y)) in actual.into_iter().zip(expected) {
+                    assert_eq!(i,j);
+                    assert!((x-y).abs()<1e-5);
+                }
+                let top=b.document_search(&terms,17,&mask,stem);
+                assert_eq!(top.len(),17);
+                assert!(top.iter().zip(all).all(|((i,x),(_,y))| !mask.get(*i as usize) && (*x-y).abs()<1e-5));
+            }
+        }
+    }
 
     #[test]
     fn dense_coverage_matches_literal_counts_across_updates() {

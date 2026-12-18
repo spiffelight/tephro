@@ -301,6 +301,15 @@ impl Plan {
                 r.temporal_reasoning = Some(false);
                 plan.shortlist = true;
             }
+            "documents" => {
+                r.documents = true;
+                r.reranking = Some(false);
+                r.depth = Some(96);
+                r.candidates = Some(24);
+                r.shortlist_vectors = true;
+                r.temporal_reasoning = Some(false);
+                plan.shortlist = true;
+            }
             "balanced" => r.depth = Some(256),
             "memory" => {}
             "auto" | "reasoning" => {

@@ -135,6 +135,7 @@ with Memory("inventory", profile="auto") as db:
 |---|---|---|
 | instant | Keyword candidates, depth 48, up to 24 scored, no vector scan or reranking | Mixed shortlist |
 | search | Vector and keyword candidates, depth 128, up to 32 scored | Mixed shortlist |
+| documents | Content words, depth 96, vector scoring on shortlisted passages, up to 24 scored | Mixed shortlist |
 | balanced | Hybrid depth 256, vault candidate setting | Facts and adjacent excerpts |
 | memory | Vault retrieval settings | Facts and adjacent excerpts |
 | reasoning | Hybrid depth 256, up to 128 scored | Facts and adaptive excerpts, grouping for collection questions |
@@ -146,6 +147,15 @@ own reader if desired. Explicit `mode` selects the context format. Use
 `recall` for ranked records. Keep authoritative SKUs, totals, permissions
 and stock updates in your database. Instant matches complete tokens,
 so use a separate prefix index for autocomplete.
+
+For passage search, try `db.recall("how to fix a leaking faucet", profile="documents")`.
+This preset uses weighted BM25 in blocks of 2,048 passages. It checks common
+words on the final candidates and skips token reranking by default. It takes
+precedence over term coverage. With fewer than max(k, 8) lexical candidates,
+it falls back to broader vector search when enabled. No extra index is needed.
+Shortlisting can miss paraphrases. Use `features={"shortlist_vectors": False}`
+to allow broader vector discovery. See [the million-passage evaluation](docs/TRAINING.md#18-real-web-passages)
+for timings and relevance tradeoffs.
 
 ```python
 with Memory("inventory", config={"profile": "search", "features": {"reranking": 0}}) as db:

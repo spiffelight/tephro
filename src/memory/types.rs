@@ -293,6 +293,8 @@ pub struct Filters {
 /// Request-local retrieval controls. None preserves the vault's tuning.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Retrieval {
+    /// Select informative document terms before scoring candidate vectors.
+    pub documents: bool,
     #[cfg(feature = "ivf-pq")]
     pub ivf_pq: bool,
     /// Rerank only the lexical shortlist when it contains an all-term match.

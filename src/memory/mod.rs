@@ -891,6 +891,10 @@ impl Tephro {
             eff_params.w[12] = 0.0;
             eff_params.w[13] = 0.0;
         }
+        if plan.documents && self.params_version == 0 {
+            eff_params.w[2] = 4.5;
+            eff_params.w[8] = 0.15;
+        }
         let w_ms = eff_params.w[12];
         let w_spk = eff_params.w[13];
         let hidden = self.hidden(opts);
@@ -949,7 +953,20 @@ impl Tephro {
         let typo_qvec = (semantic && !typos.is_empty()).then(|| self.embedder.embed_query(&eff_alias_text));
         let eff_qvec = typo_qvec.as_deref().unwrap_or(qvec);
 
-        let coverage = (keywords && plan.term_coverage && typos.is_empty())
+        // Document queries often contain very common interrogative terms.
+        // Generate candidates from content terms and keep the original query
+        // for the embedding and token reranker.
+        let documents = plan.documents && keywords && opts.filters.about.is_none();
+        let lexical = documents.then(|| {
+            let weighted = self.weighted_bm25_query(&eff_alias_text, &eff_qwords);
+            let mut terms: Vec<_> = weighted.iter().filter(|(w,wt)| *wt >= 0.35 && self.bm25.idf(w) > 0.0)
+                .map(|(w,wt)| (w.as_str(), *wt)).collect();
+            if terms.is_empty() {
+                terms.extend(weighted.iter().map(|(w,wt)| (w.as_str(), *wt)));
+            }
+            self.bm25.document_search(&terms, depth, &mask, self.cfg.stem_bm25)
+        });
+        let coverage = (!documents && keywords && plan.term_coverage && typos.is_empty())
             .then(|| self.bm25.coverage(qwords, depth, &mask)).flatten();
         // Serving never trains an index. Host preparation controls the build cost.
         #[cfg(feature = "ivf-pq")]
@@ -959,7 +976,7 @@ impl Tephro {
         let coverage = coverage.or_else(|| {
             // One out-of-vocabulary term can coexist with strong lexical
             // evidence. Keep vector discovery enabled for that missing term.
-            if !(prepared && keywords && plan.term_coverage && typos.is_empty()
+            if !(prepared && !documents && keywords && plan.term_coverage && typos.is_empty()
                 && (4..=8).contains(&qwords.len())) { return None; }
             let known: Vec<_> = qwords.iter().filter(|w| self.bm25.df(w) > 0).cloned().collect();
             if known.len() + 1 != qwords.len() { return None; }
@@ -968,8 +985,9 @@ impl Tephro {
         });
         let literal = coverage.is_some();
         let narrow = semantic && plan.shortlist_vectors && opts.filters.about.is_none()
-            && coverage.as_ref().and_then(|rows| rows.first())
-                .is_some_and(|(_, matches)| *matches as usize == qwords.len());
+            && (lexical.as_ref().is_some_and(|rows| rows.len() >= opts.k.max(8))
+                || coverage.as_ref().and_then(|rows| rows.first())
+                    .is_some_and(|(_, matches)| *matches as usize == qwords.len()));
         let scan = if semantic && !narrow {
             #[cfg(feature = "ivf-pq")]
             // Without a strong visible lexical match use the original full scan.
@@ -983,7 +1001,7 @@ impl Tephro {
             self.vecs.scan(eff_qvec, depth, &mask)
         } else { Default::default() };
         prof.mark("vector scan");
-        let bm = if let Some(rows) = coverage {
+        let bm = if let Some(rows) = lexical.or(coverage) {
             rows
         } else if keywords {
             let mut bm_q = self.weighted_bm25_query(alias_text, qwords);
@@ -1381,6 +1399,21 @@ impl Tephro {
         rows.truncate(candidates);
         prof.mark("sort/rerank/cut");
 
+        // Common words carry intent, but scanning all their postings would
+        // dominate retrieval. Check them only on the final shortlist.
+        let mut feature_max = max_bm;
+        if documents && self.params_version == 0 && max_bm > 0.0 {
+            let context: Vec<_> = eff_qwords.iter().filter(|w| MAXSIM_STOP.contains(&w.as_str())).take(6).collect();
+            for (_, a) in &mut rows {
+                if a.bm > 0.0 {
+                    let matches = context.iter().filter(|w| self.bm25.contains(w, a.best_row)).count();
+                    a.bm += 0.075 * max_bm * matches as f32;
+                    feature_max = feature_max.max(a.bm);
+                }
+            }
+            // Keep the logged lexical feature in [0, 1] without diluting the bonus.
+            eff_params.w[2] *= feature_max / max_bm;
+        }
         let idx_pc = self.cfg.effective_index_passage_chars();
         let base_pc = self.cfg.passage_chars.max(1);
         let mut uniq_q: Vec<&String> = qwords.iter().collect();
@@ -1407,7 +1440,7 @@ impl Tephro {
             feats.push([
                 raw_cos,
                 z(raw_cos),
-                if max_bm > 0.0 { a.bm / max_bm } else { 0.0 },
+                if feature_max > 0.0 { a.bm / feature_max } else { 0.0 },
                 a.alias.is_some() as u8 as f32,
                 overlap as u8 as f32,
                 touched.unwrap_or(0.0),

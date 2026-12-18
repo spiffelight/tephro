@@ -34,7 +34,7 @@ def test_profiles_and_feature_precedence():
         assert m.recall("banana")["items"][0]["id"] == key
         assert not m.recall("banana", exclude=[key])["items"]
         assert not m.recall("unrelated")["items"]
-        for profile in ("search", "balanced", "memory", "reasoning", "auto"):
+        for profile in ("search", "documents", "balanced", "memory", "reasoning", "auto"):
             assert m.recall("banana", profile=profile)["items"][0]["id"] == key
         assert m.recall("unrelated", features={"semantic_search": 1, "keyword_search": 0})["items"]
         assert not m.recall("unrelated")["items"]

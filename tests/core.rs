@@ -10,7 +10,8 @@ fn auto_shortlist_requires_visible_complete_match() {
         tephro::Note::new(i.to_string(), "", text)
     }).collect();
     let mut m = Tephro::from_notes(notes, Box::new(HashEmbedder::new(32)), Config::default());
-    for (profile, exclude, narrow) in [("auto", false, true), ("search", false, false), ("auto", true, false)] {
+    for (profile, exclude, narrow) in [("auto", false, true), ("search", false, false), ("auto", true, false),
+        ("documents", false, true), ("documents", true, true)] {
         let mut req = serde_json::json!({"query":"blue wool","profile":profile});
         if exclude { req["exclude"] = serde_json::json!(["0"]); }
         let r = tephro::api::call(&mut m, "recall", &req).unwrap();

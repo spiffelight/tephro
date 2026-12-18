@@ -1319,3 +1319,125 @@ individual rankings. Comparing controls in the same process avoids
 attributing bitmap improvements to vector pruning. The benchmark build
 and checks run serially with separate outputs, so linking and indexing
 do not compete with timing. CI logs use the ivfcheck prefix.
+
+## 18. Real web passages
+
+We used the first 1,000,000 distinct [MS MARCO passages](https://huggingface.co/datasets/BeIR/msmarco)
+and the [BEIR relevance judgments](https://huggingface.co/datasets/BeIR/msmarco-qrels).
+These are short web passages. Corpus IDs ran from 0 to
+999999. We replaced embedded newlines and tabs with spaces and loaded
+one note per ID. Tephro indexed 1,004,139 chunks. The first million are
+a contiguous subset and may differ from the full collection.
+
+Stock 710374a and the previous lab 8d2fcfb were built before changing
+retrieval. Each process loaded potion-base-8M and int8 passage vectors
+(257,061,632 bytes). We used release builds with default features off,
+four Rayon threads, and SIMD and IVF-PQ compiled in for lab. Previous
+lab auto and search used a prepared IVF index and alternated query order
+in a shared process with a keyword control. The document runs needed
+no IVF preparation. Stock and each final document setting ran in
+separate processes. No simultaneous timing jobs.
+
+The clock covers the local recall API with k=10, including query embedding
+and result construction. It excludes indexing, network, client parsing and
+answer generation. We excluded 12 unrelated warmups per setting. This
+measures serial warm retrieval. It does not measure concurrent SaaS traffic.
+Build times were 53.704 s for stock, 51.145 s plus 1.406 s preparation for
+previous lab and 51.627 s for documents. Peak process working sets including
+loading were 5.40, 3.00 and 3.00 GB respectively (decimal). Most memory
+savings already existed in lab.
+
+### Development panel
+
+We retained all 238 dev queries with a labeled positive inside the subset.
+We added 120 single internal adjacent-letter swaps, 64 manual synonym or
+paraphrase variants and 50 deliberately ambiguous short forms. The shuffled
+panel used seed 92173. Variants share original labels, so observations are
+correlated. Ambiguous forms test recovery of the original intent only.
+The driver received query text and IDs, with judgments kept in a separate
+scorer. We used this panel during development. Labels are sparse and
+unjudged results count as misses. Hits count queries with a labeled
+passage in the top ten. MRR averages the reciprocal of the first matching
+rank with zero for misses. Neither measure is answer accuracy.
+
+Times in milliseconds. The +24 and +64 settings enable token reranking
+with maxsim_depth 24 and the default 0 (64 candidates here), respectively.
+
+| Setting | Median | Mean | p95 | p99 | Under 1 ms | First | Hits / 472 | MRR@10 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Stock | 24.359 | 25.181 | 39.478 | 44.603 | 0 | 34 | 140 | 0.1352 |
+| Previous lab auto | 14.351 | 14.954 | 28.543 | 35.075 | 0 | 35 | 137 | 0.1357 |
+| Previous lab search | 14.079 | 14.774 | 29.092 | 34.556 | 0 | 35 | 137 | 0.1357 |
+| Documents | 0.508 | 0.626 | 1.397 | 2.315 | 392 | 36 | 149 | 0.1356 |
+| Documents repeat | 0.518 | 0.643 | 1.450 | 2.290 | 390 | 36 | 149 | 0.1356 |
+| Documents + 24 | 0.915 | 0.997 | 1.882 | 2.574 | 266 | 33 | 154 | 0.1318 |
+| Documents + 64 | 1.346 | 1.383 | 2.490 | 2.980 | 124 | 33 | 155 | 0.1353 |
+
+Each cell below gives hits / MRR@10 / median milliseconds.
+
+| Query type | Count | Stock | Documents | Documents + 24 | Documents + 64 |
+|---|---:|---:|---:|---:|---:|
+| original | 238 | 83 / 0.1460 / 23.096 | 86 / 0.1480 / 0.583 | 89 / 0.1428 / 0.982 | 90 / 0.1466 / 1.390 |
+| typo | 120 | 35 / 0.1367 / 32.538 | 41 / 0.1404 / 0.518 | 41 / 0.1371 / 0.876 | 40 / 0.1395 / 1.280 |
+| synonym | 64 | 18 / 0.1586 / 24.388 | 16 / 0.1427 / 0.593 | 18 / 0.1406 / 1.055 | 19 / 0.1471 / 1.595 |
+| ambiguous | 50 | 4 / 0.0500 / 15.801 | 6 / 0.0560 / 0.153 | 6 / 0.0560 / 0.505 | 6 / 0.0560 / 0.940 |
+
+Documents improved the first relevant rank on 68 queries and regressed
+on 65 compared with stock. The first keyword-heavy trial hit 140 but
+fell to 0.1299 MRR. Checking common words on the final candidates helped
+without traversing their full posting lists. Shortlisting still loses
+some synonyms. The repeat after guarding against simultaneous term
+coverage changed 0 ordered top-ten lists.
+
+### Separate graded test
+
+We kept 35 of 43 test queries with at least one passage graded 2 or
+higher in this million. These IDs are disjoint from development. Linear
+nDCG@10 divides discounted gain by the ideal within this subset, with
+unjudged passages scored zero. First and hits require grade 2 or higher.
+Judged counts include all labeled results among the 350 returned.
+The initial documents comparison was held out. We subsequently checked
+the two reranking configurations on the same set, so those comparisons
+are exploratory.
+
+| Setting | Median ms | p95 ms | nDCG@10 | First | Hits / 35 | Judged |
+|---|---:|---:|---:|---:|---:|---:|
+| Stock | 23.083 | 34.985 | 0.4263 | 12 | 22 | 192 |
+| Documents | 0.478 | 1.092 | 0.4114 | 9 | 19 | 208 |
+| Documents + 24 | 0.916 | 1.488 | 0.4339 | 10 | 19 | 206 |
+| Documents + 64 | 1.538 | 2.645 | 0.4421 | 10 | 20 | 205 |
+
+For a sub-millisecond median with stronger graded ranking, try the 24-candidate
+setting. It recovered stock's synonym hit count and raised nDCG on this
+small sample. Stock still won on strongly relevant first results and hits
+in the graded panel, and on development MRR versus this setting. None of
+the settings met a sub-millisecond p95. Keep documents opt-in and test
+against your own relevance labels before switching.
+
+```python
+with Memory("articles", profile="documents", config={"maxsim_depth": 24}) as db:
+    hits = db.recall("repair leaking faucet", features={"reranking": True})
+```
+
+### Reproduction and efficiency notes
+
+Local scratch lives under target/probes/real and realtest. extract.py
+reads only row group zero from the corpus parquet because the local
+partial download omits later groups. queries.py generates both development
+inputs. The SHA-256 values for docs.tsv and queries.tsv are
+`0bcf7ed925eb3b55a0fb31ff75fcddca27944848540583c76a3ef0fadf93c3f8`
+and `bc9a3fc1fa917294969fdeae373f14e2960d54d40fbea472589ca58016903f4d`.
+real.rs and launch.py build and run the local API driver. metrics.py and
+trec.py score the two panels. pack.py pack checks completeness and saves
+results.json. Use distinct run labels because existing raw outputs are
+protected against overwrites. The baseline executables are pinned local
+copies. Rebuilding them requires the revisions above.
+
+The initial corpus read attempted to read unavailable parquet groups.
+Selecting the required group and reusing a hard link for validation
+avoided downloading the rest of the corpus and a duplicate corpus. Manual log
+comparison made it easy to confuse settings, so the combined scorer
+checks expected arms, query IDs, distinct returned IDs, process exits,
+corpus checksum and disjoint panels. A deliberately mislabeled stock
+run failed the check. The serial verification runner realci.py uses
+separate realcheck logs and can resume at a failed step.
