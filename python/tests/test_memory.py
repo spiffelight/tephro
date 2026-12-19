@@ -27,9 +27,124 @@ def fake_llm(answer):
     return llm
 
 
+def test_completed_writes_precede_new_context(mem):
+    for i in range(12):
+        key = mem.remember(f"Topic {i}", f"Trip destination {i}", about_turn=f"dialogue/trip/{i}")["id"]
+        block = mem.context(f"new-{i}", [("user", "Trip destination")], profile="evidence")
+        assert key in block.excerpts
+
+
+def test_speaker_evidence(mem):
+    def store(ref, who, body, date="2024-01-01"):
+        return mem.remember(who, body, about_turn=f"dialogue/{ref}", created=date)["id"]
+
+    key = store("trip/1", "Nova", "Zanzibar")
+    reply = store("trip/2", "Sam", "Tuesday morning.")
+    future = store("trip/3", "Sam", "Later reply", "2024-05-01")
+    other = store("else/2", "Sam", "Unrelated reply")
+    def ask(query, **kwargs):
+        return mem.call("context", conv="probe", turns=[dict(role="user", text=query)], trace=True,
+                        profile="speaker", features={"dialogue_usage": 0, "semantic_search": 0}, **kwargs)
+
+    for query in ["Sam’s Zanzibar", "Zanzibar SAM", "Sam's Zanzibar Sam"]:
+        result = ask(query)
+        assert result["trace"]["speaker"] == "Sam"
+        assert set(result["excerpts"]) == {key, reply, future}
+        assert other not in result["excerpts"]
+        assert ask(query, chunks=1)["excerpts"] == result["excerpts"][:1]
+    for query in ["Zanzibar", "Sam", "Sam and Nova Zanzibar", "Samson Zanzibar"]:
+        assert "speaker" not in ask(query)["trace"]
+    assert ask("Sam Zanzibar", as_of="2024-03-01", exclude=[reply])["excerpts"] == [key]
+    assert ask("Sam Zanzibar", exclude=[key])["excerpts"] == []
+    mem.forget(reply)
+    assert reply not in ask("Sam Zanzibar")["excerpts"]
+
+
+def test_native_dialogue_ranker():
+    model = dict(version=1, bias=0, trees=[[[0, 0.5, 1, 2, 0], [0, 0, 0, 0, -1], [0, 0, 0, 0, 1]]])
+    with pytest.raises(Exception, match="invalid dialogue node"):
+        Memory(model=MODEL if MODEL.exists() else None, config={"dialogue_ranker": dict(model, trees=[[[0, 0, 0, 1, 0]]])})
+    with Memory(model=MODEL if MODEL.exists() else None, config={"dialogue_ranker": dict(model, lower=[1]*4)}) as m:
+        for i in range(90):
+            m.remember(f"Speaker {i}", f"Banana record {i}", about_turn=f"dialogue/x/{i}")
+        def run(**flags):
+            return m.context("test", [("user", "banana")], trace=True, profile="evidence",
+                             features=dict(dialogue_usage=0, **flags))
+        base = run()
+        ranked = run(learned_rank=True)
+        assert ranked.excerpts[0] == base.excerpts[1]
+        assert ranked.trace["rank_scores"][0] > ranked.trace["rank_scores"][-1]
+        small = run(learned_rank=True, sufficiency=True)
+        assert small.trace["stopped"] and small.excerpts == ranked.excerpts[:10]
+        with pytest.raises(TephroError, match="requires"):
+            run(sufficiency=True)
+
+
+def test_evidence_expands_only_visible_turns(mem):
+    def store(ref, body, date="2024-01-01"):
+        return mem.remember("Sam", body, about_turn="dialogue/" + ref, created=date)["id"]
+
+    key = store("trip/2", "zanzibar")
+    reply = store("trip/3", "Tomorrow morning.")
+    future = store("trip/4", "A later update", "2024-04-01")
+    other = store("elsewhere/1", "Different conversation")
+    first = store("trip/1", "Earlier reply")
+    def ask(conv, **kwargs):
+        return mem.call("context", conv=conv, turns=[dict(role="user", text="zanzibar")],
+                        profile="evidence", features={"semantic_search": 0}, **kwargs)
+
+    preview = dict(profile="evidence", features={"dialogue_usage": 0})
+    for _ in range(2):
+        assert key in mem.context("preview", [("user", "zanzibar")], **preview).excerpts
+    assert set(ask("now")["excerpts"]) == {key, reply, future, first}
+    assert ask("now")["excerpts"] == []
+    assert ask("limited", chunks=1)["excerpts"] == [key]
+    assert ask("empty", chunks=0)["excerpts"] == []
+    assert set(ask("past", as_of="2024-02-01", exclude=[first])["excerpts"]) == {key, reply}
+    assert set(ask("live", context_since="2024-02-01")["excerpts"]) == {key, reply, first}
+    assert ask("excluded", exclude=[key])["excerpts"] == []
+    with pytest.raises(TephroError, match="unsupported evidence"):
+        ask("filtered", about="other")
+    duplicate = store("trip/3", "Conflicting position")
+    assert set(ask("ambiguous")["excerpts"]) == {key, future, first}
+    mem.forget(duplicate)
+    mem.forget(first)
+    assert set(ask("deleted")["excerpts"]) == {key, reply, future}
+    assert other not in ask("separate")["excerpts"]
+
+
+def test_dialogue_ranking_and_context(mem):
+    def turn(ref, speaker, body):
+        return mem.remember(speaker, body, about_turn="dialogue/" + ref)["id"]
+
+    ask = turn("a/1", "Nova", "Which garden did you visit?")
+    reply = turn("a/2", "Sam", "The botanical garden in Zürich.")
+    other = turn("b/3", "Nova", "The garden in Basel is open.")
+    q = "Which garden did Sam visit?"
+    def recall(**kwargs):
+        return mem.recall(q, profile="dialogue", k=10, **kwargs)
+    result = recall()
+    by_id = {it["id"]: it for it in result["items"]}
+    assert "dialogue:speaker" in by_id[reply]["why"]
+    assert "dialogue:nearby" in by_id[reply]["why"]
+    assert "dialogue:nearby" not in by_id[other]["why"]
+    off = recall(features={"dialogue": 0})
+    assert result["none_p"] == pytest.approx(off["none_p"])
+    assert sum(i["p"] for i in by_id.values()) == pytest.approx(sum(i["p"] for i in off["items"]))
+    for filtered in (off, recall(features={"reranking": False}), recall(exclude=[ask])):
+        assert all("dialogue:nearby" not in i["why"] for i in filtered["items"])
+    mem.forget(ask)
+    turn("b/4", "Sam", "garden " + "猫" * 4100)
+    ctx = mem.context("probe", [("user", q)], profile="dialogue", chunks=5, trace=True)
+    assert set(ctx.excerpts) == {reply, other}
+    assert ctx.trace and not ctx.items and len(ctx.block.encode()) <= 12000
+    assert "Sam: The botanical garden in Zürich." in ctx.block
+    assert "猫" not in ctx.block and "Which garden" not in ctx.block
+
+
 def test_profiles_and_feature_precedence():
     config = {"profile": "instant", "features": {"typo_tolerance": 0}}
-    with Memory(model=MODEL, config=config) as m:
+    with Memory(model=MODEL if MODEL.exists() else None, config=config) as m:
         key = m.remember("Banana", "Green banana smoothie.")["id"]
         assert m.recall("banana")["items"][0]["id"] == key
         assert not m.recall("banana", exclude=[key])["items"]
@@ -46,7 +161,7 @@ def test_profiles_and_feature_precedence():
         with pytest.raises(TephroError, match="features"):
             m.recall("banana", features=[])
     with pytest.raises(RuntimeError, match="unknown profile"):
-        Memory(model=MODEL, profile="turbo")
+        Memory(model=MODEL if MODEL.exists() else None, profile="turbo")
 
 
 def test_profile_context_routes_and_overrides(mem):
@@ -64,7 +179,7 @@ def test_profile_context_routes_and_overrides(mem):
         assert "Give the total first" not in simple.answer_prompt(q)
         assert "2024-01-01 2024-01-03" not in simple.block
         assert len(ask(profile=profile, mode="lean", chunks=1).excerpts) == 1
-    with Memory(model=MODEL, profile="reasoning", features={"answer_reasoning": 0}) as m:
+    with Memory(model=MODEL if MODEL.exists() else None, profile="reasoning", features={"answer_reasoning": 0}) as m:
         assert not m.context("a", [("user", q)]).answer_reasoning
         assert m.context("a", [("user", q)], features={"answer_reasoning": True}).answer_reasoning
 

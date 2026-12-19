@@ -1441,3 +1441,484 @@ checks expected arms, query IDs, distinct returned IDs, process exits,
 corpus checksum and disjoint panels. A deliberately mislabeled stock
 run failed the check. The serial verification runner realci.py uses
 separate realcheck logs and can resume at a failed step.
+
+## 19. Offline LoCoMo comparison at f278590
+
+We ran the local potion-base-8M model on all 10 dialogues and 5,882 turns.
+Of 1,986 questions, we excluded 446 adversarial and four without evidence.
+The stock replay parser skipped five more and partially mapped four.
+The comparison splits combined evidence references and normalizes extra
+colons and leading zeros in memory. Two missing turn references were
+dropped while retaining the other labels for those questions. We made
+zero reader, extraction or judge calls. These scores measure evidence
+retrieval only.
+
+Each turn was one note with speaker title, text and supplied photo caption.
+A unique slot per dialogue ID prevents identical replies from merging.
+The first attempt detected a merged reply and stopped. The new check
+requires distinct IDs and validates every returned turn against its
+conversation. The four profiles rotate order within each query, sharing
+a warm in-memory store per conversation. Timings cover Python recall.
+All 1,536 questions returned full lists at both cutoffs. The top ten
+counts agreed in both runs.
+
+| Profile | Any @10 | All @10 | Any @20 | Median @10 ms | p95 @10 ms |
+|---|---:|---:|---:|---:|---:|
+| Reasoning | 1130 | 921 | 1235 | 0.646 | 0.938 |
+| Memory | 1124 | 917 | 1210 | 0.367 | 0.525 |
+| Auto | 1125 | 919 | 1211 | 0.352 | 0.492 |
+| Documents | 1048 | 857 | 1149 | 0.149 | 0.189 |
+
+Reasoning found every cited turn for 52/282 multi-hop, 236/321 temporal,
+27/92 open-domain and 606/841 single-hop questions. Outside the earlier
+300-question development sample it found any evidence for 911/1236.
+Separately, aggregate_auto with 128 excerpts, 128 candidates and scan
+depth 256 included every mapped turn in 1515/1536 contexts, averaging
+14,749 local tokens. Median traced context time was 1.322 ms, p95 1.900 ms.
+
+Published comparisons, not local reruns. [Link](https://github.com/gowtham0992/link/blob/main/benchmarks/RESULTS.md)
+reports 79.4% Hit@10 with reranking and adjacent-turn context.
+[Memnest](https://github.com/Blue-B/memnest/blob/main/docs/benchmarks.md)
+build 1f20127 reports 77.9% any and 64.8% all at ten.
+[Dakera](https://dakera.ai/blog/dakera-benchmark-methodology) reports
+88.2% any at twenty. [ECHO](https://arxiv.org/abs/2608.21755) reports
+96.29% development Hit@10. Its evidence packaging may differ from
+our strict single-turn records. These results do not establish a common
+latency ranking or compare generated answers.
+
+Local scratch under target/locomo-offline-f278590 holds the two
+comparison JSON files, per-question traces and normalized/summary.json.
+The unique.py and top20.py runners accept turns and report, with context
+on unique.py for normalized replay. Use fresh output paths for new runs.
+The scorer rejected absent input in a negative test. Saving the ranked
+IDs and validating the two cutoffs together avoids repeating retrieval
+for each category and catches inconsistent comparisons.
+
+## 20. Dialogue retrieval
+
+Paired replay on the same 1,536 questions as section 19. The only extra
+input is the session and ordinal position of each message. Both profiles
+share this metadata. We alternate which profile goes first and time the
+warm Python recall call through return of the ten records. Local
+potion-base-8M, four Rayon threads, Ryzen 7 7800X3D, release SIMD build.
+Each query searches one conversation of 369–689 turns. These numbers
+cover neither ingestion nor million-record workloads.
+
+| Profile | Hit@1 | Any @10 | All @10 | Mean fraction found @10 | Median / p95 ms | Mean top ten tokens |
+|---|---:|---:|---:|---:|---:|---:|
+| Reasoning | 576 | 1130 | 921 | 66.10% | 0.633 / 0.905 | 385 |
+| Dialogue | 691 | 1254 | 1053 | 74.76% | 0.690 / 0.974 | 457 |
+
+Each hit requires an exact labeled turn ID. All requires every mapped
+turn, impossible for the four questions citing more than ten turns.
+Tokens include speakers and bodies with the local WordPiece tokenizer.
+Dialogue recovered 138 misses and lost 14 hits. On the 1,236 questions
+outside the pilot, hits rose from 911 to 1001 and complete sets from
+749 to 845. This is a development benchmark with repeated conversations.
+Complete multi-hop sets rose from 52 to 72 of 282. The same Dialogue
+rankings match a cited session on 1439 questions if any message in that
+session counts. That diagnostic illustrates how scoring granularity can
+move the result.
+
+For example, on question index 310 the baseline found the question
+about taking children to the park in its first three, but missed John's
+reply in the first ten. Dialogue ranked his reply first. It uses neighboring
+ranks and cosine scores within two positions, speaker cues, a bounded
+length bonus, a question penalty and complementary clause matches.
+No second model, index or extra search. The 300-question pilot used
+cached candidate pools to compare heuristics before rebuilding.
+
+The separate context replay with chunks=100 averaged 75 turns and
+2,832 tokens (maximum 3,141). Any evidence was present for 1404/1536,
+all for 1216/1536. Median and p95 were 0.791 and 1.088 ms, excluding
+token counting. The cap is in bytes. This format omits dates and can
+lose time information. No reader or judge ran.
+
+### External reference points
+
+| Published run | Hit@10 | All @10 | Reported time | Processing |
+|---|---:|---:|---|---|
+| [Memnest 1f20127](https://github.com/Blue-B/memnest/blob/main/docs/benchmarks.md) | 77.9% | 64.8% | 37.3 / 43.0 ms client median / p95 | Local multilingual E5, rank fusion and term weighting |
+| [Link](https://github.com/gowtham0992/link/blob/main/benchmarks/RESULTS.md) | 79.4% | — | ~500 ms per recall | Adjacent text indexed, 50 pairs rescored with MiniLM and ranks merged |
+| [Total Recall](https://total-recall.dev/benchmarks) | 95.05% | 91.17% as defined there | — | Deep-session validation, no search-time LLM |
+| [ECHO](https://arxiv.org/abs/2608.21755) | 96.29% | — | — | Development run with episodic memory |
+
+The last two lack verified equivalent single-turn packaging and timing.
+Link's 71.7% evidence recall is a fractional metric. Memnest's client
+timings span 1,986 requests. Hardware and measurement boundaries vary.
+No external systems were timed here.
+
+Reproducibility and efficiency. Local scratch in target/locomo-dialogue
+contains dialogbench.py (turns then report), dialctx3.py (turns) and
+dialpair.py (eval). Choose fresh output filenames for new runs. The
+report rejected absent input. Stored rankings let us measure regressions,
+session overlap and token counts without timing another run. The first
+context validation flagged trailing whitespace stripped on ingestion.
+The final check trims source boundaries and verifies the entire ordered
+block against the cited IDs for every question.
+
+## 21. Search routes and context size
+
+Offline follow-up to section 20, same dataset, exclusions, label handling,
+machine and warm local model. No answer generation or judging. Experimental
+host-side rerankers and context builders only. No changes to the profiles.
+Each run rotates the variants within each question. Counts below are out
+of 1,536. Multi-hop complete counts are out of 282.
+
+| Strict ten turns | Any | All | Multi-hop complete | Median / p95 ms |
+|---|---:|---:|---:|---:|
+| Dialogue | 1254 | 1053 | 72 | 0.685 / 0.953 |
+| Merge original and speaker-stripped searches, favor target speaker | 1270 | 1067 | 83 | 1.653 / 2.191 |
+| Boost overlap with distinctive words in first three results | 1254 | 1052 | 73 | 0.890 / 1.156 |
+| Penalize repeated sessions | 1206 | 991 | 68 | 0.922 / 1.195 |
+
+The first run timed search through ID selection. A second run timed
+through speaker and body assembly from the host's in-memory transcript.
+Token counting is outside timing. Stripping the speaker and using one
+search yielded 1247 hits. A second search triggered by fewer than four
+target-speaker results in the first five yielded 1254, no net gain.
+
+| Assembled messages | Mean turns | Mean tokens | Any | All | Multi-hop complete | Median / p95 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Dialogue ten | 10 | 455 | 1254 | 1053 | 72 | 0.687 / 0.968 |
+| Ten plus two each side | 37.2 | 1429 | 1384 | 1206 | 98 | 0.703 / 0.964 |
+| Twenty plus two each side of first ten | 44.4 | 1735 | 1417 | 1249 | 118 | 0.757 / 1.030 |
+| Ranked fifty | 50 | 1961 | 1382 | 1195 | 123 | 0.910 / 1.176 |
+
+Keep ranked order, append neighbors by offsets -1,+1,-2,+2 in the
+same session, deduplicate and stop at 50. For the mixed strategy,
+matched-count ranked retrieval gave 1379 hits and 1190 complete sets.
+Against 50, hit count rose in eight dialogues, tied in one and fell in
+one. Outside the earlier 300, mixed retrieval hit 1140/1236. Maximum
+11,744 bytes and 2,683 local tokens. All assembled token counts exclude
+special tokens. Mixed retrieval assumes fully visible benchmark sessions.
+Production would need to enforce permissions, lifecycle, time and other
+filters on every neighbor. Multi-hop complete sets still favor ranked 50.
+
+The second process peaked at 109 MiB including Python, dataset, tokenizer,
+model and scratch indexes. Total time opening ten in-memory stores and
+inserting 5,882 turns was 0.720 s, excluding dataset parsing, auxiliary
+maps and model downloads. No million-record inference follows.
+
+[ECHO development paper, sections V–VI](https://arxiv.org/html/2608.21755v1)
+reports local Qwen embeddings, HNSW, eight workers, up to three subqueries,
+256 candidates, 29.4 kB context and 13.9 minutes of LoCoMo indexing on
+an i9-13900H laptop with RTX 4060 and 8 GiB Docker limit. The authors
+flag benchmark-specific expansion phrases. Treat 96.29% as provisional.
+[A later aggregate](https://pith.science/paper/2608.21755) gives 19.54 ms
+mean retrieval and 98.04% source hits without establishing an equivalent
+LoCoMo run. Keep those figures separate. See section 20 for other sources.
+
+Efficiency notes. Saving rotated per-query rankings made equal-count
+controls and an independent reconstruction possible without more searches.
+The scorer rejected the partial run after a Windows counter size error.
+The mixed-route dispatch error also stopped before scoring. Only completed
+files routes2.jsonl and packed2.jsonl in target/locomo-dialogue were used.
+Run ec2.py or ec4.py with a fresh output path, append report to read it.
+Use the matched rows for coverage only, as their timing is a placeholder
+from ranked fifty. ecverify.py independently checked the saved files,
+all 5,882 turn positions, identical shared rankings, and complete mixed
+blocks against local tokenizer counts. No skipped benchmark variants.
+
+## 22. Native evidence profile
+
+Same local setup, inputs, normalization and exclusions as sections 19–21.
+The final run includes vector search, assembly and return through Python
+context. A new conversation ID per question alone did not isolate the
+first attempt. Marking results used updates note-level practice scores,
+so one test arm could affect the next. Discarded native.jsonl. Repeated
+with dialogue_usage=0 in every arm, rotated order and the same store
+per dialogue. All 1,536 top tens match the earlier read-only benchmark.
+Token counts include the header and exclude tokenizer special tokens.
+No paid calls, generated answers or judgments.
+
+| Context | Any / 1536 | Complete / 1536 | Complete multi-hop / 282 | Median / p95 ms | Mean tokens |
+|---|---:|---:|---:|---:|---:|
+| Dialogue ten | 1254 | 1053 | 72 | 0.688 / 0.972 | 467 |
+| Dialogue fifty | 1382 | 1195 | 123 | 0.711 / 0.990 | 1971 |
+| Evidence | 1433 | 1271 | 132 | 0.707 / 0.984 | 1971 |
+
+Evidence max 1.537 ms, 2,920 tokens. The process peaked at 100.9 MiB
+including all benchmark infrastructure. Opening stores and inserting
+5,882 turns took 0.740 s. Outside the earlier 300 questions, hits rose
+from 1111 to 1154 versus fifty. Repeated development on the same ten
+conversations limits generalization. These are warm single-conversation
+measurements. The few microseconds separating the two wider formats
+are too small to claim a speed lead.
+
+The incremental position index covers marked turns only. It is built
+at ingestion and cleared on rebuild. As-of, context cutoff, rejection,
+exclusion, active lifecycle and same-session checks apply to expansion.
+A duplicate position is skipped for neighbor lookup. The 12,000-byte
+limit skips whole turns. Context uses up to 50 turns and preserves the
+original ranked order before adding nearby turns. See the README for
+flag behavior. The English list/compound heuristic is experimental.
+
+### Alternative approaches
+
+Replayed the same 128-candidate rankings with equal 50-turn and 12 kB
+caps. The first mixed prototype averaged only 44.4 turns. Independent
+ranked matches fill unused slots in the new profile.
+
+| Selection | Any | Complete | Multi-hop complete |
+|---|---:|---:|---:|
+| Original mixed strategy | 1417 | 1249 | 118 |
+| Fill with further ranked messages | 1429 | 1267 | 131 |
+| Fixed 28 ranked anchors before expansion | 1430 | 1266 | 133 |
+| Expand three positions | 1420 | 1253 | 119 |
+| Six-turn summaries by term frequency and inverse document frequency | 1423 | 1257 | 122 |
+| Residual query terms weighted by their rarity in the top ten | 1423 | 1256 | 120 |
+| Expand from terms repeated in top results | 1422 | 1256 | 121 |
+| Greedy selection with diminishing returns for repeated terms | 1426 | 1259 | 125 |
+| Native adaptive 20/36 plus fill | 1433 | 1271 | 132 |
+
+Summary consolidation and term postings were built offline from the
+transcripts before replay. Combined scratch structures took about 59 ms
+to compute across all ten dialogues and at most 287 kB serialized per
+dialogue. The extra index and a background worker were left out of the
+engine. None of these alternatives needs a remote reader.
+
+### Learned ranking experiment
+
+For each of ten folds, train on nine conversations and predict the
+remaining one. Use the first 40 candidates and 23 generic features
+including original rank, local word rarity, speaker, message length,
+questions, nearby matches and session concentration. No conversation
+IDs, label fields or reference answers enter the features. Evidence
+labels train the classifiers on the nine training conversations only.
+Feature design still benefits from prior exploration of this dataset.
+
+| Reranker | Hit@1 | Hit@10 | Complete @10 |
+|---|---:|---:|---:|
+| Dialogue | 691 | 1254 | 1053 |
+| Logistic regression | 724 | 1262 | 1063 |
+| 45 shallow boosted trees | 740 | 1280 | 1084 |
+
+Trees added 37 hits and lost 11. Eight conversation totals improved,
+one tied and one declined. Replaying the tree order with native
+selection yielded 1438 hits, 1274 complete sets and 2061 mean tokens.
+Tree ordering for neighbors alone yielded 1435 and 1274. Neither
+learned model ships. No end-to-end timings for these simulations.
+
+### Verification and efficiency
+
+Scratch in target/locomo-dialogue. evr2.py isolated.jsonl runs the timed
+arms and accepts report after the filename for scoring. evt.py
+trace128.jsonl records a separate untimed trace. With isolated.jsonl as
+argument, evfinal.py reconstructs all evidence blocks and compares the
+alternatives, and evfeat.py prepares features.json. Use system Python
+with scikit-learn for evtree.py target/locomo-dialogue/features.json,
+then lab Python for evcombo.py isolated.jsonl. Write fresh outputs
+when repeating. Runners reject missing or incomplete input. A negative
+test failed on truncated rankings. The initial reconstruction caught a
+message skipped by the byte limit in the top fifty. Storing the full
+pool separately let us check all ordered IDs, bodies and token counts
+and try new policies without repeating inference or timing trace export.
+
+## 23. Native ranking and stopping
+
+Section 22 setup and exclusions. These are development results. No reader,
+judge or external model calls. Each fold trains on nine conversations
+and scores the tenth. The 45-tree Rust evaluator uses 16 integer features
+from the query and up to 40 eligible marked candidates, including position,
+speaker, adjacent candidate ranks and shared terms. English word splitting,
+at most 32 non-name terms, one-word speaker names. The bounded feature set
+omits the original experiment's corpus-wide IDF and unranked neighbors.
+The JSON all-data export is 18,670 bytes. Only the ten held-out models
+contributed to the following measurements.
+
+| Context | First | Any | Complete | Median / p95 ms | Mean tokens |
+|---|---:|---:|---:|---:|---:|
+| Dialogue 10 | 691 | 1254 | 1053 | 0.693 / 0.960 | 467 |
+| Native trees 10 | 740 | 1259 | 1061 | 0.735 / 1.016 | 498 |
+| Evidence 50 | — | 1433 | 1271 | 0.705 / 0.982 | 1971 |
+| Native trees with Evidence | — | 1433 | 1268 | 0.766 / 1.048 | 2058 |
+
+Across all 1,536 queries Rust produced the same ordered first ten as the
+bounded Python reference. The earlier 1,280 hits used different features.
+Keep the ranker optional. It helped most at rank one, with 13 top-ten
+wins and eight losses. All stages time warm Python context including
+Rust ranking, assembly and return. Training, token counting and JSON
+model loading occur outside that interval.
+
+### Bayesian sufficiency
+
+A different split fits the ranker on seven conversations and calibrates
+on the next two, keeping the test conversation out of both. Rotate over
+ten test conversations. Within each bin of peak score divided by sum of
+40 scores (cutoffs 0.15, 0.30 and 0.50), count questions with every label
+in the learned ten. Use a uniform Beta(1,1) prior and the 5th posterior
+percentile of Beta(1+complete, 1+incomplete). This measures bin-level
+evidence coverage under a simplifying independence assumption. It gives
+no guarantee about answers or a new conversation distribution.
+
+The largest lower bound was 0.847. Peak alone and a two-condition rule
+also failed to qualify any cases at 0.98. With concentration and a 0.98
+minimum, zero stops, 1433 hits, 1271 complete sets, 1971 mean tokens,
+0.770/1.048 ms versus paired 0.722/1.001 ms. At 0.80, 52 stops (48
+complete at ten), 1431 hits, 1269 complete sets, 1922 tokens and
+0.770/1.048 ms. Every decision was checked against saved predictions.
+Retain the full context by default.
+
+Reproduction from the lab root uses ignored target/locomo-dialogue.
+Use its rfeat.py isolated.jsonl with lab Python and rtrain.py with system
+Python and argument target/locomo-dialogue/rustfeat.json. Rank0 through
+rank9 are fold models. rank10 is trained on all cases. Run rrun.py with
+target/locomo-dialogue/rust.jsonl. Append report to validate a saved run.
+For calibration, gtrain.py, gc.py and gj.py use the same training input.
+Only gc.py exports the concentration bounds for the native gate. Run
+grun.py with target/locomo-dialogue/p98.jsonl 0.98 or p80.jsonl and
+0.80 in the same directory. Append report after the threshold. Fresh
+paths are required for new raw runs. Stored per-query predictions permit
+an exact rank-order check and gate replay without training during timing.
+
+### Windows clock verification
+
+The immediate-read smoke test exposed a discrepancy between Python's
+coarser wall clock and completed Rust writes. A new conversation could
+hide a just-saved reply as already in context. The Windows Python wrapper
+now uses precise FILETIME. The new 12-write regression and both saved
+model smoke tests passed. Repeating the three section 23 runs with
+separate -clock outputs reproduced every ordered list, token count and
+label. Final medians / p95 in ms were 0.705 / 0.969 for Dialogue,
+0.743 / 1.014 with ranking, 0.716 / 0.990 for Evidence and 0.776 / 1.061
+for ranked Evidence. The 0.98 and 0.80 stopping runs measured 0.780 /
+1.065 and 0.775 / 1.059 respectively. rrepeat.py verifies all outputs
+against the first runs and fails on missing or changed results.
+
+## 24. Contextual vectors at one million rows
+
+Separate vector-only stress test. Load the 5,882 real turns from ten
+dialogues and the first 994,118 distinct MS MARCO passages from section
+18 as distractors. One 256-dimensional Potion vector per row. The
+relationship experiment normalizes the current vector plus half the
+preceding vector for 5,610 noninitial turns within the same sessions.
+Passages and first turns stay unchanged. These are static public inputs.
+A live archive would need to rebuild affected neighbors after edits,
+access changes or deletions. The projection remains in the benchmark.
+
+The 1,536 questions search the entire million with no conversation
+filter. All arms include query embedding and 50-row vector search.
+No cross-encoder, keyword channel, dialogue reranking or context packing.
+Each arm runs serially with four Rayon threads. Results report the
+fraction of questions where at least one annotated turn was returned.
+
+| Vector route | Hits in 10 | Hits in 50 | Median / p95 ms |
+|---|---:|---:|---:|
+| INT8 exhaustive | 498 | 804 | 4.282 / 4.681 |
+| Contextual INT8 exhaustive | 569 | 899 | 4.311 / 4.766 |
+| IVF-PQ | 300 | 417 | 0.218 / 0.298 |
+| Contextual IVF-PQ | 374 | 526 | 0.211 / 0.288 |
+
+Each INT8 payload is 256,002,048 bytes. Tephro retains it for reranking
+and adds 20,367,872 bytes for the contextual IVF-PQ index, including
+32 four-bit codes per row. Two indexes took 2.57 s to prepare after
+25.43 s building both vector stores together. The approximation trades
+coverage for speed and increases memory versus INT8 alone.
+
+### Priority-range experiment
+
+Second run, same linked vectors. Supplement IVF-PQ with the strongest
+INT8 candidates from a contiguous range, rerank and deduplicate, applying
+the same mask throughout. The control scans 5,882 unrelated passages.
+Also check the 466 section 18 queries with targets in the retained web
+subset. Six of 472 original web queries lack retained targets.
+
+| Route | Dialogue hit@50 | Web hit@50 | Dialogue median / p95 ms | Web median / p95 ms |
+|---|---:|---:|---:|---:|
+| Full INT8 | 899 | 173 | 4.084 / 4.460 | 4.086 / 4.523 |
+| IVF-PQ | 526 | 125 | 0.187 / 0.259 | 0.164 / 0.241 |
+| IVF-PQ + conversation range | 972 | 125 | 0.281 / 0.374 | 0.259 / 0.348 |
+| IVF-PQ + unrelated range | 526 | 126 | 0.276 / 0.365 | 0.252 / 0.342 |
+
+The conversation range contains every possible LoCoMo target. This
+strong source prior retained all 899 INT8 hits and gained 73 because
+approximation can omit competing web passages. Only 72.08% of the full
+top 50 were reproduced on average. No general accuracy advantage follows.
+The same route lost 64 web hits and recovered 16 versus the full scan.
+
+Local scratch files pqdata.py, pqbuild.py and prioritybuild.py prepare
+and run the experiments against target/probes/real. Use lab Python for
+pqdata.py and system Python for builds from the lab root. pqverify.py
+million.tsv and priverify.py priority.tsv check all 6,144 and 8,008
+rankings respectively. Fresh output files prevent accidental merges.
+The validators rejected malformed and incomplete inputs in negative
+tests. Saving IDs separately from timing permits recomputing overlap,
+wins and losses without rerunning the million-row build.
+
+## 25. Speaker-aware evidence
+
+Section 22 setup and exclusions. Of the 461 annotated turns missing from
+Evidence, 319 were outside the initial pool. With one named speaker, 339
+of 359 missing turns were spoken by that person. The experiment separates
+the topic from the speaker. One ordinary search uses the current message
+with the single configured name and possessive ending removed. We keep
+the caller's message unchanged. Both-speaker and unnamed questions use
+the existing Evidence behavior.
+
+Rank eligible candidates and same-session neighbors within three positions
+of the first 35 direct matches. Give the strongest nearby match half
+weight, favor replies immediately following a match and triple the weight
+for the named author. Direct retrieval decides the lead among the first
+ten. This recovered the earlier experiment's first-place regression.
+Compact mode adds a fourth-root length penalty and tighter byte limit.
+Both use the existing position index and the same visibility checks.
+No trained model, new persistent index or second retrieval pass.
+
+Warm Python context, four interleaved arms, usage updates disabled. All
+1,536 questions scored per arm. The initial Evidence lists exactly match
+section 22. Token counts include the header and exclude special tokens.
+
+| Context | First | Any | Complete | Multi-hop complete / 282 | Median / p95 ms | Mean tokens |
+|---|---:|---:|---:|---:|---:|---:|
+| Evidence | 691 | 1433 | 1271 | 132 | 0.723 / 0.994 | 1971 |
+| Speaker | 704 | 1449 | 1305 | 153 | 0.697 / 0.975 | 2242 |
+| Speaker compact | 704 | 1445 | 1293 | 142 | 0.695 / 0.968 | 1947 |
+| Speaker ten | 704 | 1276 | 1072 | 74 | 0.670 / 0.949 | 499 |
+
+The corresponding first ten Evidence turns hit 1254 questions and
+completed 1053. Speaker recovered 25 full-width misses and lost nine.
+It newly completed 45 questions and lost 11 previously complete sets.
+Complete counts improved in all ten conversations. The compact preset
+lost one complete temporal case on net. Full Speaker had the same
+temporal complete count (287). Its extra 34 complete cases comprised
+21 multi-hop, three open-domain and ten single-hop. Maximum observed
+full Speaker latency was 1.839 ms. The full run peaked at 106 MiB for
+the whole process. These are small, conversation-scoped searches.
+
+A separate replay gave each Speaker list at most the baseline token count
+for that question, skipping whole messages that did not fit. It reached
+1441 hits and 1289 complete sets at 1960 tokens on average. This is a
+cost control, not a serving feature. Speaker gained 13 hits and 27
+complete sets outside the earlier 300 questions. The same benchmark
+was used to compare variants, so this is a development result. No
+generated answers or external services were used.
+
+### Reproduction and efficiency
+
+Ignored target/locomo-dialogue contains sreport.py for timed runs with
+argument target/locomo-dialogue/speaker2.jsonl (use a fresh filename
+to rerun). Append report to score. smatched.py takes speaker2.jsonl
+relative to that folder. It checked the full ordered labels, token
+counts and original control against isolated.jsonl. It rejected partial
+rankings in a negative test. Reusing the stored rankings let us evaluate
+token controls and variants without repeating timed searches. The
+exploratory runners include topics.py, topiccheck.py, rad2.py, radtrain.py
+and cost.py. A 15-feature alternative trained on nine conversations
+per fold reached 1443 hits and 1278 complete sets, at 2273 mean tokens.
+The single-pass rule was simpler and performed better on this replay.
+
+The Python wrapper for the scratch verification runner now escapes
+unprintable compiler diagnostics on Windows. The separate token audit
+loads the Python extension, so finish the audit before rebuilding it.
+An overlapping build encountered a Windows file lock and was restarted
+from the binding stage after the audit exited.
+
+### Lab baseline handoff
+
+The branch includes the engine, tests and evaluation sources. Paths
+under target/ refer to local experiments and generated artifacts that
+are excluded from Git. A pre-push review checked the outgoing history
+as well as the working tree for private files, binary artifacts and
+credentials. The Python profile tests use the wrapper's normal model
+resolution when a checkout has no repository-local embedding model.

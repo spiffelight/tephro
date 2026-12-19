@@ -5,7 +5,7 @@
     A fast, local, CPU-only Rust memory engine for AI apps, coding agents, and Obsidian vaults.
   </p>
   <p align="center">
-    <a href="https://github.com/spiffelight/tephro/actions/workflows/ci.yml"><img src="https://github.com/spiffelight/tephro/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+    <a href="https://github.com/spiffelight/tephro/actions/workflows/ci.yml"><img src="https://github.com/spiffelight/tephro/actions/workflows/ci.yml/badge.svg?branch=codex%2Ftephro-lab" alt="CI"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-7c6cff.svg" alt="License: Apache 2.0"></a>
     <img src="https://img.shields.io/badge/Engine-Pure_Rust-orange.svg" alt="Pure Rust">
     <img src="https://img.shields.io/badge/Runtime-CPU_Only-f4c64f.svg" alt="CPU Only">
@@ -21,6 +21,8 @@
 </p>
 
 ---
+
+> **Tephro Lab** · Experimental retrieval branch. Start with the [workload profiles](#workload-profiles-tephro-lab) or [benchmark notes](docs/TRAINING.md). Build from this checkout to use Lab features. Published packages follow the [main branch](https://github.com/spiffelight/tephro).
 
 ## 1. What Tephro Is & How It Works
 
@@ -138,6 +140,9 @@ with Memory("inventory", profile="auto") as db:
 | documents | Content words, depth 96, vector scoring on shortlisted passages, up to 24 scored | Mixed shortlist |
 | balanced | Hybrid depth 256, vault candidate setting | Facts and adjacent excerpts |
 | memory | Vault retrieval settings | Facts and adjacent excerpts |
+| speaker | Same as dialogue | Search by topic, then prefer replies by the named speaker |
+| evidence | Same as dialogue | Ranked turns and nearby replies, up to 50 turns and 12,000 bytes |
+| dialogue | Hybrid depth 256, up to 128 scored using nearby replies | Ranked dialogue turns, 12,000 bytes maximum when marked turns are present |
 | reasoning | Hybrid depth 256, up to 128 scored | Facts and adaptive excerpts, grouping for collection questions |
 | auto | Shortlist vector scoring on eligible all-term matches, otherwise search | Vault retrieval with adaptive excerpts, grouping for collection questions |
 
@@ -147,6 +152,112 @@ own reader if desired. Explicit `mode` selects the context format. Use
 `recall` for ranked records. Keep authoritative SKUs, totals, permissions
 and stock updates in your database. Instant matches complete tokens,
 so use a separate prefix index for autocomplete.
+
+For a two-person archive, use a unique thread per session and consecutive
+turn numbers. Give repeated replies distinct slots so they survive deduplication.
+
+```python
+with Memory(model="models/potion-base-8M", user_name="Sam", assistant_name="Nova") as db:
+    for i, (who, body) in enumerate([("Nova", "How often do you swim?"),
+                                     ("Sam", "Twice a week.")], 1):
+        db.remember(who, body, about_turn=f"dialogue/pool/{i}",
+                    slot=dict(subject="turn", attribute=f"pool/{i}", value="message"))
+    hits = db.recall("How often does Sam swim?", k=10, profile="dialogue")
+```
+
+Dialogue uses the existing vector and keyword scores of nearby candidates.
+A speaker named in the query gets a boost. The default context includes
+only marked turns if any are ranked, skips in-context turns and keeps each
+message whole. It uses `chunks` or falls back to `k`, up to 128, and returns
+IDs in `.excerpts`. Use `mode="shortlist"` for mixed archives. Disable the
+profile's dialogue behavior with `features={"dialogue": 0}`. Disabling
+reranking also skips the score adjustment, as do trained or conformal
+parameters. [LoCoMo results](docs/TRAINING.md#20-dialogue-retrieval).
+
+For a reader that needs multiple supporting turns, use the same marked
+archive with `ctx = db.context("chat", [("user", question)], profile="evidence")`.
+Pass `ctx.block` to the reader. The default format requires marked turns.
+Use unique session identifiers, and separate vaults for separate access
+boundaries. It reserves 20 ranked slots (36 for likely lists and compound
+questions in English), expands up to two positions on either side of the
+first ten, then fills remaining slots from the original ranking. Use
+`chunks` to lower the maximum. The block contains speaker names and
+messages, without dates. Explicit modes select their own context format.
+
+* `features={"mixed_evidence": 0}` restores dialogue formatting.
+* `features={"dialogue_usage": 0}` skips automatic usage updates for
+  default dialogue and evidence contexts during independent replays.
+  Normally evidence marks every returned turn as used in that conversation.
+* The native JSON evidence context accepts `exclude` and time cutoffs.
+  It rejects `about`, `type`, `transcript` and `when` filters.
+  [Evaluation and limitations](docs/TRAINING.md#22-native-evidence-profile).
+
+### Speaker-aware context
+
+Use `speaker` for two-person archives with one-word speaker names and
+the session and position metadata shown above. The default context
+search uses the name as a speaker preference when the current question
+mentions exactly one configured speaker. It falls back to Evidence if
+neither or both are named, if removing the name leaves no words, or if
+reranking is off. Name matching uses whole words with ASCII case folding.
+For a question about someone described by others, Evidence can work better.
+
+```python
+# Use the same marked archive as above.
+ctx = db.context("chat", [("user", "How often does Sam swim?")],
+                 profile="speaker", features={"compact_evidence": 1})
+```
+
+Omit the compact flag for highest measured complete coverage. Compact
+caps the block at 8,500 bytes and slightly favors shorter messages.
+The full limit remains 12,000 bytes. Both keep at most 50 whole turns.
+Use `chunks=10` for a short list. The speaker adjustment applies to
+default context only. `recall` retains Dialogue ordering. Explicit modes
+use their existing format. Leave `learned_rank` and `sufficiency` off
+for Speaker. The trace's ranked array is the initial search pool, and
+`ctx.excerpts` gives the final order after adding nearby replies.
+[Paired measurements](docs/TRAINING.md#25-speaker-aware-evidence).
+
+### Experimental context ranking
+
+The default remains Evidence without learned ranking. For short dialogue
+contexts you can supply a version 1 ensemble through the JSON config.
+The following example assumes a locally trained model. The model and
+one-off experiment runners are excluded from Git. See the [experiment
+notes](docs/TRAINING.md#23-native-ranking-and-stopping) for the setup.
+
+```python
+import json
+from pathlib import Path
+from tephro import Memory
+
+ranker = json.loads(Path("target/locomo-dialogue/rank10.json").read_text())
+with Memory(model="models/potion-base-8M", config={"dialogue_ranker": ranker},
+            user_name="Sam", assistant_name="Nova") as db:
+    # Insert the marked conversation turns as in the example above.
+    ctx = db.context("chat", [("user", "How often does Sam swim?")],
+                     profile="dialogue", chunks=10, features={"learned_rank": 1})
+```
+
+The example model saw all ten LoCoMo conversations. Use held-out models
+for evaluation. The Rust evaluator reorders at most 40 eligible marked
+turns in default dialogue or evidence context. With learned ranking the
+maximum is 50 messages. Recall and the underlying abstention decision
+are unchanged. Trace probabilities remain the original retrieval scores.
+The separate rank_scores list follows the reordered marked turns.
+
+For the experimental stopping rule use an independently calibrated model
+(e.g. conc0.json for evaluation on conversation zero), profile evidence
+and both learned_rank and sufficiency enabled. With 40 candidates and a
+sufficient lower bound, it returns up to ten ranked turns. Otherwise it
+keeps ordinary Evidence. This reduces reader input only when the gate
+fires. It still runs the initial search. Neither flag is enabled by default.
+
+With Rust feature `ivf-pq`, `VecIndex::scan_ivf_priority` accepts a
+contiguous row range to scan alongside approximate retrieval. Supply the
+same exclusion bitmap as for ordinary retrieval. The range is a ranking
+hint. Use a separate access boundary for each tenant. See the
+[million-vector experiment](docs/TRAINING.md#24-contextual-vectors-at-one-million-rows).
 
 For passage search, try `db.recall("how to fix a leaking faucet", profile="documents")`.
 This preset uses weighted BM25 in blocks of 2,048 passages. It checks common

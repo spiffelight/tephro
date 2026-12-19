@@ -771,6 +771,28 @@ mod ivf {
             self.scan_seeded(q, k, mask, &[])
         }
 
+        /// Supplement IVF-PQ with an INT8 scan over one caller-selected row range.
+        /// This is a ranking hint, never a permission boundary. Both routes use mask.
+        pub fn scan_ivf_priority(&self, q: &[f32], k: usize, mask: &Bits, priority: std::ops::Range<usize>) -> Scan {
+            assert_eq!(mask.len(), self.rows);
+            assert_eq!(q.len(), self.dim);
+            if (1..=256).contains(&k) && !priority.is_empty() {
+                if let Some((data, _)) = self.coarse() {
+                    let prepared = data.prep(q);
+                    let kernel = Int8::detect();
+                    let mut seeds = TopK::new(k);
+                    for row in priority.start..priority.end.min(self.rows) {
+                        if !mask.get(row) {
+                            let dot = kernel.dot(&prepared.w, data.row(row, D));
+                            seeds.push(prepared.base + prepared.factor * dot as f32, row as u32);
+                        }
+                    }
+                    return self.scan_seeded(q, k, mask, &seeds.into_sorted());
+                }
+            }
+            self.scan_ivf(q, k, mask)
+        }
+
         pub(crate) fn scan_seeded(&self, q: &[f32], k: usize, mask: &Bits, seeds: &[(u32, f32)]) -> Scan {
             if (1..=256).contains(&k) && q.len() == D && mask.len() == self.rows {
                 if let Some((data, index)) = self.coarse() {
@@ -849,6 +871,10 @@ mod tests {
             assert_eq!(score, v.score_row(&query, row as usize));
             mask.set(row as usize);
         }
+        let priority = v.scan_ivf_priority(&query, 16, &mask, 0..usize::MAX);
+        assert_eq!(priority.top.len(), 16);
+        assert!(priority.top.iter().all(|(r, _)| !mask.get(*r as usize)));
+        assert_eq!(v.scan_ivf_priority(&query, 16, &mask, 0..0).top, v.scan_ivf(&query, 16, &mask).top);
         let filtered = v.scan_seeded(&query, 16, &mask, &[(id, 1.0)]);
         assert!(filtered.top.iter().all(|(r, _)| !mask.get(*r as usize)));
         assert_eq!(filtered.live, 32769 - 16);

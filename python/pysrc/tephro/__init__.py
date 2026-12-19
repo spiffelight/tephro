@@ -170,7 +170,17 @@ class Context:
 
 
 def _now() -> str:
+    import sys
     from datetime import datetime, timezone
+    if sys.platform == "win32":
+        # Match the precise Windows clock used by Rust writes. On older Python
+        # versions datetime.now() can lag a completed write by a clock tick.
+        import ctypes
+        ticks = ctypes.c_uint64()
+        ctypes.windll.kernel32.GetSystemTimePreciseAsFileTime(ctypes.byref(ticks))
+        seconds, fraction = divmod(ticks.value, 10_000_000)
+        utc = datetime.fromtimestamp(seconds - 11_644_473_600, timezone.utc)
+        return f"{utc:%Y-%m-%dT%H:%M:%S}.{fraction:07d}+00:00"
     return datetime.now(timezone.utc).isoformat()
 
 

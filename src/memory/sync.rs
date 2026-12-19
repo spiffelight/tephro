@@ -452,6 +452,7 @@ impl Tephro {
         self.dead = Bits::default();
         self.type_rows = Default::default();
         self.tx_rows = Bits::default();
+        self.dialogue_turns.clear();
         self.chats.clear();
         self.slots.clear();
         self.by_created.clear();

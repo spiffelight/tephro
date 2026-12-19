@@ -6,6 +6,8 @@ use crate::note::{NoteType, Slot, Source, TimeSpan};
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// Optional bounded, versioned dialogue model. Only evaluated on request.
+    pub dialogue_ranker: Option<std::sync::Arc<DialogueRanker>>,
     /// Optional defaults for the JSON recall, resolve and context operations.
     pub request_defaults: Option<serde_json::Value>,
     /// Target chat-log chunk size in bytes (and default passage size when `index_passage_chars == 0`).
@@ -74,6 +76,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             passage_chars: 800,
+            dialogue_ranker: None,
             request_defaults: None,
             index_passage_chars: 0,
             stem_bm25: true,
@@ -117,6 +120,11 @@ impl Config {
     /// Apply optional JSON overrides (used by Python/CLI/benchmark callers).
     pub fn apply_json(&mut self, v: &serde_json::Value) -> anyhow::Result<()> {
         let Some(obj) = v.as_object() else { return Ok(()) };
+        if let Some(model) = obj.get("dialogue_ranker") {
+            let ranker: DialogueRanker = serde_json::from_value(model.clone())?;
+            ranker.validate()?;
+            self.dialogue_ranker = Some(std::sync::Arc::new(ranker));
+        }
         if obj.contains_key("profile") || obj.contains_key("features") {
             let mut defaults = self.request_defaults.clone().unwrap_or_else(|| serde_json::json!({}));
             for key in ["profile", "features"] {
@@ -290,9 +298,59 @@ pub struct Filters {
     pub transcript: Option<bool>,
 }
 
+/// Version 1 nodes store feature, threshold, left, right and leaf contribution.
+/// Both children are zero on leaves. Forward edges bound evaluation time.
+#[derive(Debug, Deserialize)]
+pub struct DialogueRanker {
+    version: u8,
+    bias: f64,
+    #[serde(default)]
+    lower: Option<[f64; 4]>,
+    #[serde(default)]
+    minimum: Option<f64>,
+    trees: Vec<Vec<(usize, f64, usize, usize, f64)>>,
+}
+
+impl DialogueRanker {
+    fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(self.version == 1 && self.bias.abs() <= 100.0 && (1..=64).contains(&self.trees.len()), "invalid dialogue model");
+        anyhow::ensure!(self.lower.iter().flatten().chain(&self.minimum).all(|p| (0.0..=1.0).contains(p)), "invalid sufficiency bounds");
+        for tree in &self.trees {
+            anyhow::ensure!((1..=31).contains(&tree.len()), "invalid dialogue tree size");
+            for (i, &(f, t, l, r, value)) in tree.iter().enumerate() {
+                let edge = |child| child > i && child < tree.len();
+                anyhow::ensure!(f < 16 && t.is_finite() && value.abs() <= 100.0 &&
+                    ((l == 0 && r == 0) || (edge(l) && edge(r))), "invalid dialogue node");
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn enough(&self, peak: f64, sum: f64) -> anyhow::Result<bool> {
+        let lower = self.lower.as_ref().ok_or_else(|| anyhow::anyhow!("sufficiency calibration required"))?;
+        let bin = [0.15, 0.30, 0.50].partition_point(|p| *p * sum <= peak);
+        Ok(sum > 0.0 && lower[bin] >= self.minimum.unwrap_or(0.98))
+    }
+
+    pub(super) fn predict(&self, x: &[usize; 16]) -> f64 {
+        let mut logit = self.bias;
+        for tree in &self.trees {
+            let mut i = 0;
+            loop {
+                let (feature, threshold, left, right, value) = tree[i];
+                if left == 0 { logit += value; break; }
+                i = if x[feature] as f64 <= threshold { left } else { right };
+            }
+        }
+        1.0 / (1.0 + (-logit).exp())
+    }
+}
+
 /// Request-local retrieval controls. None preserves the vault's tuning.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Retrieval {
+    /// Rerank eligible dialogue turns using nearby replies.
+    pub dialogue: bool,
     /// Select informative document terms before scoring candidate vectors.
     pub documents: bool,
     #[cfg(feature = "ivf-pq")]
