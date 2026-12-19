@@ -1922,3 +1922,26 @@ are excluded from Git. A pre-push review checked the outgoing history
 as well as the working tree for private files, binary artifacts and
 credentials. The Python profile tests use the wrapper's normal model
 resolution when a checkout has no repository-local embedding model.
+
+## 26. Cortex query planning
+
+Cortex starts at Lab c6596d3. The first Python planner is opt-in. It
+recognizes ten English answer types using a bounded prefix and the
+existing target-noun pattern. The suggested profile is separate from
+the original question. No state or embedding is created during planning.
+
+For the first routing experiment, reusing section 25 results let us
+evaluate a choice between two profiles without re-indexing the archive.
+The scorer rejected absent input. Sending lists to Evidence lost ten
+complete sets compared with Speaker. Keeping only count and frequency
+questions on Evidence gave 1450 hits and 1307 complete sets versus
+1449 and 1305 for Speaker. The same cases informed the rule, so these
+small changes are exploratory.
+
+A fresh local replay with the Cortex binding checked all 5,882 turns and
+1,536 questions. Every ordered ID list matched the chosen Lab profile.
+Median planning plus context time was 0.686 ms and p95 was 0.992 ms
+with four Rayon threads. Section 25 exclusions and limits apply. No
+reader or judge ran. Other archive types have functional tests only.
+Scratch scripts cval.py and cfresh.py under target/probes use the Lab
+checkout's ignored dataset, hash manifest and saved profile results.

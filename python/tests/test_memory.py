@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tephro import Context, Memory, TephroError
+from tephro import Context, Memory, TephroError, plan_question
 
 MODEL = Path(__file__).resolve().parents[2] / "models" / "potion-base-8M"
 
@@ -25,6 +25,32 @@ def fake_llm(answer):
 
     llm.calls = calls
     return llm
+
+
+@pytest.mark.parametrize("question,kind", [
+    ("  HOW   MANY trips? ", "count"), ("How often does Sam swim?", "frequency"),
+    ("How long did it take?", "duration"), ("When did Sam arrive?", "date"),
+    ("Who helped?", "person"), ("Where did Nova go?", "location"),
+    ("Why did Sam move?", "reason"), ("Which towns did Sam visit?", "list"),
+    ("Did Sam travel?", "yes_no"), ("What is the status?", "fact"),
+])
+def test_cortex_plan(question, kind):
+    plan = plan_question(question)
+    assert plan.answer_type == kind
+    assert plan.profile == ("memory" if kind == "fact" else "reasoning")
+    marked = plan_question(question, dialogue=True)
+    assert marked.profile == ("evidence" if kind in {"count", "frequency"} else "speaker")
+
+
+def test_cortex_routes_without_altering_retrieval(mem):
+    with pytest.raises(ValueError):
+        plan_question("  ")
+    question = "Which towns did Sam visit?"
+    key = mem.remember("Sam", "I visited Uppsala.", about_turn="dialogue/trip/1")["id"]
+    before = mem.call("stats")
+    plan = plan_question(question, dialogue=True)
+    assert plan.target == "towns" and mem.call("stats") == before
+    assert key in mem.context("trip", [("user", question)], profile=plan.profile).excerpts
 
 
 def test_completed_writes_precede_new_context(mem):

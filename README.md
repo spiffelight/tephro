@@ -1,11 +1,10 @@
 <p align="center">
-  <h1 align="center">Tephro</h1>
+  <h1 align="center">Tephro Cortex</h1>
   <p align="center">
     <strong>The SQLite of AI memory.</strong><br>
     A fast, local, CPU-only Rust memory engine for AI apps, coding agents, and Obsidian vaults.
   </p>
   <p align="center">
-    <a href="https://github.com/spiffelight/tephro/actions/workflows/ci.yml"><img src="https://github.com/spiffelight/tephro/actions/workflows/ci.yml/badge.svg?branch=codex%2Ftephro-lab" alt="CI"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-7c6cff.svg" alt="License: Apache 2.0"></a>
     <img src="https://img.shields.io/badge/Engine-Pure_Rust-orange.svg" alt="Pure Rust">
     <img src="https://img.shields.io/badge/Runtime-CPU_Only-f4c64f.svg" alt="CPU Only">
@@ -22,7 +21,29 @@
 
 ---
 
-> **Tephro Lab** · Experimental retrieval branch. Start with the [workload profiles](#workload-profiles-tephro-lab) or [benchmark notes](docs/TRAINING.md). Build from this checkout to use Lab features. Published packages follow the [main branch](https://github.com/spiffelight/tephro).
+> **Cortex preview** · Query planning built on [Tephro Lab](https://github.com/spiffelight/tephro/tree/codex/tephro-lab). Build the Python binding from this checkout. Published packages follow the [main branch](https://github.com/spiffelight/tephro).
+
+### Planning a question
+
+Call the optional Python planner before searching. It uses English wording
+to suggest an answer type, a target noun when available and a profile.
+It runs locally without opening a vault or calling a model.
+
+```python
+from tephro import plan_question
+
+question = "Which towns did Sam visit?"
+plan = plan_question(question, dialogue=True)
+# plan.answer_type == "list", plan.target == "towns", plan.profile == "speaker"
+```
+
+For a marked conversation archive, pass the original question and
+`profile=plan.profile` to `db.context`. Counts and frequency questions
+use Evidence. Other dialogue questions use Speaker, which falls back to
+Evidence for ambiguous speakers. Leave `dialogue` off for unmarked
+archives to select Memory for general facts or Reasoning for other
+recognized questions. You can override any suggestion. Existing calls
+keep their behavior. See the [Cortex replay](docs/TRAINING.md#26-cortex-query-planning).
 
 ## 1. What Tephro Is & How It Works
 

@@ -33,7 +33,7 @@ from typing import Any, Callable, Iterable, Optional, Union
 
 from ._tephro import INSTRUCTIONS, Core
 
-__all__ = ["Memory", "Context", "INSTRUCTIONS", "ensure_model", "TephroError"]
+__all__ = ["Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "TephroError"]
 
 MODEL_REPO = "minishlab/potion-base-8M"
 MODEL_FILES = ("config.json", "tokenizer.json", "model.safetensors")
@@ -82,6 +82,57 @@ _REQUEST = re.compile(
     r"(?!(?:did|do|does|is|are|was|were|has|have|would|could|might|can|will|should|happened)\b)"
     r"([a-z]+(?: [a-z]+){0,3}?) (?:did|do|does|is|was|were|has|have|would|could|might|can|for|that|where)\b"
 )
+
+
+@dataclass(frozen=True)
+class QueryPlan:
+    """Cortex preview. Suggestions only, with no effect on existing profiles."""
+
+    answer_type: str
+    profile: str
+    target: Optional[str] = None
+
+
+def plan_question(question: str, *, dialogue: bool = False) -> QueryPlan:
+    """Suggest a retrieval profile for an English question without opening a vault.
+
+    Set dialogue=True only for archives marked with speaker and turn positions.
+    The original question should be passed to context unchanged.
+    """
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("question must be a non-empty string")
+    q = " ".join(question[:512].casefold().split()).rstrip("?.!")
+    match = _REQUEST.match(q)
+    target = match[1] if match else None
+    if q.startswith("how many "):
+        kind = "count"
+    elif q.startswith("how often "):
+        kind = "frequency"
+    elif q.startswith("how long "):
+        kind = "duration"
+    elif q.startswith(("when ", "what date ", "what year ", "what month ", "what day ")):
+        kind = "date"
+    elif q.startswith(("who ", "whom ", "with whom ")):
+        kind = "person"
+    elif q.startswith(("where ", "from where ", "to where ")):
+        kind = "location"
+    elif q.startswith(("why ", "for what reason ")):
+        kind = "reason"
+    elif q.startswith(("list ", "name all ", "what are ", "which are ")) or (
+        target and target.endswith("s") and not target.endswith(("ss", "us", "is"))
+    ):
+        kind = "list"
+    elif q.startswith(("is ", "did ", "are ", "was ", "can ", "has ", "do ", "does ", "would ", "could ")):
+        kind = "yes_no"
+    else:
+        kind = "fact"
+
+    # Counts and frequencies can require independent reports across speakers.
+    if dialogue:
+        profile = "evidence" if kind in {"count", "frequency"} else "speaker"
+    else:
+        profile = "memory" if kind == "fact" else "reasoning"
+    return QueryPlan(kind, profile, target)
 
 
 def _calendar(block: str) -> str:
