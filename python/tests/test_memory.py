@@ -53,6 +53,76 @@ def test_cortex_routes_without_altering_retrieval(mem):
     assert key in mem.context("trip", [("user", question)], profile=plan.profile).excerpts
 
 
+@pytest.mark.parametrize("phrase,window", [
+    ("February 2024", ("2024-02-01", "2024-02-29")),
+    ("29th February 2024", ("2024-02-29",) * 2),
+    ("May 3rd, 2024", ("2024-05-03",) * 2),
+    ("2024-11-02", ("2024-11-02",) * 2),
+    ("2023-02-29", None), ("February 30, 2024", None),
+    ("last March", None), ("2023", None), ("after June 2024", None),
+    ("as of June 2024", None), ("March or April 2024", None),
+    ("May 1–3, 2024", None), ("June 2023 and June 2024", None),
+])
+def test_cortex_calendar(phrase, window):
+    assert plan_question(f"What happened {phrase}?").date_window == window
+
+
+def test_cortex_soft_dates(mem):
+    def save(thread, date, place):
+        return mem.remember("Sam", f"Zanzibar trip to {place}.", created=date,
+                            about_turn=f"dialogue/{thread}/1")["id"]
+
+    jan = save("a", "2024-01-05", "Stone Town")
+    mar = save("b", "2024-03-05", "Nungwi")
+    future = save("c", "2025-03-05", "Paje")
+    question = "Which Zanzibar trip did Sam take in January 2024?"
+    msg = [("user", question)]
+    opts = dict(trace=True, as_of="2024-12-01", features={"dialogue_usage": 0, "semantic_search": 0})
+    ctx = mem.cortex_context("dated", iter(msg), **opts)
+    assert ctx.trace["profile"] == "speaker"
+    assert ctx.trace["date_window"] == ["2024-01-01", "2024-01-31"]
+    assert ctx.excerpts == [jan, mar] and future not in ctx.excerpts
+    assert "[2024-01-05] Sam: Zanzibar trip to Stone Town." in ctx.block
+    assert mem.cortex_context("one", msg, chunks=1, **opts).excerpts == [jan]
+    march = [("user", question.replace("January", "March"))]
+    assert mem.cortex_context("other", march, **opts).excerpts == [mar, jan]
+    missing = [("user", question.replace("January", "April"))]
+    assert set(mem.cortex_context("missing", missing, **opts).excerpts) == {jan, mar}
+    hidden = mem.call("context", conv="excluded", turns=[dict(role="user", text=question)],
+                      profile="speaker", date_window=ctx.trace["date_window"], exclude=[jan], **opts)
+    assert hidden["excerpts"] == [mar]
+    for flag in ["temporal_reasoning", "reranking"]:
+        opts["features"] = {"dialogue_usage": 0, "semantic_search": 0, flag: 0}
+        off = mem.cortex_context(flag, msg, **opts)
+        assert "date_window" not in off.trace
+        assert off.excerpts == mem.context(flag + "-base", msg, profile="speaker", **opts).excerpts
+        if flag == "temporal_reasoning":
+            assert "[2024-" not in off.block
+
+
+def test_cortex_source_dates_fit_whole_messages(mem):
+    bodies = {}
+    for i in range(35):
+        body = f"Zanzibar trip {i} " + "å" * 150
+        key = mem.remember("Sam", body, created="2024-01-05", about_turn=f"dialogue/trip/{i}",
+                           slot=dict(subject="trip", attribute=str(i), value="memo"))["id"]
+        bodies[key] = body
+    ctx = mem.cortex_context("small", [("user", "When did Sam take the Zanzibar trip?")],
+                             features={"compact_evidence": 1}, trace=True)
+    assert ctx.trace["answer_type"] == "date" and "date_window" not in ctx.trace
+    assert 0 < len(ctx.excerpts) < len(bodies) and len(ctx.block.encode()) <= 8500
+    assert ctx.block.splitlines()[1:] == [f"[2024-01-05] Sam: {bodies[k]}" for k in ctx.excerpts]
+
+
+def test_cortex_input_validation(mem):
+    for turns in [[], [("assistant", "Hello")]]:
+        with pytest.raises(ValueError):
+            mem.cortex_context("invalid", turns)
+    with pytest.raises(TephroError, match="date_window"):
+        mem.context("bad", [("user", "What happened?")], profile="speaker",
+                    date_window=("2024-01-02", "2024-01-01"))
+
+
 def test_completed_writes_precede_new_context(mem):
     for i in range(12):
         key = mem.remember(f"Topic {i}", f"Trip destination {i}", about_turn=f"dialogue/trip/{i}")["id"]

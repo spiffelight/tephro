@@ -91,6 +91,47 @@ class QueryPlan:
     answer_type: str
     profile: str
     target: Optional[str] = None
+    date_window: Optional[tuple[str, str]] = None
+
+
+_MONTH_NAMES = "january february march april may june july august september october november december".split()
+_NAMED_MONTH = re.compile(r"\b(?:" + "|".join(_MONTH_NAMES) + r")\b")
+_EXPLICIT_DATE = re.compile(
+    r"\b(?:(?P<iso>(?:19|20)\d\d-\d\d-\d\d)|"
+    r"(?:(?P<day>\d{1,2})(?:st|nd|rd|th)?\s+)?(?P<month>" + "|".join(_MONTH_NAMES) +
+    r")(?:\s+(?P<after>\d{1,2})(?:st|nd|rd|th)?)?,?\s+(?P<year>(?:19|20)\d\d))\b"
+)
+
+
+def _date_window(q: str) -> Optional[tuple[str, str]]:
+    """One explicit calendar date or month, never an inferred year or range."""
+    if not any(ch.isdigit() for ch in q):
+        return None
+    from calendar import monthrange
+    from datetime import date
+
+    match = _EXPLICIT_DATE.search(q)
+    if not match or len(re.findall(r"\b(?:19|20)\d\d\b", q)) != 1:
+        return None
+    if re.search(r"\b(before|after|between|since|until|as of|by|prior to|earlier than|later than)\b", q):
+        return None
+    if len(_NAMED_MONTH.findall(q)) > 1 or (not match["iso"] and re.search(r"\d(?:st|nd|rd|th)?\s*(?:[–—]|-|to |or |and )\s*\d", q)):
+        return None
+    try:
+        if match["iso"]:
+            day = date.fromisoformat(match["iso"])
+            return day.isoformat(), day.isoformat()
+        year = int(match["year"])
+        month = _MONTH_NAMES.index(match["month"]) + 1
+        if match["day"] and match["after"]:
+            return None
+        number = match["day"] or match["after"]
+        if number:
+            day = date(year, month, int(number))
+            return day.isoformat(), day.isoformat()
+        return date(year, month, 1).isoformat(), date(year, month, monthrange(year, month)[1]).isoformat()
+    except ValueError:
+        return None
 
 
 def plan_question(question: str, *, dialogue: bool = False) -> QueryPlan:
@@ -132,7 +173,7 @@ def plan_question(question: str, *, dialogue: bool = False) -> QueryPlan:
         profile = "evidence" if kind in {"count", "frequency"} else "speaker"
     else:
         profile = "memory" if kind == "fact" else "reasoning"
-    return QueryPlan(kind, profile, target)
+    return QueryPlan(kind, profile, target, _date_window(q))
 
 
 def _calendar(block: str) -> str:
@@ -315,6 +356,26 @@ class Memory:
     def __exit__(self, *exc) -> None:
         self.close()
 
+    def cortex_context(
+        self, conv: str, messages: Iterable[Any], *, as_of: Optional[str] = None,
+        context_since: Optional[str] = None, chunks: Optional[int] = None,
+        trace: bool = False, features: Optional[dict] = None,
+    ) -> Context:
+        """Plan and search a marked dialogue archive. Supply original UTC creation times on import."""
+        turns = _turns(messages)[-3:]
+        if not turns or turns[-1]["role"] != "user":
+            raise ValueError("cortex_context requires a final user question")
+        plan = plan_question(turns[-1]["text"], dialogue=True)
+        ctx = self.context(
+            conv, turns, profile=plan.profile, context_since=context_since,
+            as_of=as_of, chunks=chunks, trace=trace, features=features,
+            date_window=plan.date_window,
+            source_dates=plan.date_window is not None or plan.answer_type in ("date", "duration"),
+        )
+        if ctx.trace is not None:
+            ctx.trace.update(answer_type=plan.answer_type, profile=plan.profile)
+        return ctx
+
     # -- each turn ------------------------------------------------------------
     def context(
         self,
@@ -331,6 +392,9 @@ class Memory:
         trace: bool = False,
         profile: Optional[str] = None,
         features: Optional[dict] = None,
+        *,
+        date_window: Optional[tuple[str, str]] = None,
+        source_dates: bool = False,
     ) -> Context:
         """Search memory for the latest user message (with the turns before it as context).
         Returns a `Context` whose `.block` goes in the system prompt for this turn.
@@ -351,6 +415,8 @@ class Memory:
             context_since=context_since,
             facts=facts,
             chunks=chunks,
+            date_window=date_window,
+            source_dates=source_dates,
             neighbours=neighbours,
             bridge=bridge,
             trace=trace,

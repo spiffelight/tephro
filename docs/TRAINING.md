@@ -1945,3 +1945,42 @@ with four Rayon threads. Section 25 exclusions and limits apply. No
 reader or judge ran. Other archive types have functional tests only.
 Scratch scripts cval.py and cfresh.py under target/probes use the Lab
 checkout's ignored dataset, hash manifest and saved profile results.
+
+## 27. Cortex dated dialogue
+
+This exploratory replay restored UTC session dates on both sides.
+Section 26 used ingestion times, so its counts are not the baseline here.
+Both paths planned the original question and used the same profile.
+Only Cortex passed the window and requested source labels. The timed
+interval included planning and context retrieval. Order alternated by
+question with dialogue usage off and four Rayon threads.
+
+| Path | Hit at 1 | Hit at 10 | Hit at 50 | Complete at 50 | Median | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Profile only | 715 | 1284 | 1454 | 1310 | 0.703 ms | 0.988 ms |
+| Cortex | 726 | 1299 | 1461 | 1317 | 0.710 ms | 0.995 ms |
+
+Across 1,536 questions, a hit means at least one labeled turn appeared
+within the limit. Complete requires all resolved references. Section 25
+exclusions apply. No reader or judge ran. Latencies describe a single
+local replay on ten conversations. They do not predict large-vault latency.
+
+For 150 questions with an explicit date window, top-ten hits rose from
+115 to 130 with no losses. Eight complete sets were gained and one was
+lost. One first-place hit was lost. All 1,097 ordinary questions retained
+identical ordering. The other 289 received labels only. After inspecting
+misses, we excluded cutoff wording such as “as of” from month weighting.
+These results include that adjustment on the same data.
+
+The ranker needs a visible matching turn in the window. It examines up
+to 256 creation-index entries from the start of the window, limited to
+threads already in the candidate set. Busy months may exhaust that scan.
+A discussion date is an imperfect proxy for an event. Preserve original
+timestamps on import and use the explicit cutoff for historical views.
+
+To avoid separate indexing runs and manual ID checks, the ignored
+target/probes/ctimed.py reuses each archive for both paths and checks
+ordered message text, byte limits, unique IDs, dataset hash and case
+counts. Run it from the checkout with the Cortex Python environment and
+the section 26 local inputs. Pass target/probes/timed.json to rescore
+a saved run. Missing input was tested and failed loudly.

@@ -45,6 +45,32 @@ archives to select Memory for general facts or Reasoning for other
 recognized questions. You can override any suggestion. Existing calls
 keep their behavior. See the [Cortex replay](docs/TRAINING.md#26-cortex-query-planning).
 
+### Searching dated conversations
+
+Use `cortex_context` to plan and retrieve in one call. Import each turn
+with the speaker as its title, a unique position within its thread and
+its original UTC creation time. For example, with an open Memory named
+`db` and Sam configured as a speaker, try the following.
+
+```python
+db.remember("Sam", "I visited Uppsala yesterday.",
+            created="2024-06-08T10:00:00Z", about_turn="dialogue/trip/1")
+ctx = db.cortex_context("lookup", [("user", "Which towns did Sam visit in June 2024?")],
+                        trace=True)
+print(ctx.block)
+```
+
+Cortex gives extra weight to matches near a single ISO date or English
+month and year, with an optional day. Replies outside that period remain
+eligible. A prefix like `[2024-06-08]` tells you when someone wrote the
+message. The event itself may have happened earlier. Date and duration
+questions can also receive these labels without a date in the question.
+
+Pass `features={"temporal_reasoning": 0}` to disable date weighting and
+labels. Use `features={"reranking": 0}` to disable reranking while keeping
+labels. For a strict archive cutoff, use the `as_of` argument. See the
+[offline comparison](docs/TRAINING.md#27-cortex-dated-dialogue).
+
 ## 1. What Tephro Is & How It Works
 
 Most AI memory tools (**Mem0**, **Zep**, **Letta**) are full platforms: they ask you to run a vector or graph database, manage cloud API keys, and pay thousands of LLM calls to index conversations.

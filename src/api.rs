@@ -569,6 +569,13 @@ fn context(m: &mut Tephro, a: &Value, plan: &Plan) -> Result<Value> {
         let mut opts = resolve_opts(a, plan.retrieval);
         opts.conv = Some(conv.to_owned());
         opts.exclude = strs(&a["exclude"]);
+        let temporal = plan.retrieval.temporal_reasoning != Some(false);
+        let window = if temporal && plan.retrieval.reranking != Some(false) && !a["date_window"].is_null() {
+            let [lo, hi]: [chrono::NaiveDate; 2] = serde_json::from_value(a["date_window"].clone())
+                .context("date_window needs two ISO dates")?;
+            anyhow::ensure!(lo <= hi, "date_window ends before its start");
+            Some((lo, hi))
+        } else { None };
         let default_size = if plan.evidence { 50 } else { a["k"].as_u64().unwrap_or(8) };
         let limit = a["chunks"].as_u64().unwrap_or(default_size).min(50) as usize;
         let mut input = turns(a)?;
@@ -587,13 +594,19 @@ fn context(m: &mut Tephro, a: &Value, plan: &Plan) -> Result<Value> {
         } else { None };
         let stopped = plan.sufficiency && scores.as_ref().is_some_and(|s| !s.is_empty());
         let limit = if stopped { limit.min(10) } else { limit };
-        let (block, ids) = m.evidence_block(&ex.candidates, &opts, limit, if plan.evidence { breadth } else { limit }, speaker, plan.compact_evidence);
+        let selection = crate::memory::EvidenceSelection {
+            limit, breadth: if plan.evidence { breadth } else { limit },
+            speaker, compact: plan.compact_evidence, window,
+            source_dates: temporal && a["source_dates"] == true,
+        };
+        let (block, ids) = m.evidence_block(&ex.candidates, &opts, selection);
         let r = ex.recall;
         let mut result = json!({"block": block, "turn_id": r.turn_id, "status": r.status,
             "none_p": r.none_p, "items": [], "excerpts": ids});
         if a["trace"] == true {
             result["trace"] = ranked_trace(&ex.candidates, r.timing_us);
             if let Some(scores) = scores { result["trace"]["rank_scores"] = json!(scores); }
+            if let Some(span) = window { result["trace"]["date_window"] = json!(span); }
             if let Some(name) = speaker { result["trace"]["speaker"] = json!(name); }
             if plan.sufficiency { result["trace"]["stopped"] = json!(stopped); }
         }
