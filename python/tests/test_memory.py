@@ -114,6 +114,67 @@ def test_cortex_source_dates_fit_whole_messages(mem):
     assert ctx.block.splitlines()[1:] == [f"[2024-01-05] Sam: {bodies[k]}" for k in ctx.excerpts]
 
 
+@pytest.mark.parametrize("flag,question,distractor,answer", [
+    ("geography", "Has Sam traveled to Portugal?", "Portugal travel", "I flew into Lisbon."),
+    ("geography", "Does Sam live in Wisconsin?", "Wisconsin housing", "I moved to Green Bay."),
+    ("geography", "Where did Sam live near Zurich?", "Zurich apartment", "I grew up in Switzerland."),
+    ("concept_search", "Which sports does Sam play?", "Sports league", "I love playing tennis."),
+    ("commonsense", "How often does Sam rehearse?", "Rehearse orchestra", "Twice a week."),
+])
+def test_cortex_indirect_evidence(mem, flag, question, distractor, answer):
+    def save(i, body, date="2024-01-01"):
+        return mem.remember("Sam", body, created=date, about_turn=f"dialogue/{i}/1",
+                            slot=dict(subject="test", attribute=str(i), value="memo"))["id"]
+
+    for i in range(75):
+        save(i, f"{distractor} announcement number {i}")
+    key = save(80, answer)
+    future = save(81, answer + " More later.", "2026-01-01")
+    flags = dict(dialogue_usage=0, semantic_search=0, concept_search=0, geography=0,
+                 implicit_links=0, commonsense=0, multi_hop=0, expand_evidence=0)
+    args = dict(as_of="2024-12-01", chunks=50)
+    msg = [("user", question)]
+    plain = mem.cortex_context("plain", msg, features=flags, **args)
+    flags[flag] = 1
+    result = mem.cortex_context("clue", msg, features=flags, **args)
+    assert key not in plain.excerpts and key in result.excerpts
+    assert future not in result.excerpts
+    assert plain.excerpts[:10] == result.excerpts[:10]
+    assert len(result.excerpts) == 50 and len(result.block.encode()) <= 12000
+    profile = plan_question(question, dialogue=True).profile
+    hidden = mem.call("context", conv="hidden", turns=[dict(role="user", text=question)],
+                      profile=profile, features=flags, exclude=[key], **args)
+    assert {key, future}.isdisjoint(hidden["excerpts"])
+
+
+def test_cortex_implicit_links_require_visible_unambiguous_turns(mem):
+    def save(thread, pos, who, body, label):
+        return mem.remember(who, body, about_turn=f"dialogue/{thread}/{pos}",
+                            slot=dict(subject="test", attribute=str(label), value="memo"))["id"]
+
+    for i in range(80):
+        detail = "marimba" if i < 11 else "music"
+        save(i, 1, "Sam", f"Concert celebration {detail} number {i}", i)
+    anchor = save("trip", 1, "Nova", "I played the marimba for the folks at the neighborhood fundraiser last week.", 90)
+    answer = save("trip", 2, "Sam", "I enjoyed it.", 91)
+    flags = dict(semantic_search=0, dialogue_usage=0, multi_hop=0, expand_evidence=0,
+                 concept_search=0, geography=0, commonsense=0, implicit_links=1)
+    def lookup(**kwargs):
+        return mem.call("context", conv="test", profile="speaker", chunks=50, features=flags,
+                        turns=[dict(role="user", text="How was marimba concert celebration music?")],
+                        **kwargs)["excerpts"]
+    flags["implicit_links"] = 0
+    assert answer not in lookup()
+    flags["implicit_links"] = 1
+    assert answer in lookup()
+    assert answer not in lookup(exclude=[anchor])
+    save("trip", 2, "Sam", "It was wonderful.", 92)
+    flags["implicit_links"] = 0
+    base = lookup()
+    flags["implicit_links"] = 1
+    assert answer not in base and answer not in lookup()
+
+
 def test_cortex_entity_scope(mem):
     def save(who, i, body):
         return mem.remember(who, body, created="2024-06-02", about_turn=f"dialogue/trip/{i}",

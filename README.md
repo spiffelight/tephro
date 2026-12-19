@@ -88,6 +88,7 @@ fixed = db.cortex_context("lookup", messages, chunks=50)
 previous = db.cortex_context("lookup", messages, features={
     "evidence_rerank": 0, "discourse": 0, "associative": 0, "expand_evidence": 0,
     "entity_resolution": 0, "semantic_inference": 0, "evidence_diversity": 0, "fact_join": 0,
+    "concept_search": 0, "implicit_links": 0, "geography": 0, "commonsense": 0,
 })
 ```
 
@@ -104,9 +105,9 @@ count or frequency questions skip speaker-specific ranking and links.
 Ordinary `context` calls keep their defaults.
 ### Finding related facts
 
-Four switches default to 1 in `cortex_context`. Set individual values
+These switches default to 1 in `cortex_context`. Set individual values
 to 0 in `features` to disable them. To reproduce the adaptive behavior
-of 73c602c, disable these four and leave the other defaults unchanged.
+of 73c602c, disable these four and the four below.
 
 | Switch | Behavior |
 |---|---|
@@ -121,7 +122,27 @@ identities or conclusions. The trace reports `directed` when the planner
 identifies a subject and recipient, and `semantic_added` counts extra
 topic matches. The second vector search skips hash and slow encoders.
 Above 1,024 passage rows it examines at most 128 original candidates.
-See the [paired Cortex replay](docs/TRAINING.md#31-cortex-related-facts).
+### Indirect clues
+
+Cortex also checks a small English vocabulary for related concepts,
+places, and likely reply patterns. Disable these four switches to
+reproduce the behavior of 20cba61.
+
+| Switch | Example |
+|---|---|
+| `concept_search` | “sports” can retrieve “tennis”. |
+| `implicit_links` | A rare topic in one message can lead to “I enjoyed it” in the reply. |
+| `geography` | “Portugal” can retrieve “Lisbon”. A city can also suggest a region. |
+| `commonsense` | “How often” can retrieve “twice a week”. A message about last night can support a question about the previous day. |
+
+The keyword search checks up to eight extra candidates for inclusion
+within the existing result and byte limits on requests for 50 or more
+messages. The relative-date rule can also apply to shorter requests
+with fact joins enabled. The lookup covers selected US and world places.
+Place names can be ambiguous, and visiting a place does not prove
+residence. Check the original messages before drawing conclusions.
+
+See the [offline retrieval comparison](docs/TRAINING.md#32-cortex-indirect-clues).
 
 ## 1. What Tephro Is & How It Works
 

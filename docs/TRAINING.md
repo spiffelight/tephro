@@ -2176,3 +2176,76 @@ files stay in target/probes. Testing from a copy without the repository
 model still found a cached model. The regression test now checks the
 active backend. Use an explicit missing TEPHRO_MODEL path for the
 hash fallback test, in addition to testing normal model discovery.
+
+## 32. Cortex indirect clues
+
+Paired against 20cba61 using the section 30 procedure. The 1,536 questions
+cover ten conversations and 5,882 turns. We excluded 446 adversarial and
+four unlabeled questions and dropped two unresolved references. Each
+disabled ranking matched the saved baseline. Three isolated paired runs
+agreed on all ordered IDs and byte counts. We checked unique IDs, whole
+messages, source dates, and the 96-message and 12,000-byte ceilings.
+Time is measured at the Python context call and reported as the median
+of three per-run statistics. No reader, judge or paid API was used.
+
+We inspected misses and adjusted English rules on this same archive.
+This is a development result. It cannot establish performance on unseen
+conversations or the accuracy of generated answers.
+
+| Mode | Hit@10 | Hit@50 | Complete@50 | Any in block | Complete in block | Median | p95 | Mean bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 20cba61 | 1323 | 1473 | 1336 | 1484 | 1357 | 0.849 ms | 1.206 ms | 11009 |
+| Indirect clues | 1324 | 1497 | 1352 | 1507 | 1373 | 0.872 ms | 1.220 ms | 11008 |
+
+Both had 729 first-result hits. At 50, 24 questions gained hits and
+none lost hits. Complete at 50 gained 21 and lost five. Full-context
+coverage reached 98.11%, one question above the 1,506 minimum for 98%.
+There were 23 gains and zero losses for any evidence. Complete evidence
+reached 89.39% with 20 gains and four losses (questions 11, 42, 939 and
+1293 in the zero-based replay). There were 29 misses and 134 partial
+matches. The 762 cases returning over 50 messages in the new mode went
+from 0.876 to 0.902 ms median on those same queries. The other 774 went
+from 0.833 to 0.861 ms.
+
+| Category | Questions | Any before → after | Complete before → after |
+|---|---:|---:|---:|
+| Multi-hop | 282 | 273 → 278 | 175 → 175 |
+| Temporal | 321 | 311 → 315 | 301 → 305 |
+| Open domain | 92 | 75 → 82 | 58 → 64 |
+| Single hop | 841 | 825 → 832 | 823 → 829 |
+
+### Component checks
+
+| Enabled over 20cba61 | Any | Complete |
+|---|---:|---:|
+| Concepts alone | 1487 | 1360 |
+| Implicit links alone | 1486 | 1359 |
+| Geography alone | 1489 | 1363 |
+| Concepts, geography and commonsense | 1503 | 1374 |
+| All four | 1507 | 1373 |
+
+The last comparison trades one complete set for four more hits. The
+first broad expansion lost seven previous hits. Limiting weak pronoun
+links and keeping fewer hints on predictions and directed questions
+reduced displacement. The existing lexical index provides postings.
+Queries inspect up to 512 characters, with a 1,200-posting collection
+limit plus bounded checks for shared speakers and nearby replies.
+Only original source messages are returned. No additional model,
+persistent index or network lookup is required at runtime.
+
+The US place hints use selected city/state pairs from
+[Plotly's US cities data](https://github.com/plotly/datasets/blob/master/us-cities-top-1k.csv).
+We selected unambiguous ASCII names within that table by population
+(100,000 or the largest two available per state), then added a few
+common names and manually supplied international examples. This is a
+partial set of associations. Names can refer to multiple locations.
+
+### Verification notes
+
+We reused saved run45 rankings for diagnostics, compared six modes
+per archive load, and kept timed run55 repeats separate. The scratch
+comparison rejected a deliberately empty repeat. The two embedding
+backends sometimes found a pronoun reply via ordinary retrieval, so
+we checked its baseline rank on both with a small scratch fixture before
+running all tests. The final regression isolates an indirect reply
+outside the ordinary selection and checks hidden and ambiguous anchors.
