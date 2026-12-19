@@ -280,6 +280,10 @@ struct Plan {
     associative: bool,
     expand_evidence: bool,
     expand_uncertain: bool,
+    entity_resolution: bool,
+    semantic_inference: bool,
+    evidence_diversity: bool,
+    fact_join: bool,
     skip_dialogue_usage: bool,
     learned_rank: bool,
     sufficiency: bool,
@@ -361,6 +365,10 @@ impl Plan {
                     "associative" => plan.associative = on,
                     "expand_evidence" => plan.expand_evidence = on,
                     "expand_uncertain" => plan.expand_uncertain = on,
+                    "entity_resolution" => plan.entity_resolution = on,
+                    "semantic_inference" => plan.semantic_inference = on,
+                    "evidence_diversity" => plan.evidence_diversity = on,
+                    "fact_join" => plan.fact_join = on,
                     "compact_evidence" => plan.compact_evidence = on,
                     "mixed_evidence" => plan.evidence = on,
                     "dialogue_usage" => plan.skip_dialogue_usage = !on,
@@ -590,10 +598,12 @@ fn context(m: &mut Tephro, a: &Value, plan: &Plan) -> Result<Value> {
         } else { None };
         let default_size = if plan.evidence { 50 } else { a["k"].as_u64().unwrap_or(8) };
         let mut input = turns(a)?;
-        let speaker = if plan.speaker && plan.evidence && plan.retrieval.reranking != Some(false) {
+        let resolved = if plan.speaker && plan.evidence && plan.retrieval.reranking != Some(false) {
             anyhow::ensure!(!plan.learned_rank, "speaker context does not use learned_rank");
-            input.last_mut().and_then(|t| m.speaker_topic(&mut t.text))
+            input.last_mut().and_then(|t| m.speaker_topic(&mut t.text, plan.entity_resolution.then_some(&opts)))
         } else { None };
+        let speaker = resolved.map(|p| p.0);
+        let directed = resolved.is_some_and(|p| p.1);
         let breadth = if input.last().is_some_and(|t| {
             let q = t.text.to_ascii_lowercase();
             ["what are ", "what were ", "which places ", "how many ", "list "].iter().any(|s| q.trim_start().starts_with(s))
@@ -617,6 +627,11 @@ fn context(m: &mut Tephro, a: &Value, plan: &Plan) -> Result<Value> {
         } else { None };
         let selection = crate::memory::EvidenceSelection {
             bridge_query,
+            directed,
+            topic: input.last().map_or("", |t| t.text.as_str()),
+            semantic_inference: plan.semantic_inference && plan.retrieval.semantic_search != Some(false),
+            evidence_diversity: plan.evidence_diversity && plan.retrieval.reranking != Some(false),
+            fact_join: plan.fact_join && speaker.is_some(),
             evidence_rerank: plan.evidence_rerank && speaker.is_some(),
             discourse: plan.discourse && speaker.is_some(),
             associative: plan.associative,
@@ -624,13 +639,15 @@ fn context(m: &mut Tephro, a: &Value, plan: &Plan) -> Result<Value> {
             speaker, compact: plan.compact_evidence, window,
             source_dates: temporal && a["source_dates"] == true,
         };
-        let (block, ids, bridges) = m.evidence_block(&ex.candidates, &opts, selection);
+        let (block, ids, bridges, semantic_added) = m.evidence_block(&ex.candidates, &opts, selection);
         let r = ex.recall;
         let mut result = json!({"block": block, "turn_id": r.turn_id, "status": r.status,
             "none_p": r.none_p, "items": [], "excerpts": ids});
         if a["trace"] == true {
             result["trace"] = ranked_trace(&ex.candidates, r.timing_us);
             if let Some(scores) = scores { result["trace"]["rank_scores"] = json!(scores); }
+            if plan.semantic_inference { result["trace"]["semantic_added"] = json!(semantic_added); }
+            if directed { result["trace"]["directed"] = json!(true); }
             if expanded { result["trace"]["evidence_limit"] = json!(limit); }
             if plan.multi_hop { result["trace"]["bridge_count"] = json!(bridges); }
             if let Some(span) = window { result["trace"]["date_window"] = json!(span); }

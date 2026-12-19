@@ -87,6 +87,7 @@ print(ctx.trace["bridge_count"])
 fixed = db.cortex_context("lookup", messages, chunks=50)
 previous = db.cortex_context("lookup", messages, features={
     "evidence_rerank": 0, "discourse": 0, "associative": 0, "expand_evidence": 0,
+    "entity_resolution": 0, "semantic_inference": 0, "evidence_diversity": 0, "fact_join": 0,
 })
 ```
 
@@ -101,7 +102,26 @@ to 0 to disable the score-based trigger alone. The trace reports
 `multi_hop=0` disables both kinds of links. Ambiguous speakers and
 count or frequency questions skip speaker-specific ranking and links.
 Ordinary `context` calls keep their defaults.
-See the [paired Cortex replay](docs/TRAINING.md#30-cortex-adaptive-evidence).
+### Finding related facts
+
+Four switches default to 1 in `cortex_context`. Set individual values
+to 0 in `features` to disable them. To reproduce the adaptive behavior
+of 73c602c, disable these four and leave the other defaults unchanged.
+
+| Switch | Behavior |
+|---|---|
+| `entity_resolution` | Recognize explicit self-introductions like “Call me Kit.” and distinguish “What did A recommend to B?” from “What did A and B do?” |
+| `evidence_diversity` | Give the other participant more weight in directed exchanges. Suppress repeated statements of at least 32 bytes with matching speaker, thread and creation timestamp. |
+| `fact_join` | Use nearby reason and time cues, match relative dates to message dates, and look for abbreviated greetings on nickname questions. |
+| `semantic_inference` | On expanded speaker searches, use the existing fast embedding model to search for the topic without the question wording. Include up to eight additional matches after position 50. |
+
+Names and dates are English-language heuristics. Verify the source
+messages before treating a match as fact. The search stores no inferred
+identities or conclusions. The trace reports `directed` when the planner
+identifies a subject and recipient, and `semantic_added` counts extra
+topic matches. The second vector search skips hash and slow encoders.
+Above 1,024 passage rows it examines at most 128 original candidates.
+See the [paired Cortex replay](docs/TRAINING.md#31-cortex-related-facts).
 
 ## 1. What Tephro Is & How It Works
 

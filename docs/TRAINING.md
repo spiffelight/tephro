@@ -2115,3 +2115,64 @@ then timed only paired runs in isolation. Separate ignored run32 files
 let us verify all ordered lists without reindexing. The scratch timing
 check rejected an intentionally empty repeat. Generated results stay
 under target/probes and are excluded from Git.
+
+## 31. Cortex related facts
+
+Three paired offline runs against 73c602c used the same archive, model,
+exclusions and timing procedure as section 30. Each baseline list matched
+the saved run32 result. All three repeats agreed on ordered IDs and byte
+counts. Checked dates, complete rendered messages, unique IDs, and the
+96-message and 12,000-byte caps. Development and measurement reused the
+same 1,536 questions. This is exploratory evidence retrieval only.
+
+| Mode | Hit@1 | Hit@10 | Hit@50 | Complete@50 | Any in block | Complete in block | Median | p95 | Mean bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 73c602c | 726 | 1311 | 1466 | 1327 | 1478 | 1346 | 0.799 ms | 1.114 ms | 10961 |
+| Related facts | 729 | 1323 | 1473 | 1336 | 1484 | 1357 | 0.819 ms | 1.138 ms | 11009 |
+
+At ten, 14 questions gained a hit and two lost one. At 50 the seven
+new hits and nine new complete sets came without losses. In the full
+block seven gained a hit and one lost it. Twelve gained complete evidence
+and one lost it. The lost match for the May 25 question about Nate and
+Joanna previously ranked 78th. There were 52 misses and 127 partial
+sets. A 98% threshold needs 22 more hits or 149 more complete sets.
+
+| Question type | N | Any before → after | Complete before → after |
+|---|---:|---:|---:|
+| Multi-hop | 282 | 273 → 273 | 170 → 175 |
+| Temporal | 321 | 308 → 311 | 298 → 301 |
+| Open domain | 92 | 74 → 75 | 57 → 58 |
+| Single hop | 841 | 823 → 825 | 821 → 823 |
+
+The 759 queries returning over 50 messages in the new mode went from
+0.803 to 0.843 ms median on the same questions. The remaining 777
+went from 0.794 to 0.805 ms. Forcing expansion on all directed
+questions increased mean bytes to 11092 without additional hits or
+complete sets, so the adaptive trigger stayed unchanged.
+
+### Component replay
+
+| Enabled in addition to the prior defaults | Hit@10 | Any | Complete |
+|---|---:|---:|---:|
+| Entity resolution | 1321 | 1479 | 1349 |
+| Entity resolution and diversity | 1319 | 1480 | 1350 |
+| Both plus fact joins | 1323 | 1484 | 1354 |
+| Both plus semantic inference | 1319 | 1480 | 1353 |
+| All four | 1323 | 1484 | 1357 |
+
+Diversity recovered evidence at the expense of two top-ten hits versus
+entity resolution alone. Fact joins retrieved a shortened greeting and
+three relative-date matches at position two. The topic vector pass
+improved completeness by three sets. These are conditional comparisons.
+The reasoning step ranks original sources and does not generate answers.
+There were no reader or judge calls.
+
+### Verification notes
+
+Reused the archived baseline and ran six configurations per index load
+for attribution. Timing used separate paired runs in isolation. The
+scratch comparison rejected an empty repeat. Generated run45 and ab45
+files stay in target/probes. Testing from a copy without the repository
+model still found a cached model. The regression test now checks the
+active backend. Use an explicit missing TEPHRO_MODEL path for the
+hash fallback test, in addition to testing normal model discovery.

@@ -114,6 +114,96 @@ def test_cortex_source_dates_fit_whole_messages(mem):
     assert ctx.block.splitlines()[1:] == [f"[2024-01-05] Sam: {bodies[k]}" for k in ctx.excerpts]
 
 
+def test_cortex_entity_scope(mem):
+    def save(who, i, body):
+        return mem.remember(who, body, created="2024-06-02", about_turn=f"dialogue/trip/{i}",
+                            slot=dict(subject="test", attribute=str(i), value="memo"))["id"]
+
+    alias = save("Nova", 1, "You can call me Star.")
+    save("Nova", 2, "I rode the train to Porto.")
+    save("Sam", 3, "Hey No, how was the ride?")
+    flags = dict(dialogue_usage=0, semantic_search=0)
+    msg = [("user", "Where did Star travel?")]
+
+    def lookup(question, **extra):
+        return mem.cortex_context("test", question, trace=True, features=dict(flags, **extra)).trace
+
+    assert lookup(msg)["speaker"] == "Nova"
+    assert "speaker" not in lookup(msg, entity_resolution=0)
+    for limits in [dict(exclude=[alias]), dict(as_of="2024-01-01"), dict(context_since="2024-06-01")]:
+        result = mem.call("context", conv="hidden", turns=[dict(role="user", text=msg[0][1])],
+                          profile="speaker", trace=True, features=dict(flags, entity_resolution=1), **limits)
+        assert "speaker" not in result["trace"]
+    save("Sam", 4, "My nickname is Star!")
+    assert "speaker" not in lookup(msg)
+    assert "speaker" not in lookup([("user", "What did Sam and Nova do?")])
+    directed = lookup([("user", "What did Nova recommend to Sam?")])
+    assert directed["speaker"] == "Nova" and directed["directed"]
+
+
+def test_cortex_join_sources(mem):
+    def save(i, body, created="2024-03-20"):
+        return mem.remember("Sam", body, created=created, about_turn=f"dialogue/{i}/1",
+                            slot=dict(subject="test", attribute=str(i), value="memo"))["id"]
+
+    for i in range(30):
+        save(i, f"Spring activity calendar for the club number {i}")
+    relative = save(30, "Yesterday I rode the ferry.", "2024-03-21")
+    unrelated = save(31, "Yesterday I bought flowers.", "2024-05-01")
+    greeting = save(32, "Hey Nov, I arrived safely.")
+    flags = dict(dialogue_usage=0, semantic_search=0)
+    question = [("user", "What spring activity did Sam do on March 20, 2024?")]
+    ctx = mem.cortex_context("date", question, features=flags, chunks=4)
+    assert relative in ctx.excerpts and unrelated not in ctx.excerpts
+    assert "[2024-03-21] Sam: Yesterday" in ctx.block
+    for flag in ["temporal_reasoning", "fact_join"]:
+        off = mem.cortex_context(flag, question, features=dict(flags, **{flag: 0}), chunks=4)
+        assert relative not in off.excerpts
+    query = [("user", "What nickname does Sam use for Nova in the activity calendar?")]
+    nick = mem.cortex_context("greeting", query, features=flags, chunks=4)
+    assert greeting in nick.excerpts
+
+
+def test_cortex_diversity_keeps_distinct_sources(mem):
+    body = "The community garden needs six new planters."
+    ids = []
+    for i, (name, thread) in enumerate([("Sam", "a"), ("Sam", "a"), ("Sam", "b"), ("Nova", "a")]):
+        ids.append(mem.remember(name, body, created="2024-04-04", about_turn=f"dialogue/{thread}/{i}",
+                                slot=dict(subject="test", attribute=str(i), value="memo"))["id"])
+    query = [("user", "What does Sam need for the community garden?")]
+    flags = dict(dialogue_usage=0, semantic_search=0)
+    result = mem.cortex_context("diverse", query, features=flags)
+    plain = mem.cortex_context("plain", query, features=dict(flags, evidence_diversity=0))
+    assert set(plain.excerpts) == set(ids)
+    assert len(result.excerpts) == 3 and set(ids[2:]) <= set(result.excerpts)
+
+
+def test_cortex_topic_expansion(mem):
+    verbs = ["love", "hate", "practice", "avoid", "teach"]
+    genres = ["jazz", "classical", "rock", "folk", "country", "pop", "guitar"]
+    events = ["concerts", "festivals", "lessons", "theater", "music", "shows"]
+    days = ["Monday", "Tuesday", "Wednesday", "Friday"]
+    for i in range(110):
+        body = (f"I {verbs[i % 5]} {genres[i % 7]} {events[i % 6]} "
+                f"on {days[i % 4]} in the city {i}.")
+        mem.remember("Sam", body, about_turn=f"dialogue/{i}/1",
+                     slot=dict(subject="test", attribute=str(i), value="memo"))
+    flags = dict(dialogue_usage=0, expand_evidence=1)
+    query = [("user", "Which weekend plans did Sam have for music?")]
+    wide = mem.cortex_context("wide", query, features=flags, trace=True)
+    old = mem.cortex_context("old", query, features=dict(flags, semantic_inference=0))
+    assert old.excerpts[:50] == wide.excerpts[:50]
+    backend = mem.call("stats", trace=True)["embedder"]
+    assert 0 <= wide.trace["semantic_added"] <= 8
+    if backend.startswith("hash-"):
+        assert wide.trace["semantic_added"] == 0
+    elif MODEL.exists():
+        assert wide.trace["semantic_added"] > 0
+    for options in [dict(semantic_search=0), dict(expand_evidence=0)]:
+        off = mem.cortex_context("off", query, features={**flags, **options}, trace=True)
+        assert off.trace["semantic_added"] == 0
+
+
 def test_cortex_exchange_order(mem):
     def save(i, body, title="Sam", position=None):
         return mem.remember(title, body, about_turn=position or f"dialogue/{i}/1",
