@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tephro import Context, Memory, TephroError, plan_question
+from tephro import Context, DialogueTurn, Memory, TephroError, plan_question
 
 MODEL = Path(__file__).resolve().parents[2] / "models" / "potion-base-8M"
 
@@ -309,6 +309,52 @@ def test_cortex_conversation_ranking(mem, kind):
         assert ranked[0] == lookup(0, 1)[0] == lead
     else:
         assert ranked[0] == lookup(1, 0)[0] == lead
+
+
+def test_compile_thread_keeps_source_order_and_visibility():
+    ctx = Context("unchanged", "t", "ok", 0, excerpts=["a", "b", "c"])
+    turns = {
+        "a": DialogueTurn("a", 1, "Lee", "Any news?"),
+        "b": DialogueTurn("b", 2, "Pat", "At the observatory."),
+        "c": DialogueTurn("b", 1, "Lee", "Where is the telescope?"),
+        "hidden": DialogueTurn("c", 1, "Pat", "Telescope at the observatory."),
+    }
+    ev = ctx.compile_evidence("Where is the telescope?", turns,
+                              choices=["observatory", "park"], single_thread=True)
+    assert ev.ids == ("c", "b")
+    assert ev.text == "Lee: Where is the telescope?\nPat: At the observatory."
+    assert ctx.block == "unchanged" and ctx.excerpts == ["a", "b", "c"]
+    with pytest.raises(KeyError):
+        ctx.compile_evidence("Where?", {})
+    with pytest.raises(ValueError):
+        ctx.compile_evidence("Where?", turns, limit=0)
+
+
+def test_compile_links_reply_and_resolves_calendar():
+    from datetime import date
+
+    ctx = Context("", "t", "ok", 0, excerpts=["a", "b", "c", "d"])
+    turns = {
+        "a": DialogueTurn("x", 4, "Sam", "When did you travel?"),
+        "b": DialogueTurn("y", 5, "Kim", "I was out."),
+        "c": DialogueTurn("x", 5, "Pat", "Yesterday, two weeks after the storm.", date(2024, 3, 1)),
+        "d": DialogueTurn("z", 1, "Pat", "Last month and 2 weeks ago.", date(2024, 1, 1)),
+    }
+    ev = ctx.compile_evidence("When did Pat travel?", turns, limit=2)
+    assert ev.ids == ("a", "c")
+    assert "Yesterday (29 February 2024)" in ev.text
+    full = ctx.compile_evidence("When did Pat travel?", turns)
+    assert "Last month (December 2023) and 2 weeks ago (18 December 2023)" in full.text
+    assert "February" not in ctx.compile_evidence("Who went?", turns).text
+
+
+def test_compile_empty_and_duplicate_turns():
+    ctx = Context("", "t", "ok", 0)
+    assert ctx.compile_evidence("What?", {}).ids == ()
+    ctx.excerpts = ["a", "b", "c"]
+    turns = {k: DialogueTurn("x", i, name, "Yes.") for i, (k, name) in
+             enumerate(zip(ctx.excerpts, ["Sam", "Sam", "Pat"]))}
+    assert ctx.compile_evidence("What?", turns).ids == ("a", "c")
 
 
 def test_cortex_exchange_order(mem):

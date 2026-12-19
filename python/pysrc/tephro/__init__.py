@@ -22,6 +22,8 @@ what you send to your own LLM.
 from __future__ import annotations
 
 import json
+from datetime import date, timedelta
+from collections import Counter
 import os
 import re
 import sys
@@ -29,11 +31,11 @@ import threading
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Union
+from typing import Any, Callable, Iterable, Mapping, Optional, Union
 
 from ._tephro import INSTRUCTIONS, Core
 
-__all__ = ["Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "TephroError"]
+__all__ = ["DialogueTurn", "Evidence", "Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "TephroError"]
 
 MODEL_REPO = "minishlab/potion-base-8M"
 MODEL_FILES = ("config.json", "tokenizer.json", "model.safetensors")
@@ -108,7 +110,6 @@ def _date_window(q: str) -> Optional[tuple[str, str]]:
     if not any(ch.isdigit() for ch in q):
         return None
     from calendar import monthrange
-    from datetime import date
 
     match = _EXPLICIT_DATE.search(q)
     if not match or len(re.findall(r"\b(?:19|20)\d\d\b", q)) != 1:
@@ -178,7 +179,6 @@ def plan_question(question: str, *, dialogue: bool = False) -> QueryPlan:
 
 def _calendar(block: str) -> str:
     """A bounded lookup for relative dates, independent of the host clock."""
-    from datetime import date, timedelta
     days = {}
     for match in _STAMP.finditer(block, 0, min(len(block), 24000)):
         stamp = match[1]
@@ -225,6 +225,69 @@ def _answer_guide(question: str, block: str, temporal: bool = True) -> str:
             "Include all relevant items for a list.")
 
 
+@dataclass(frozen=True)
+class DialogueTurn:
+    """Original message metadata keyed by the ID returned by remember()."""
+
+    thread: str
+    position: int
+    speaker: str
+    text: str
+    day: Optional[date] = None
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """IDs in reader order and evidence text with optional calendar hints."""
+
+    ids: tuple
+    text: str
+
+
+_FILLER = frozenset("""
+the this that there these those what where when which why how who whom whose
+about does did are was were have has had could should would might will can
+from and for with into his her him you your they their she them its man woman
+conversation speakers speaker say says think most likely probably according
+""".split())
+_TOKEN = re.compile(r"[^\W_]+")
+_RELATIVE = re.compile(r"\b(yesterday|today|tomorrow|last night|last month|last year|(\d{1,3}) (days?|weeks?) ago)\b", re.I)
+
+
+def _clues(text):
+    return {w for w in _TOKEN.findall(text[:512].casefold())
+            if (len(w) > 2 or w.isdecimal()) and w not in _FILLER}
+
+
+def _dated(turn):
+    day = turn.day
+    if day is None:
+        return turn.text
+
+    def anchor(m):
+        label = m[0].lower()
+        try:
+            if label == "last month":
+                prev = day.replace(day=1) - timedelta(days=1)
+                stamp = f"{_MONTH_NAMES[prev.month - 1].title()} {prev.year}"
+            elif label == "last year":
+                if day.year == 1:
+                    return m[0]
+                stamp = str(day.year - 1)
+            else:
+                if m[2]:
+                    delta = -int(m[2]) * (7 if m[3].lower().startswith("week") else 1)
+                else:
+                    delta = {"yesterday": -1, "last night": -1, "today": 0, "tomorrow": 1}[label]
+                event = day + timedelta(days=delta)
+                stamp = f"{event.day} {_MONTH_NAMES[event.month - 1].title()} {event.year}"
+        except OverflowError:
+            return m[0]
+        return f"{m[0]} ({stamp})"
+
+    return _RELATIVE.sub(anchor, turn.text, count=4)
+
+
 @dataclass
 class Context:
     """What `Memory.context` found for one turn."""
@@ -242,6 +305,81 @@ class Context:
 
     def __str__(self) -> str:
         return self.block
+
+    def compile_evidence(self, question: str, sources: Mapping[str, DialogueTurn], *,
+                         choices: Iterable[str] = (), single_thread: bool = False,
+                         limit: int = 5) -> Evidence:
+        """Compile only visible IDs using caller-supplied original turns.
+
+        Use single_thread for self-contained conversations. Otherwise link
+        reports and replies across sessions. Calendar annotations are hints.
+        """
+        if not 1 <= limit <= 24:
+            raise ValueError("limit must be between 1 and 24")
+        keys = self.excerpts[:max(12, limit)]
+        if not keys:
+            return Evidence((), "")
+        turns = [sources[k] for k in keys]
+        topic = _clues(question)
+        alternatives = _clues(" ".join(choices)) - topic
+        query = topic | alternatives
+        calendar = False
+        if single_thread:
+            # Combine independent question and choice clues across speakers.
+            groups = {}
+            coverage = {}
+            for i, t in enumerate(turns):
+                groups.setdefault(t.thread, []).append(i)
+                words = query.intersection(_TOKEN.findall(t.text[:512].casefold()))
+                coverage.setdefault(t.thread, set()).update(words)
+            freq = Counter(w for terms in coverage.values() for w in terms)
+
+            def score(g):
+                words = coverage[g]
+                support = sum((3 if w in topic else 2) / (1 + freq[w]) for w in sorted(words))
+                bridge = bool(words & topic and words & alternatives)
+                # Additional choices create more chances for accidental overlap.
+                prior = (15 if alternatives else 9) / (3 + groups[g][0])
+                return prior + support + 0.6 * bridge
+
+            selected = sorted(groups[max(groups, key=score)][:limit], key=lambda i: turns[i].position)
+        else:
+            plan = plan_question(question, dialogue=True)
+            calendar = bool(plan.date_window or plan.answer_type in ("date", "duration"))
+            # Reserve just the final slot for a complementary fact or reply.
+            selected = []
+            seen = set()
+            candidates = []
+            for i, t in enumerate(turns):
+                identity = (t.thread, t.speaker, t.text.strip())
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                if len(selected) < max(1, limit - 1):
+                    selected.append(i)
+                else:
+                    candidates.append(i)
+            if candidates and len(selected) < limit:
+                lead = turns[0]
+
+                def relevance(i):
+                    t = turns[i]
+                    matches = query.intersection(_TOKEN.findall(t.text[:512].casefold()))
+                    reply = ("?" in lead.text and t.thread == lead.thread
+                             and t.position == lead.position + 1 and t.speaker != lead.speaker)
+                    return 9 / (3 + i) + .22 * len(matches) + .85 * reply
+
+                selected.append(max(candidates, key=relevance))
+
+        lines = []
+        for i in selected:
+            t = turns[i]
+            prefix = ""
+            if calendar and t.day:
+                month = _MONTH_NAMES[t.day.month - 1].title()
+                prefix = f"[Message dated {t.day.day} {month} {t.day.year}] "
+            lines.append(f"{prefix}{t.speaker}: {_dated(t) if calendar else t.text}")
+        return Evidence(tuple(keys[i] for i in selected), "\n".join(lines))
 
     def answer_prompt(self, question: str, *, allow_guess: bool = False) -> str:
         """Build a single English QA prompt locally. Send as user content to your reader."""

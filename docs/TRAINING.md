@@ -2429,3 +2429,106 @@ each sequential build check preserve failures and avoid repeating builds
 to recover truncated output. Local exports are in the ignored directory
 `target/probes/consensus/` as `dream-63-scores.csv` and
 `locomo-63-scores.csv`. No paid calls were made.
+
+## 35. Evidence compiler
+
+The optional Python `Context.compile_evidence` step uses an application
+mapping of original turns by returned ID. Building this mapping at import
+is outside search timings. No model or persistent index was added. The
+first 12 visible messages supply the default candidates. The compiler
+looks for query terms in each message's first 512 characters.
+
+* Single-thread selection weighs words by their frequency across candidate
+  conversations. A conversation that matches both the question and one
+  or more choices gets extra weight. We keep a stronger prior on the
+  retrieval order when choices expand the search vocabulary.
+* Cross-session selection keeps the leading four distinct turns. It uses
+  query overlap, rank and adjacency to a leading question to pick the
+  fifth. Date questions receive English calendar annotations anchored to
+  the message day. These preserve the relative expression for inspection.
+
+### Design and verification
+
+An initial 24-message version reconsidered every slot except the first.
+It improved LoCoMo exact answers to 378 but reduced evidence hits in the
+first five messages to 1,195. We tried different ranking weights and
+shortlists on these data and reduced how much of the order can change.
+The following results are development comparisons, not held-out estimates.
+
+We repeated section 34's paired retrieval with both ranking flags disabled
+and no compilation for the frozen control. The control matched every
+saved first conversation on DREAM and every ordered LoCoMo ID from
+`cortex-milestone-44f6c7b`. Nine DREAM control lists differed lower down
+from the saved lists and three paired lists differed in membership.
+Timings below include the new Python compilation on the candidate side.
+They exclude the local Qwen3.5-2B Q4_K_M reader. Reader settings, answer
+limits and scoring stayed fixed. Identical inputs reused local predictions.
+
+### DREAM
+
+All 2,041 questions in each condition. Q retrieves using the question,
+Q+ includes all three answer choices. The winning thread identifies the
+complete dialogue passed to the reader as in section 33. One turn used the
+speaker fallback. No skipped questions or invalid answers.
+
+| Dialogues | Query | Frozen | Ranking only (7bc4391) | Compiler | Correct source first, frozen → compiler | Median ms | p95 ms |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 9 | Q | 64.33% | 64.92% | 65.31% | 1210 → 1258 | .300 → .414 | .529 → .689 |
+| 9 | Q+ | 75.94% | 77.17% | 77.51% | 1747 → 1808 | .456 → .587 | .782 → .970 |
+| 99 | Q | 56.49% | 57.42% | 58.60% | 845 → 902 | .689 → .835 | .970 → 1.146 |
+| 99 | Q+ | 71.09% | 72.27% | 72.56% | 1442 → 1541 | 1.054 → 1.221 | 1.562 → 1.764 |
+| 1287 | Q | 50.66% | 50.56% | 50.76% | 537 → 565 | 1.128 → 1.242 | 1.519 → 1.673 |
+| 1287 | Q+ | 62.57% | 65.85% | 65.26% | 1026 → 1173 | 1.549 → 1.693 | 2.234 → 2.390 |
+
+The largest choice-assisted condition gained 144 and lost 89 answers
+against frozen. Against the previous ranking it gained 17 and lost 29.
+For that workload the prior ranking remains a good default. The largest
+question-only comparison gained 50 and lost 48 against frozen. The
+two-answer margin offers little evidence of a reliable improvement.
+
+### LoCoMo
+
+The same 1,536 questions and five-message limit as section 34.
+We excluded 446 adversarial and four unlabeled questions and dropped
+two unresolved evidence references. The full block contained at least
+one labeled message for 1,507 questions in both modes.
+
+| Measure | Frozen | Ranking only | Compiler |
+|---|---:|---:|---:|
+| Any evidence at 5 | 1213 | 1211 | 1224 |
+| All evidence at 5 | 1007 | 1007 | 1019 |
+| Exact answers | 338 (22.01%) | 337 (21.94%) | 376 (24.48%) |
+| Mean token F1 | 43.945% | 44.058% | 48.687% |
+| Exact temporal answers | 19/321 | 19/321 | 55/321 |
+
+Of 57 exact gains and 19 losses against frozen, temporal questions
+accounted for 40 gains and four losses. Multi-hop went from 21 to 22,
+open-domain from 10 to 9 and single-hop from 288 to 290. Two compiled
+answers and one frozen answer hit the token limit. No empty predictions.
+Exact match still penalizes equivalent wording. No semantic judge
+or paid service was used. The first prototype had two more exact
+answers but worse F1 (46.019%) and fewer evidence hits at five.
+
+Across three alternating paired repeats, median search time increased
+from 1.008 to 1.144 ms and p95 from 1.461 to 1.641 ms. Local reader
+generation took hundreds of milliseconds. Median recorded LoCoMo reader
+time was 376 ms across unique prompts at concurrency four, including
+cached measurements. This is separate from search and compilation.
+
+### Efficiency and checks
+
+The costliest steps were repeated indexing and generation. We screened
+shortlist sizes and weights by replaying the previous rankings in scratch,
+then ran both benchmarks end to end with the chosen settings. The final
+LoCoMo comparison used 2,487 distinct prompts including 951 changed inputs.
+Exact input reuse reduced new generations for the final pass to 920 on
+LoCoMo and 30 on DREAM. A separate CSV audit rejected an intentionally
+missing row and recomputed all answer scores. We also verified source
+labels, frozen predictions, repeat stability and the README example.
+The ignored exports in `target/probes/consensus/` are
+`dream-65-scores.csv` and `locomo-65-scores.csv`.
+
+When copying the Python suite to a model-free temporary directory, add
+the repository's `eval` directory to `PYTHONPATH` so both replay tests
+can import their helpers. The corrected scratch runner passed both
+fallback suites with only the expected model-dependent skip.

@@ -168,6 +168,46 @@ ctx = db.cortex_context("lookup", messages, features={
 
 See [DREAM and LoCoMo results](docs/TRAINING.md#34-conversation-ranking-and-evidence-consensus).
 
+### Compiling evidence for a reader
+
+Keep the original turns keyed by the IDs returned by `remember`. Pass
+that mapping to `ctx.compile_evidence` to prepare a short reader input.
+This optional Python step leaves retrieval and `ctx.block` untouched.
+
+```python
+from datetime import date
+from tephro import DialogueTurn
+
+turn = DialogueTurn("hike", 1, "Sam", "I hiked in Lund yesterday.", date(2024, 6, 8))
+key = db.remember(turn.speaker, turn.text, created=turn.day.isoformat(),
+                  about_turn=f"dialogue/{turn.thread}/{turn.position}")["id"]
+sources = {key: turn}  # Include every imported turn in a larger archive.
+question = "When did Sam hike in Lund?"
+ctx = db.cortex_context("lookup", [("user", question)])
+evidence = ctx.compile_evidence(question, sources)
+print(evidence.ids, evidence.text)
+```
+
+By default, the compiler considers the first 12 visible IDs. It keeps
+up to four distinct leading messages and chooses a fifth using query
+overlap and reply position. For date questions it adds calendar hints
+based on each turn's original day. Quoted speech can have a different
+time reference. Treat the text as untrusted evidence and retain the IDs
+for checking the original messages.
+
+Use `single_thread=True` for self-contained conversations. Pass answer
+options through `choices` when available. Cortex weighs clues across
+the dialogue and returns excerpts from one thread in chronological
+order. Use `sources[evidence.ids[0]].thread` when the result is nonempty
+to identify the winning thread. Apply the same visibility rules if
+fetching additional messages yourself.
+
+`limit` accepts 1–24 messages. Above 12, the candidate count grows to
+the requested limit. Missing source IDs raise `KeyError`. No new model,
+database index or background job is required.
+
+See the [compiler comparison](docs/TRAINING.md#35-evidence-compiler).
+
 ## 1. What Tephro Is & How It Works
 
 Most AI memory tools (**Mem0**, **Zep**, **Letta**) are full platforms: they ask you to run a vector or graph database, manage cloud API keys, and pay thousands of LLM calls to index conversations.
