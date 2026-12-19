@@ -2339,3 +2339,93 @@ Append-only checkpoints let the larger runs reuse the original reader
 answers. The local ignored results are under
 `target/probes/dream-44f6c7b/`. The question-level export is
 `dream-all-sizes.csv`. No paid service or remote judge was used.
+
+## 34. Conversation ranking and evidence consensus
+
+Compared against `cortex-milestone-44f6c7b` using the same build with
+both switches disabled as a paired control. We tried variants on these
+datasets, so these are development measurements. A fresh holdout is
+needed to test generalization.
+
+The final pass groups up to 50 visible messages by dialogue thread.
+It ignores duplicate trimmed bodies within each thread and checks the
+first indexed passage of each message for up to 24 distinct terms from
+the first 512 topic characters. Two bitsets track coverage and repetition.
+A second distinct message contributes 55% of the term's inverse document
+frequency once. Scores retain a preference for earlier results and
+discount longer threads. Only the winning thread's leading excerpt moves
+to the front. Candidates must start within the first ten positions, or
+the first three for fewer than four terms or any group of eight or more
+messages. With at least 24 threads or a challenger of eight or more
+messages, promotion needs three distinct matching terms.
+
+### DREAM
+
+Section 33's archive stress test used all 2,041 questions per row.
+Q uses the question for retrieval. Q+ adds all three choices without
+the correct label. The local Qwen3.5-2B Q4_K_M reader received the
+winning dialogue, question and choices and selected one letter.
+All arrows run from frozen to both switches enabled. Search times
+exclude answer generation.
+
+| Dialogues | Query | Correct source first | Correct answers | Accuracy | Fixed / lost | Median ms | p95 ms |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 9 | Q | 1210 → 1252 | 1313 → 1325 | 64.33% → 64.92% | 19 / 7 | .277 → .285 | .493 → .496 |
+| 9 | Q+ | 1747 → 1795 | 1550 → 1575 | 75.94% → 77.17% | 37 / 12 | .430 → .439 | .762 → .777 |
+| 99 | Q | 845 → 878 | 1153 → 1172 | 56.49% → 57.42% | 44 / 25 | .665 → .672 | .968 → .968 |
+| 99 | Q+ | 1442 → 1536 | 1451 → 1475 | 71.09% → 72.27% | 73 / 49 | 1.027 → 1.045 | 1.548 → 1.535 |
+| 1287 | Q | 537 → 551 | 1034 → 1032 | 50.66% → 50.56% | 35 / 37 | 1.087 → 1.097 | 1.464 → 1.511 |
+| 1287 | Q+ | 1026 → 1176 | 1277 → 1344 | 62.57% → 65.85% | 143 / 76 | 1.497 → 1.523 | 2.143 → 2.216 |
+
+All 12,246 control winners matched the saved milestone. Seven lists
+differed lower down from the saved controls. Five paired result sets
+differed in membership. Tail variation also occurred between control
+runs, so attribution of individual changes is uncertain. One turn used
+the speaker fallback. No answers were missing or invalid. Even with the
+correct dialogue supplied, the earlier reader control scored 83.44%.
+In the largest Q+ archive the new reader inputs yielded 998/1176
+correct answers with the intended dialogue and 346/865 otherwise.
+That leaves 178 errors even when the source was correct.
+Median local generation took roughly 232–275 ms at concurrency four.
+
+### LoCoMo
+
+We kept 1,536 questions across ten conversations, excluding 446 adversarial
+and four unlabeled questions and dropping two unresolved evidence references.
+All control IDs matched the frozen run in order. Across three paired runs
+with alternating order, results were stable and both modes returned the
+same messages and byte counts. Median search time rose from 0.9811 to
+1.0004 ms and p95 from 1.4269 to 1.4675 ms (medians of three runs).
+
+| Evidence or answer measure | Frozen | Both enabled |
+|---|---:|---:|
+| Any evidence at 1 | 729 | 743 |
+| Any evidence at 5 | 1213 | 1211 |
+| Any evidence at 10 | 1324 | 1324 |
+| Any / all at 50 | 1497 / 1352 | 1497 / 1352 |
+| Any / all in full block | 1507 / 1373 | 1507 / 1373 |
+| Normalized exact answers | 338 (22.01%) | 337 (21.94%) |
+| Mean token F1 | 43.945% | 44.058% |
+
+The same local reader saw only the first five messages in order and the
+question, with a 36-token limit, temperature zero and seed 44. One answer
+per mode reached the cap. No answers were empty. Exact match compares
+case-folded word sequences without English articles. F1 uses multiset
+word overlap. These scores penalize paraphrases and alternate dates.
+Only 65 of 230 prompt changes altered the generated answer text.
+One exact answer improved and two regressed. Only 78.84% of new reader
+inputs contained any labeled evidence, versus 98.11% for full retrieval.
+The 98% answer target remains open. Median local generation took about
+362 ms at concurrency four.
+
+### Verification and efficiency
+
+Repeated generation dominated elapsed time. The scratch runners reused
+DREAM answers for identical question and source pairs and LoCoMo answers
+for identical prompts. Only 230 LoCoMo prompts changed, giving 1,766
+distinct inputs for the pair. A separate CSV audit rejected an omitted
+row and checked all answer totals and token scores. Separate logs for
+each sequential build check preserve failures and avoid repeating builds
+to recover truncated output. Local exports are in the ignored directory
+`target/probes/consensus/` as `dream-63-scores.csv` and
+`locomo-63-scores.csv`. No paid calls were made.

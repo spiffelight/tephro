@@ -265,6 +265,52 @@ def test_cortex_topic_expansion(mem):
         assert off.trace["semantic_added"] == 0
 
 
+@pytest.mark.parametrize("kind", ["coverage", "corroboration", "duplicate"])
+def test_cortex_conversation_ranking(mem, kind):
+    bodies = {}
+
+    def save(thread, position, body, who="Pat"):
+        key = mem.remember(who, body, created="2025-01-01",
+                           about_turn=f"dialogue/{thread}/{position}",
+                           slot=dict(subject="turn", attribute=f"{thread}/{position}", value="message"))["id"]
+        bodies[key] = f"{who}: {body}"
+        return key
+
+    direct = save("a", 1, "Indigo oboe, indigo oboe.")
+    report = "The community planned an indigo oboe recital this season."
+    lead = save("b", 1, report)
+    other = save("b", 20, {
+        "coverage": "The organizers reserved the museum for the piano on Saturday.",
+        "corroboration": "I personally love indigo oboe performances on a rainy summer night.",
+        "duplicate": report,
+    }[kind], "Lee")
+    for i in range(60):
+        save(f"x{i}", 1, f"Transit announcement number {i}")
+    question = "Indigo oboe museum?" if kind == "coverage" else "Indigo oboe?"
+
+    def lookup(rank, consensus, exclude=()):
+        flags = dict(semantic_search=0, dialogue_usage=0, evidence_diversity=0,
+                     conversation_rank=rank, evidence_consensus=consensus)
+        result = mem.call("context", conv="test", turns=[dict(role="user", text=question)],
+                          profile="speaker", chunks=10, features=flags, exclude=list(exclude))
+        ids = result["excerpts"]
+        assert result["block"].splitlines()[1:] == [bodies[k] for k in ids]
+        return ids
+
+    original = lookup(0, 0)
+    ranked = lookup(1, 1)
+    assert sorted(original) == sorted(ranked)
+    assert ranked == lookup(1, 1)
+    assert lookup(1, 1, [other])[0] == direct
+    if kind == "duplicate":
+        assert ranked == original and original[0] == direct
+    elif kind == "corroboration":
+        assert original[0] == lookup(1, 0)[0] == direct
+        assert ranked[0] == lookup(0, 1)[0] == lead
+    else:
+        assert ranked[0] == lookup(1, 0)[0] == lead
+
+
 def test_cortex_exchange_order(mem):
     def save(i, body, title="Sam", position=None):
         return mem.remember(title, body, about_turn=position or f"dialogue/{i}/1",
@@ -281,6 +327,7 @@ def test_cortex_exchange_order(mem):
     def search(reports, exchanges):
         return mem.cortex_context("lookup", [("user", "Which Zanzibar itinerary expedition did Sam plan?")],
                                   chunks=50, features=dict(semantic_search=0, dialogue_usage=0,
+                                                           conversation_rank=0, evidence_consensus=0,
                                                            evidence_rerank=reports, discourse=exchanges)).excerpts
 
     base = search(0, 0)

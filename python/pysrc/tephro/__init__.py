@@ -372,7 +372,8 @@ class Memory:
         broad = (plan.answer_type in {"list", "count", "frequency", "duration", "yes_no"}
                  or len(words) <= 6 or bool({"both", "and", "likely", "might", "would"} & set(words)))
         if features is None or isinstance(features, dict):
-            features = {"concept_search": True, "implicit_links": True,
+            features = {"conversation_rank": True, "evidence_consensus": True,
+                        "concept_search": True, "implicit_links": True,
                         "geography": True, "commonsense": True,
                         "entity_resolution": True, "semantic_inference": True,
                         "evidence_diversity": True, "fact_join": True,

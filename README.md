@@ -73,7 +73,7 @@ labels. For a strict archive cutoff, use the `as_of` argument. See the
 
 ### Connecting evidence across conversations
 
-For a single named speaker, Cortex keeps the leading result and can
+For a single named speaker, the speaker ranking stage keeps the leading result and can
 reorder positions 2–30. It favors first-person reports and connects
 questions with replies from the other speaker in the same session.
 At 50 results or more, it follows uncommon words in six original
@@ -88,6 +88,7 @@ fixed = db.cortex_context("lookup", messages, chunks=50)
 previous = db.cortex_context("lookup", messages, features={
     "evidence_rerank": 0, "discourse": 0, "associative": 0, "expand_evidence": 0,
     "entity_resolution": 0, "semantic_inference": 0, "evidence_diversity": 0, "fact_join": 0,
+    "conversation_rank": 0, "evidence_consensus": 0,
     "concept_search": 0, "implicit_links": 0, "geography": 0, "commonsense": 0,
 })
 ```
@@ -107,7 +108,7 @@ Ordinary `context` calls keep their defaults.
 
 These switches default to 1 in `cortex_context`. Set individual values
 to 0 in `features` to disable them. To reproduce the adaptive behavior
-of 73c602c, disable these four and the four below.
+of 73c602c, disable these four, the four indirect clues and both conversation switches.
 
 | Switch | Behavior |
 |---|---|
@@ -125,7 +126,7 @@ Above 1,024 passage rows it examines at most 128 original candidates.
 ### Indirect clues
 
 Cortex also checks a small English vocabulary for related concepts,
-places, and likely reply patterns. Disable these four switches to
+places, and likely reply patterns. Disable these four switches and both conversation switches to
 reproduce the behavior of 20cba61.
 
 | Switch | Example |
@@ -143,6 +144,29 @@ Place names can be ambiguous, and visiting a place does not prove
 residence. Check the original messages before drawing conclusions.
 
 See the [offline retrieval comparison](docs/TRAINING.md#32-cortex-indirect-clues).
+
+### Ranking conversations
+
+By default, `cortex_context` can move one excerpt to the front when
+multiple dialogue threads compete. Use `ctx.excerpts` for the final
+order. The ranking reuses the keyword index and the first 50 selected
+messages. It adds no stored data or model calls.
+
+* `conversation_rank` rewards threads whose messages cover different query terms.
+* `evidence_consensus` gives each term one extra vote if it appears in
+  distinct messages in a thread. Repeated wording can still reflect
+  disagreement. Check the original messages for contradictions.
+
+Set either switch to 0 independently. To use the frozen milestone's order
+with the same inputs and settings, disable both.
+
+```python
+ctx = db.cortex_context("lookup", messages, features={
+    "conversation_rank": 0, "evidence_consensus": 0,
+})
+```
+
+See [DREAM and LoCoMo results](docs/TRAINING.md#34-conversation-ranking-and-evidence-consensus).
 
 ## 1. What Tephro Is & How It Works
 

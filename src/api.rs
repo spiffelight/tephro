@@ -284,6 +284,8 @@ struct Plan {
     semantic_inference: bool,
     evidence_diversity: bool,
     fact_join: bool,
+    conversation_rank: bool,
+    evidence_consensus: bool,
     concept_search: bool,
     implicit_links: bool,
     geography: bool,
@@ -373,6 +375,8 @@ impl Plan {
                     "semantic_inference" => plan.semantic_inference = on,
                     "evidence_diversity" => plan.evidence_diversity = on,
                     "fact_join" => plan.fact_join = on,
+                    "conversation_rank" => plan.conversation_rank = on,
+                    "evidence_consensus" => plan.evidence_consensus = on,
                     "concept_search" => plan.concept_search = on,
                     "implicit_links" => plan.implicit_links = on,
                     "geography" => plan.geography = on,
@@ -633,7 +637,10 @@ fn context(m: &mut Tephro, a: &Value, plan: &Plan) -> Result<Value> {
         let bridge_query = if plan.multi_hop && speaker.is_some() && limit >= 50 {
             input.last().map(|turn| turn.text.as_str())
         } else { None };
+        let rank_dialogue = plan.evidence && !plan.learned_rank && plan.retrieval.reranking != Some(false);
         let selection = crate::memory::EvidenceSelection {
+            conversation_rank: rank_dialogue && plan.conversation_rank,
+            evidence_consensus: rank_dialogue && plan.evidence_consensus,
             bridge_query,
             clues: crate::memory::DialogueClues {
                 concepts: plan.concept_search,
