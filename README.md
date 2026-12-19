@@ -237,6 +237,38 @@ reader. No additional model or persistent graph is required.
 
 See the [event and answer evaluation](docs/TRAINING.md#36-event-graph-and-direct-answers).
 
+### Adaptive evidence and semantic roles
+
+Opt in when a reader can accept additional messages on difficult questions.
+For example, with the original source mapping from above, use
+
+```python
+packet = ctx.compile_evidence(question, sources, adaptive=True, limit=8)
+print(packet.confidence, packet.disputed, packet.reconsidered)
+for role in packet.roles:
+    print(role.source, role.actor, role.action, role.recipient, role.location, role.reason, role.denied)
+candidate = packet.resolve(question, sources)
+```
+
+* Cross-session requests start with at most five messages. Lists, durations
+  and other non-fact questions with weak or conflicting support can use
+  extra messages up to `limit`. Ordinary fact lookups stay small. A limit
+  of five keeps the original size while enabling support and role checks.
+* With `single_thread=True`, a close decision can use additional clues
+  from up to 32 visible IDs. Supply source records for all of them.
+  Only the winning conversation contributes excerpts to the reader.
+* `confidence` measures initial word support across speaker/thread pairs
+  or the relative weight of the top two threads. These scores are
+  heuristic and do not estimate the probability of a correct answer.
+  `reconsidered` indicates an expanded packet or a close thread decision.
+* Role parsing recognizes a small English vocabulary of explicit actions.
+  It can answer simple questions such as “Who invited Rosa?” and “Who
+  did Sam invite?” from the same statement. Check the original turns.
+  `disputed` flags mixed positive and negative wording about a clue and
+  defers direct extraction to the reader. It does not prove a contradiction.
+
+Adaptive mode is off by default. See the [paired evaluation](docs/TRAINING.md#37-adaptive-evidence-and-semantic-roles).
+
 ## 1. What Tephro Is & How It Works
 
 Most AI memory tools (**Mem0**, **Zep**, **Letta**) are full platforms: they ask you to run a vector or graph database, manage cloud API keys, and pay thousands of LLM calls to index conversations.

@@ -35,7 +35,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Union
 
 from ._tephro import INSTRUCTIONS, Core
 
-__all__ = ["GroundedAnswer", "DialogueTurn", "Evidence", "Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "TephroError"]
+__all__ = ["EventRole", "GroundedAnswer", "DialogueTurn", "Evidence", "Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "TephroError"]
 
 MODEL_REPO = "minishlab/potion-base-8M"
 MODEL_FILES = ("config.json", "tokenizer.json", "model.safetensors")
@@ -237,22 +237,105 @@ class DialogueTurn:
 
 
 @dataclass(frozen=True)
+class EventRole:
+    """An English clause with its original source, including explicit denials."""
+
+    source: str
+    actor: str
+    action: str
+    recipient: Optional[str]
+    location: Optional[str]
+    reason: Optional[str]
+    denied: bool
+
+
+_DENIAL = re.compile(r"\b(?:not|never)\b|n['’]t\b", re.I)
+_VERBS = {
+    "gave": "give", "sent": "send", "told": "tell", "showed": "show",
+    "invited": "invite", "helped": "help", "called": "call", "asked": "ask",
+    "met": "meet", "visited": "visit", "joined": "join", "went": "go",
+    "moved": "move", "bought": "buy", "took": "take", "started": "start",
+    "attended": "attend", "traveled": "travel", "travelled": "travel",
+}
+_ACTION = re.compile(
+    r"(?:^|[.!;]\s+)(I|[A-Z][a-z]+)\s+(?:(did not|didn't|didn’t|never)\s+)?("
+    + "|".join(sorted(set(_VERBS) | set(_VERBS.values()))) + r")\b([^.!?;]*)(?=[.!;]|$)")
+_NAME = r"([A-Z][a-z]+(?: [A-Z][a-z]+){0,2})\b"
+_PLACE = re.compile(r"\b(?:at|in|to) " + _NAME)
+_PERSON = re.compile(r"^ " + _NAME)
+_INDIRECT = re.compile(r"\b(?:to|for) " + _NAME)
+
+
+def _roles(key, turn):
+    for m in _ACTION.finditer(turn.text, 0, min(len(turn.text), 512)):
+        if m.end() == 512 and len(turn.text) > 512:
+            continue
+        actor, denial, verb, rest = m.groups()
+        action = _VERBS.get(verb, verb)
+        actor = turn.speaker if actor == "I" else actor
+        body, _, reason = rest.partition(" because ")
+        recipient = None
+        if action in ("give", "send", "tell", "show", "buy"):
+            recipient = _INDIRECT.search(body) or _PERSON.match(body)
+        elif action in ("invite", "help", "call", "ask", "meet"):
+            recipient = _PERSON.match(body)
+        location = _PLACE.search(body)
+        if location and recipient and location.span(1) == recipient.span(1):
+            location = None
+        yield EventRole(key, actor, action, recipient[1] if recipient else None,
+                        location[1] if location else None, reason or None, bool(denial))
+
+
+def _role_answer(q, roles):
+    # Restrict extraction to a single explicit argument, with matching
+    # direction. A name elsewhere in the sentence is insufficient.
+    votes = {}
+    for r in roles:
+        actor = r.actor.casefold()
+        target = r.recipient.casefold() if r.recipient else ""
+        past = next((v for v, base in _VERBS.items() if base == r.action), r.action)
+        if target and q == f"who {past} {target}":
+            answer = r.actor
+        elif target and q == f"who did {actor} {r.action}":
+            answer = r.recipient
+        elif q == f"why did {actor} {r.action}" + (f" {target}" if target else ""):
+            answer = r.reason
+        else:
+            continue
+        if r.denied or not answer:
+            return None
+        votes.setdefault(answer, []).append(r.source)
+    if len(votes) == 1:
+        text, ids = next(iter(votes.items()))
+        return GroundedAnswer(text, tuple(dict.fromkeys(ids)), "role")
+    return None
+
+
+@dataclass(frozen=True)
 class Evidence:
     """IDs in reader order and evidence text with optional calendar hints."""
 
     ids: tuple
     text: str
+    confidence: Optional[float] = None
+    disputed: bool = False
+    roles: tuple = ()
+    reconsidered: bool = False
 
     def resolve(self, question: str, sources: Mapping[str, DialogueTurn], *,
                 choices: Iterable[str] = ()) -> Optional[GroundedAnswer]:
         """Try local extraction before calling a reader. None requests fallback."""
         q = question[:512].strip().casefold()
-        if not self.ids or len(question) > 512 or _UNCERTAIN.search(q) or not q.startswith(
+        if not self.ids or len(question) > 512 or self.disputed or _UNCERTAIN.search(q):
+            return None
+        options = tuple(choices)
+        if self.roles and not options and q.startswith(("who ", "why ")):
+            return _role_answer(q.rstrip("?"), self.roles)
+        if not q.startswith(
             ("where ", "when ", "how many ", "how much ", "how long ", "how often ", "what time ",
              "what year ", "what month ")
         ):
             return None
-        options = tuple(choices)
         # With choices, only an explicitly repeated question can be answered locally.
         if options and not any("?" in sources[k].text and
                                sources[k].text.strip().casefold().rstrip("?") == q.rstrip("?")
@@ -486,6 +569,102 @@ def _extract(question, graph):
     return GroundedAnswer(_stamp(day, precision), dates[key], "calendar")
 
 
+def _adaptive_packet(question, keys, turns, selected, maximum, plan):
+    # A Beta(1,1) prior per clue. Count each speaker/thread only once
+    # per polarity. This measures lexical support, not answer correctness.
+    names = {t.speaker.casefold() for t in turns}
+    words = set(_TOKEN.findall(question[:512].casefold()))
+    actors = words & names
+    clues = _terms(question) - {w for name in names for w in _terms(name)}
+    support = {w: (set(), set()) for w in sorted(clues)}
+    matches = {}
+
+    def matching(i):
+        if i not in matches:
+            matches[i] = clues.intersection(_terms(turns[i].text))
+        return matches[i]
+    seen = set()
+    roles = []
+
+    def observe(i):
+        t = turns[i]
+        seen.add((t.speaker, t.text.strip()))
+        roles.extend(_roles(keys[i], t))
+        if actors and t.speaker.casefold() not in actors:
+            return
+        text = t.text[:512]
+        source = (t.thread, t.speaker)
+        if "?" not in text and not _DENIAL.search(text):
+            for w in matching(i):
+                support[w][0].add(source)
+            return
+        # A question or denial in the following sentence does not
+        # change the polarity of an earlier report.
+        for clause in re.split(r"(?<=[.!?;])\s+", text):
+            if "?" not in clause:
+                negative = bool(_DENIAL.search(clause))
+                for w in clues.intersection(_terms(clause)):
+                    support[w][negative].add(source)
+
+    for i in selected:
+        observe(i)
+    confidence = sum((1 + len(yes)) / (2 + len(yes) + len(no))
+                     for yes, no in support.values()) / max(1, len(clues))
+    disputed = any(yes and no for yes, no in support.values())
+    broad = plan.answer_type in ("list", "count", "frequency", "duration") or bool(
+        words & {"both", "between", "different", "before", "after", "likely"})
+    # Extra context can distract from a direct fact. Keep its first
+    # packet intact, even when the query vocabulary is sparse.
+    expand = plan.answer_type != "fact" and (broad or disputed or confidence < .61)
+    if len(selected) < maximum and expand:
+        missing = {w for w, (yes, no) in support.items() if not yes or no}
+        adjacent = {(turns[i].thread, turns[i].position + 1) for i in selected if "?" in turns[i].text}
+        ranked = []
+        for i, t in enumerate(turns):
+            if i in selected or (t.speaker, t.text.strip()) in seen:
+                continue
+            hits = matching(i)
+            reply = (t.thread, t.position) in adjacent
+            if not (hits or reply):
+                continue
+            score = (len(hits) + len(hits & missing) + 2 * reply
+                     + (t.speaker.casefold() in actors) + 4 / (i + 1))
+            ranked.append((-score, i))
+        for _, i in sorted(ranked):
+            t = turns[i]
+            if (t.speaker, t.text.strip()) not in seen:
+                selected.append(i)
+                observe(i)
+                if len(selected) == maximum:
+                    break
+        disputed = any(yes and no for yes, no in support.values())
+    return confidence, disputed, tuple(roles)
+
+
+def _thread_choice(scores, coverage, query, extra, sources):
+    """Use additional visible messages only for close competitors."""
+    from math import exp
+    best = sorted(scores, key=scores.get, reverse=True)[:2]
+    lead = best[0]
+    if len(best) == 1:
+        return lead, 1.0, False
+    margin = scores[lead] - scores[best[1]]
+    probability = 1 / (1 + exp(-margin))
+    if probability >= .8:
+        return lead, probability, False
+    # Each new clue contributes at most once to the log weight, even
+    # when multiple replies repeat it. Never introduce a new thread.
+    missing = {g: query - coverage[g] for g in scores if scores[lead] - scores[g] < 1.4}
+    for key in extra:
+        t = sources[key]
+        terms = missing.get(t.thread)
+        if terms:
+            new = terms.intersection(_TOKEN.findall(t.text[:512].casefold()))
+            scores[t.thread] += len(new)
+            terms.difference_update(new)
+    return max(scores, key=scores.get), probability, True
+
+
 @dataclass
 class Context:
     """What `Memory.context` found for one turn."""
@@ -506,15 +685,22 @@ class Context:
 
     def compile_evidence(self, question: str, sources: Mapping[str, DialogueTurn], *,
                          choices: Iterable[str] = (), single_thread: bool = False,
-                         limit: int = 5) -> Evidence:
+                         limit: int = 5, adaptive: bool = False) -> Evidence:
         """Compile only visible IDs using caller-supplied original turns.
 
         Use single_thread for self-contained conversations. Otherwise link
         reports and replies across sessions. Calendar annotations are hints.
+        Adaptive mode uses up to 32 visible IDs for close thread decisions.
+        For cross-session questions it starts with up to five turns and
+        expands to at most limit. Confidence measures initial support.
         """
         if not 1 <= limit <= 24:
             raise ValueError("limit must be between 1 and 24")
-        keys = self.excerpts[:max(12, limit)]
+        maximum = limit
+        if adaptive and not single_thread:
+            limit = min(5, limit)
+        confidence, disputed, roles, reconsidered = None, False, (), False
+        keys = self.excerpts[:max(12, maximum)]
         if not keys:
             return Evidence((), "")
         turns = [sources[k] for k in keys]
@@ -540,7 +726,15 @@ class Context:
                 prior = (15 if alternatives else 9) / (3 + groups[g][0])
                 return prior + support + 0.6 * bridge
 
-            selected = sorted(groups[max(groups, key=score)][:limit], key=lambda i: turns[i].position)
+            if adaptive:
+                winner, confidence, reconsidered = _thread_choice(
+                    {g: score(g) for g in groups}, coverage, query,
+                    self.excerpts[len(keys):32], sources)
+            else:
+                winner = max(groups, key=score)
+            selected = sorted(groups[winner][:limit], key=lambda i: turns[i].position)
+            if adaptive:
+                roles = tuple(r for i in selected for r in _roles(keys[i], turns[i]))
         else:
             plan = plan_question(question, dialogue=True)
             calendar = bool(plan.date_window or plan.answer_type in ("date", "duration"))
@@ -568,6 +762,11 @@ class Context:
                     return 9 / (3 + i) + .22 * len(matches) + .85 * reply
 
                 selected.append(max(candidates, key=relevance))
+            if adaptive:
+                initial = len(selected)
+                confidence, disputed, roles = _adaptive_packet(
+                    question, keys, turns, selected, maximum, plan)
+                reconsidered = len(selected) > initial
 
         lines = []
         for i in selected:
@@ -577,7 +776,8 @@ class Context:
                 month = _MONTH_NAMES[t.day.month - 1].title()
                 prefix = f"[Message dated {t.day.day} {month} {t.day.year}] "
             lines.append(f"{prefix}{t.speaker}: {_dated(t) if calendar else t.text}")
-        return Evidence(tuple(keys[i] for i in selected), "\n".join(lines))
+        return Evidence(tuple(keys[i] for i in selected), "\n".join(lines),
+                        confidence, disputed, roles, reconsidered)
 
     def answer_prompt(self, question: str, *, allow_guess: bool = False) -> str:
         """Build a single English QA prompt locally. Send as user content to your reader."""

@@ -2624,3 +2624,104 @@ accuracy and token scores. The final files under the ignored
 `locomo-68-scores.csv`. The LoCoMo `new_stop` field identifies
 `calendar` or `span` for direct answers. The matched reader control is
 `locomo-66-scores.csv`.
+
+## 37. Adaptive evidence and semantic roles
+
+The opt-in Python compiler uses a Beta(1,1) prior for each lexical clue.
+It counts each speaker/thread pair once per polarity, ignores questions
+and separates denials by sentence. The mean of the per-clue posterior
+means estimates initial support. This heuristic assumes independent
+reports and does not give a calibrated probability of correctness.
+Mixed polarity defers direct answers to the reader. A small English
+parser records source ID, actor, verb, recipient, location, explicit
+reason and negation. Its narrow direct-answer rules require matching
+direction. No persistent store or new model is required.
+
+For cross-session compilation we started with the same five excerpts as
+section 36. We allowed up to eight on broad, disputed or weakly supported
+non-fact questions. Extra turns come from the first twelve visible
+messages. The single-thread path normalizes the top two log weights
+and checks candidates within 1.4 points when the top weight is below
+80%. Additional messages through position 32 can each supply previously
+missing terms to an existing contender. Only one dialogue goes to the
+DREAM reader.
+
+### DREAM
+
+Section 36's development benchmark, with 2,041 questions per row. Q+
+uses the choices in retrieval. The frozen control matched all archived
+winners. Six control lists varied further down and four paired result
+sets differed in membership. One speaker fallback, zero skipped or
+invalid predictions. Every trial used the reader. Times include
+retrieval, compilation and the extraction attempt, excluding generation.
+
+| Dialogues | Mode | Frozen | Previous (460edd4) | Adaptive | Median ms, frozen → adaptive | p95 ms |
+|---:|---|---:|---:|---:|---:|---:|
+| 9 | Q | 64.33% | 65.31% | 65.51% | .260 → .400 | .469 → .671 |
+| 9 | Q+ | 75.94% | 77.51% | 77.46% | .403 → .542 | .725 → .924 |
+| 99 | Q | 56.49% | 58.60% | 58.45% | .633 → .763 | .929 → 1.117 |
+| 99 | Q+ | 71.09% | 72.56% | 72.81% | .991 → 1.136 | 1.516 → 1.689 |
+| 1287 | Q | 50.66% | 50.76% | 50.81% | 1.040 → 1.181 | 1.461 → 1.668 |
+| 1287 | Q+ | 62.57% | 65.26% | 65.80% | 1.450 → 1.621 | 2.140 → 2.329 |
+
+The largest choice-assisted condition reconsidered 520 questions,
+correcting 17 answers and losing six versus the previous compiler.
+The small choice-assisted and medium question-only conditions lost
+one and three answers respectively. Small differences warrant caution.
+
+### LoCoMo
+
+The same 1,536 questions, with 446 adversarial and four unlabeled
+questions excluded and two unresolved evidence references removed.
+The frozen ID order matched the saved milestone throughout. All three
+paired repeats agreed on message order, expansion counts and direct
+predictions. Results use normalized exact match and token overlap.
+Equivalent paraphrases can lose credit. No semantic judge was used.
+
+| Measure | Frozen | Previous | Adaptive |
+|---|---:|---:|---:|
+| Exact answers | 338 (22.01%) | 395 (25.72%) | 399 (25.98%) |
+| Mean token F1 | 43.945% | 50.158% | 50.760% |
+| Temporal exact | 19/321 | 72/321 | 74/321 |
+| Multi-hop exact | 21/282 | 23/282 | 22/282 |
+| Single-hop exact | 288/841 | 291/841 | 293/841 |
+| Open-domain exact | 10/92 | 9/92 | 10/92 |
+| Any evidence at five | 1213 | 1224 | 1224 |
+| Any evidence in reader packet | 1213 | 1224 | 1251 |
+
+Against frozen, 80 answers improved and 19 regressed. Adaptive mode kept
+five messages on 1,152 questions, six on 45, seven on 44 and eight on
+295. All eight gains and four losses against the previous version were
+among the 384 expanded packets. The comparison gives adaptive mode
+more reader context (5.66 turns on average). The full search block
+still hit evidence on 1,507 questions. Its 98.11% hit rate is separate
+from answer accuracy.
+
+The parser returned roles on 340 questions, with no direct role answers
+on this set. Mixed polarity appeared in 301 packets. The extractor gave
+72 direct answers, of which 24/62 calendar and 7/10 span answers matched.
+The other 1,464 answers used Qwen3.5-2B Q4_K_M. No empty predictions.
+One frozen and three adaptive predictions reached the generation cap.
+
+Median local processing increased from 0.947 to 1.356 ms and p95 from
+1.407 to 2.004 ms (medians of three alternating paired repeats).
+Generation is separate. Median recorded LoCoMo reader time across
+distinct prompts was about 370 ms including previously cached runs.
+
+### Verification and efficiency
+
+These are development comparisons. A first pass that also expanded
+ordinary facts scored 389 exact answers. Limiting expansion to other
+question types reached 401. Restricting denials to their own sentence
+reduced conflict flags from 527 to 301, removed 88 expansions and cost
+two exact answers. We retained the narrower interpretation.
+
+Generation dominated iteration time. The scratch runner now reuses
+identical question/packet predictions across multiple trial versions.
+The final replay needed only 51 new local LoCoMo generations and
+reused all DREAM question/dialogue pairs. A separate comparison script
+checks packet sizes, direct provenance, repeated decisions, frozen
+labels and paired outcomes. It rejected a deliberately missing row.
+The score audit recomputed all answer scores. No paid calls were made.
+Local exports under the ignored `target/probes/consensus/` directory
+are `dream-71-scores.csv` and `locomo-71-scores.csv`.

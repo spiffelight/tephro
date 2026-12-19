@@ -415,6 +415,84 @@ def test_graph_extraction(question, body, expected):
     assert (answer.text if answer else None) == expected
 
 
+def test_adaptive_roles_preserve_direction_and_source():
+    turns = {
+        "a": DialogueTurn("trip", 1, "Sam", "I invited Rosa in Paris because she helped."),
+        "b": DialogueTurn("trip", 2, "Rosa", "I met Lee in Rome."),
+        "hidden": DialogueTurn("trip", 3, "Lee", "I invited Rosa."),
+    }
+    ctx = Context("", "t", "ok", 0, excerpts=["a", "b"])
+    for q, expected in [("Who invited Rosa?", "Sam"), ("Who did Sam invite?", "Rosa"),
+                        ("Why did Sam invite Rosa?", "she helped")]:
+        ev = ctx.compile_evidence(q, turns, adaptive=True)
+        assert ev.roles[0].location == "Paris"
+        ans = ev.resolve(q, turns)
+        assert (ans.text, ans.ids, ans.method) == (expected, ("a",), "role")
+    assert ev.resolve("Who did Rosa invite?", turns) is None
+    assert ctx.compile_evidence("Who invited Rosa?", turns).roles == ()
+
+
+def test_adaptive_fusion_counts_independent_reports_and_abstains():
+    turns = {
+        "a": DialogueTurn("one", 1, "Sam", "I invited Rosa."),
+        "b": DialogueTurn("one", 2, "Sam", "I invited Rosa on Friday."),
+        "c": DialogueTurn("two", 1, "Sam", "I did not invite Rosa."),
+    }
+    q = "Who did Sam invite?"
+    ctx = Context("", "t", "ok", 0, excerpts=["a"])
+    first = ctx.compile_evidence(q, turns, adaptive=True)
+    ctx.excerpts.append("b")
+    repeated = ctx.compile_evidence(q, turns, adaptive=True)
+    assert first.confidence == repeated.confidence
+    ctx.excerpts.append("c")
+    conflict = ctx.compile_evidence(q, turns, adaptive=True)
+    assert conflict.disputed and conflict.confidence < first.confidence
+    assert conflict.resolve(q, turns) is None
+
+
+def test_adaptive_reasoning_respects_limits_and_leading_evidence():
+    turns = {str(i): DialogueTurn(str(i), 1, "Sam", f"Concert number {i}.") for i in range(12)}
+    ctx = Context("", "t", "ok", 0, excerpts=list(turns))
+    easy = ctx.compile_evidence("Concert?", turns, adaptive=True, limit=8)
+    q = "How many concerts were there?"
+    hard = ctx.compile_evidence(q, turns, adaptive=True, limit=8)
+    assert len(easy.ids) == 5 and not easy.reconsidered
+    assert len(hard.ids) == 8 and hard.reconsidered
+    assert hard.ids[:5] == ctx.compile_evidence(q, turns).ids
+    assert len(ctx.compile_evidence(q, turns, adaptive=True, limit=2).ids) == 2
+
+
+def test_adaptive_thread_uses_only_visible_followups():
+    turns = {str(i): DialogueTurn(str(i), 1, "Sam", "Other.") for i in range(12)}
+    turns["0"] = DialogueTurn("a", 1, "Sam", "Museum.")
+    turns["1"] = DialogueTurn("b", 1, "Sam", "Concert.")
+    turns["more"] = DialogueTurn("b", 2, "Sam", "With orange lights.")
+    ctx = Context("", "t", "ok", 0, excerpts=list(turns)[:12])
+    q = "Orange museum concert?"
+    first = ctx.compile_evidence(q, turns, single_thread=True, adaptive=True)
+    assert first.ids == ("0",) and first.reconsidered
+    ctx.excerpts.append("more")
+    chosen = ctx.compile_evidence(q, turns, single_thread=True, adaptive=True)
+    assert chosen.ids[0] == "1"
+    assert ctx.compile_evidence(q, turns, single_thread=True).ids == ("0",)
+
+
+def test_adaptive_keeps_small_fact_packet():
+    turns = {str(i): DialogueTurn(str(i), 1, "Sam", f"Concert {i}.") for i in range(9)}
+    ctx = Context("", "t", "ok", 0, excerpts=list(turns))
+    ev = ctx.compile_evidence("What special outfit did Sam wear to the outdoor concert?", turns, adaptive=True, limit=8)
+    assert ev.confidence < .61 and not ev.reconsidered and len(ev.ids) == 5
+
+
+def test_adaptive_denial_stays_with_its_sentence():
+    turns = {"a": DialogueTurn("one", 1, "Sam", "I invited Rosa."),
+             "b": DialogueTurn("two", 1, "Sam", "I invited Rosa. I did not call Pat.")}
+    ctx = Context("", "t", "ok", 0, excerpts=list(turns))
+    ev = ctx.compile_evidence("Who did Sam invite?", turns, adaptive=True)
+    assert not ev.disputed
+    assert ev.resolve("Who did Sam invite?", turns).text == "Rosa"
+
+
 def test_cortex_exchange_order(mem):
     def save(i, body, title="Sam", position=None):
         return mem.remember(title, body, about_turn=position or f"dialogue/{i}/1",
