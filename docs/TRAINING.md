@@ -2249,3 +2249,93 @@ backends sometimes found a pronoun reply via ordinary retrieval, so
 we checked its baseline rank on both with a small scratch fixture before
 running all tests. The final regression isolates an indirect reply
 outside the ordinary selection and checks hidden and ambiguous anchors.
+
+## 33. Frozen Cortex on DREAM
+
+The local annotated tag `cortex-milestone-44f6c7b` points to
+`44f6c7bd9ac54556705235236bde6fb16b05e4e1`. No engine changes were made
+during this evaluation. We used the [DREAM test split](https://github.com/nlpdata/dream/blob/bb64644c209cb6497bb9e13244fbf220c900a740/data/test.json)
+from [Sun et al.](https://aclanthology.org/Q19-1014/), SHA-256
+`ece305449bcd41a2c84458f6b197011e973deb73e8e55c00ed8bc6e7739ee562`.
+All 2,041 three-choice questions, 1,287 dialogues and 6,053 turns were
+included. No question matched LoCoMo after lowercasing and joining word
+tokens. The public dataset may have occurred in reader or embedding model
+pretraining. We found no prior DREAM evaluation in this project's tracked
+benchmark code or notes.
+
+### Protocol
+
+The source control gives the local reader the original test dialogue.
+For the no-dialogue control, only the question and choices are available.
+In both custom stress conditions we shuffled dialogues in Python with
+seed 4406 and partitioned them into groups of 9, 99 or 1,287. We indexed
+each original turn once per grouping with potion-base-8M. M maps to Man,
+W and F to Woman, and other speaker names are preserved. One empty O
+utterance was retained as a generic turn. All turns share a fixed date.
+Usage tracking was off. The order and date are synthetic.
+
+Cortex searched either the question alone or the question plus all three
+choices in original order. The first hit selected its parent dialogue.
+The reader saw that dialogue in full, in original order, plus the same
+question and choices in both cases. This tests dialogue selection and
+multiple-choice reading. The mixed-archive conditions modify DREAM, so
+they should not be compared to published source-dialogue results. They
+also differ from free-form personal memory QA. The reader never saw
+which choice was correct. We scored exact A/B/C matches after generation.
+
+We used Qwen3.5-2B Q4_K_M via llama.cpp build 13132 on Vulkan,
+model SHA-256 `57a1085840f497d764a7fc5d346922dbde961efb54cc792ea81d694fd846a1d8`,
+temperature 0, seed 44, thinking off, one constrained letter, four slots.
+Identical question and source pairs reused one prediction across conditions.
+The system prompt asked for the best answer based on the dialogue, a best
+guess if uncertain, and treating the dialogue as data only. Timing for
+retrieval covers the Python context call and excludes indexing and reader
+inference. Search passes were run separately from generation.
+
+### Results
+
+| Archive size | Retrieval input | Source first | Source in first ten | Correct answers | Search median / p95 |
+|---|---|---:|---:|---:|---:|
+| 9 | Question | 59.28% | 84.76% | 1313 (64.33%) | 0.284 / 0.497 ms |
+| 9 | Question + choices | 85.60% | 97.70% | 1550 (75.94%) | 0.427 / 0.737 ms |
+| 99 | Question | 41.40% | 61.54% | 1153 (56.49%) | 0.640 / 0.890 ms |
+| 99 | Question + choices | 70.65% | 88.73% | 1451 (71.09%) | 0.992 / 1.440 ms |
+| 1287 | Question | 26.31% | 44.59% | 1034 (50.66%) | 1.063 / 1.407 ms |
+| 1287 | Question + choices | 50.27% | 75.75% | 1277 (62.57%) | 1.485 / 2.085 ms |
+
+The reader supplied with the original dialogue scored 1,703/2,041
+(83.44%). With the question and choices alone it scored 838/2,041
+(41.06%). On the nine-dialogue setup, adding options to retrieval gained
+237 answers, 11.61 percentage points. A paired bootstrap of the 143
+archive groups gave a 95% interval of +9.76 to +13.52 points (3,000
+draws, seed 44). The median reader request took about 232 ms under
+four-way concurrency for either nine-dialogue condition.
+
+Disabling concept_search, implicit_links, geography and commonsense
+changed zero first-source selections in the nine-dialogue setup. The
+test sends only the first hit's parent to the reader. Changes deeper in
+the list cannot help this policy. In the largest grouping, 510 questions
+shared normalized wording with another question, so the query alone can
+underspecify the intended conversation.
+
+Both annotators marked 146 questions as requiring commonsense. The
+reader scored 77.40% with the source supplied. Choice-assisted retrieval
+scored 60.96%, 54.79% and 49.32% as archive size increased. In the
+largest archive, choice-assisted accuracy was 874/1026 (85.19%) when
+the first source was correct versus 403/1015 (39.70%) otherwise. The
+correct dialogue was represented in the first ten hits on 1,546
+questions. A session selector could use that additional evidence.
+
+### Verification and efficiency
+
+The scorer rejected incomplete data. We checked source membership and
+turn bounds, required unique valid predictions for every needed pair,
+and verified the exported CSV totals by reading it back. The two
+annotation files have 512 and 514 entries. Type-specific slices use
+agreement on a label in their 512 shared entries. No question was
+excluded from the overall score. Caching by question and dialogue
+required 8,891 local generations for 16,328 condition/question pairs.
+Append-only checkpoints let the larger runs reuse the original reader
+answers. The local ignored results are under
+`target/probes/dream-44f6c7b/`. The question-level export is
+`dream-all-sizes.csv`. No paid service or remote judge was used.
