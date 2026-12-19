@@ -16,7 +16,7 @@ jobs:
       - run: cargo test --release --no-default-features
       - run: cargo test --release --no-default-features --examples
       - run: cargo test --release --manifest-path minimal/Cargo.toml --locked
-      - run: cargo test --no-default-features --features simd --lib compute::
+      - run: cargo test --release --no-default-features --features simd,ivf-pq --lib
       - run: cargo check --all-targets
   python:
     strategy:
