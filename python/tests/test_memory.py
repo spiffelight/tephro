@@ -114,6 +114,42 @@ def test_cortex_source_dates_fit_whole_messages(mem):
     assert ctx.block.splitlines()[1:] == [f"[2024-01-05] Sam: {bodies[k]}" for k in ctx.excerpts]
 
 
+def test_cortex_bridges_visible_turns_only(mem):
+    def save(i, body, date="2024-01-01", marked=True):
+        return mem.remember("Sam", body, about_turn=f"dialogue/{i}/1" if marked else None,
+                            created=date, slot=dict(subject="test", attribute=str(i), value="memo"))["id"]
+
+    save(0, "Zanzibar expedition itinerary sapphire nebula orchid lantern")
+    for i in range(1, 65):
+        save(i, f"Zanzibar travel record {i}")
+    target = save(65, "Sapphire nebula orchid lantern rendezvous at midnight.")
+    future = save(66, "Sapphire nebula orchid lantern tomorrow.", "2026-01-01")
+    unmarked = save(67, "Sapphire nebula orchid lantern notebook.", marked=False)
+    excluded = save(68, "Sapphire nebula orchid lantern private.")
+    third = save(69, "Rendezvous midnight address.")
+    query = "What was Sam's Zanzibar expedition itinerary?"
+    messages = [("user", query)]
+    flags = {"semantic_search": 0, "dialogue_usage": 0}
+    opts = dict(trace=True, as_of="2024-12-01")
+    base = mem.context("base", messages, profile="speaker", features=flags, **opts)
+    off = mem.cortex_context("disabled", messages, features=dict(flags, multi_hop=0), **opts)
+    assert base.excerpts == off.excerpts and target not in base.excerpts
+    result = mem.cortex_context("enabled", messages, features=flags, **opts)
+    assert result.excerpts[:45] == base.excerpts[:45] and len(result.excerpts) == 50
+    assert target in result.excerpts and excluded in result.excerpts
+    assert result.trace["bridge_count"] == 2 and "multi_hop" not in flags
+    assert {future, unmarked, third}.isdisjoint(result.excerpts)
+    hidden = mem.call("context", conv="hidden", turns=[dict(role="user", text=query)],
+                      profile="speaker", features=dict(flags, multi_hop=1), exclude=[excluded], **opts)
+    assert hidden["trace"]["bridge_count"] == 1
+    assert target in hidden["excerpts"] and excluded not in hidden["excerpts"]
+    small = mem.cortex_context("small", messages, features=flags, chunks=10, **opts)
+    assert small.excerpts == base.excerpts[:10] and small.trace["bridge_count"] == 0
+    ambiguous = mem.cortex_context("both", [("user", "Sam and Nova Zanzibar expedition?")],
+                                   features=flags, **opts)
+    assert ambiguous.trace["bridge_count"] == 0
+
+
 def test_cortex_input_validation(mem):
     for turns in [[], [("assistant", "Hello")]]:
         with pytest.raises(ValueError):

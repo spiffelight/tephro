@@ -71,6 +71,26 @@ labels. Use `features={"reranking": 0}` to disable reranking while keeping
 labels. For a strict archive cutoff, use the `as_of` argument. See the
 [offline comparison](docs/TRAINING.md#27-cortex-dated-dialogue).
 
+### Connecting evidence across conversations
+
+When a question names one speaker and requests the full 50 results,
+`cortex_context` follows uncommon terms from the first six messages.
+For example, the name of a project in a trip report can lead to another
+conversation about that project. Up to five links can fill the end of
+the result list. The first 45 results keep their order. The search uses
+the existing index and makes no model calls for these links.
+
+```python
+ctx = db.cortex_context("lookup", messages, trace=True)
+print(ctx.trace["bridge_count"])  # Number of linked messages included
+fast = db.cortex_context("lookup", messages, features={"multi_hop": 0})
+```
+
+Use the switch to keep the previous ranking for latency-sensitive calls.
+Smaller result limits, ambiguous speakers and count or frequency questions
+already skip this step. Ordinary `context` calls keep their defaults.
+See the [multi-hop replay](docs/TRAINING.md#28-cortex-multi-hop-retrieval).
+
 ## 1. What Tephro Is & How It Works
 
 Most AI memory tools (**Mem0**, **Zep**, **Letta**) are full platforms: they ask you to run a vector or graph database, manage cloud API keys, and pay thousands of LLM calls to index conversations.

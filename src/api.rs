@@ -274,6 +274,7 @@ struct Plan {
     evidence: bool,
     speaker: bool,
     compact_evidence: bool,
+    multi_hop: bool,
     skip_dialogue_usage: bool,
     learned_rank: bool,
     sufficiency: bool,
@@ -349,6 +350,7 @@ impl Plan {
                     "dialogue" => r.dialogue = on,
                     "sufficiency" => plan.sufficiency = on,
                     "learned_rank" => plan.learned_rank = on,
+                    "multi_hop" => plan.multi_hop = on,
                     "compact_evidence" => plan.compact_evidence = on,
                     "mixed_evidence" => plan.evidence = on,
                     "dialogue_usage" => plan.skip_dialogue_usage = !on,
@@ -594,18 +596,23 @@ fn context(m: &mut Tephro, a: &Value, plan: &Plan) -> Result<Value> {
         } else { None };
         let stopped = plan.sufficiency && scores.as_ref().is_some_and(|s| !s.is_empty());
         let limit = if stopped { limit.min(10) } else { limit };
+        let bridge_query = if plan.multi_hop && speaker.is_some() && limit == 50 {
+            input.last().map(|turn| turn.text.as_str())
+        } else { None };
         let selection = crate::memory::EvidenceSelection {
+            bridge_query,
             limit, breadth: if plan.evidence { breadth } else { limit },
             speaker, compact: plan.compact_evidence, window,
             source_dates: temporal && a["source_dates"] == true,
         };
-        let (block, ids) = m.evidence_block(&ex.candidates, &opts, selection);
+        let (block, ids, bridges) = m.evidence_block(&ex.candidates, &opts, selection);
         let r = ex.recall;
         let mut result = json!({"block": block, "turn_id": r.turn_id, "status": r.status,
             "none_p": r.none_p, "items": [], "excerpts": ids});
         if a["trace"] == true {
             result["trace"] = ranked_trace(&ex.candidates, r.timing_us);
             if let Some(scores) = scores { result["trace"]["rank_scores"] = json!(scores); }
+            if plan.multi_hop { result["trace"]["bridge_count"] = json!(bridges); }
             if let Some(span) = window { result["trace"]["date_window"] = json!(span); }
             if let Some(name) = speaker { result["trace"]["speaker"] = json!(name); }
             if plan.sufficiency { result["trace"]["stopped"] = json!(stopped); }

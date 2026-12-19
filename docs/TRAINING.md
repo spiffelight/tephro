@@ -1984,3 +1984,46 @@ ordered message text, byte limits, unique IDs, dataset hash and case
 counts. Run it from the checkout with the Cortex Python environment and
 the section 26 local inputs. Pass target/probes/timed.json to rescore
 a saved run. Missing input was tested and failed loudly.
+
+## 28. Cortex multi-hop retrieval
+
+Cortex follows a term from one of six leading messages into other
+visible marked messages in the same archive. It checks up to 40 words
+of at least four bytes in the first 384 characters per message. Terms
+must occur in 2–20 indexed passages. Each distinct shared term contributes
+once per anchor, weighted by rank, frequency and speaker. A score of
+0.5 qualifies a link. The algorithm never follows a newly added link.
+The search is limited to 50-result Speaker requests with one resolved
+speaker and reranking enabled. It reuses the lexical index.
+
+The paired offline replay uses section 27 dates, exclusions and timings.
+Each disabled ranking matched the saved 1d85b27 result. We checked the
+ordered text, IDs, byte cap and protected prefix in both modes. All
+three repeats gave the same counts. Timing columns show the median of
+the three per-run statistics on this machine.
+
+| Mode | Hit at 10 | Hit at 50 | Complete at 50 | Median | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Disabled | 1299 | 1461 | 1317 | 0.714 ms | 1.006 ms |
+| Enabled | 1299 | 1466 | 1327 | 0.747 ms | 1.033 ms |
+
+Of 1,536 questions, 1,305 had a changed result list. Eight gained their
+first hit and three lost theirs. Seventeen gained complete coverage and
+seven lost it. On the 413 questions with multiple resolved references,
+complete sets rose from 243 to 250. All first 45 positions were preserved.
+The benchmark's own multi-hop category contains 282 questions. Complete
+coverage there rose from 157 to 163 (11 gains and five losses). The
+temporal category stayed at 293 of 321. Open-domain rose from 50 to 52
+of 92 and single-hop from 817 to 819 of 841. We compared every ranked
+ID across the three repeat runs and found no changes.
+This is exploratory retrieval performance. The same cases informed the
+choice of limits. No answer generation or judging ran.
+
+The initial eight-anchor version cost 74 additional microseconds at the
+median. To avoid repeated builds, we simulated limits using saved turns
+and rankings, then replayed the selected six-anchor variant in Rust.
+Bounding text before normalization and reusing borrowed word slices
+reduced extra work. The ignored target/probes/chbench.py runs both arms
+on one index per archive and validates against timed.json. Pass hops.json
+from that directory as an argument to rescore. Missing input failed
+loudly. Separate hops-0.json through hops-2.json retain the repeat runs.

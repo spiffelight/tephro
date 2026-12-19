@@ -366,6 +366,10 @@ class Memory:
         if not turns or turns[-1]["role"] != "user":
             raise ValueError("cortex_context requires a final user question")
         plan = plan_question(turns[-1]["text"], dialogue=True)
+        if features is None:
+            features = {"multi_hop": True}
+        elif isinstance(features, dict):
+            features = {"multi_hop": True, **features}
         ctx = self.context(
             conv, turns, profile=plan.profile, context_since=context_since,
             as_of=as_of, chunks=chunks, trace=trace, features=features,

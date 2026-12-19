@@ -362,6 +362,12 @@ impl Bm25 {
         st != term && self.contains(&format!("~{st}"), row)
     }
 
+    /// Exact rows only. Callers must bound the document frequency before iterating.
+    pub(crate) fn exact_rows(&self, term: &str) -> impl Iterator<Item = u32> + '_ {
+        self.terms.get(term).into_iter()
+            .flat_map(|&t| self.postings[t as usize].iter().map(|p| p.0))
+    }
+
     /// How many passages contain `term`.
     pub fn df(&self, term: &str) -> usize {
         self.terms.get(term).map_or(0, |&t| self.postings[t as usize].len())
