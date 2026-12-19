@@ -357,6 +357,64 @@ def test_compile_empty_and_duplicate_turns():
     assert ctx.compile_evidence("What?", turns).ids == ("a", "c")
 
 
+def test_graph_reply_requires_visible_matching_question():
+    from datetime import date
+
+    sources = {
+        "q": DialogueTurn("a", 1, "Lee", "When did Sam arrive?"),
+        "r": DialogueTurn("a", 2, "Sam", "Yesterday.", date(2024, 3, 1)),
+        "x": DialogueTurn("b", 2, "Sam", "Tomorrow.", date(2024, 3, 1)),
+    }
+    question = "When did Sam arrive?"
+    ctx = Context("", "t", "ok", 0, excerpts=["r", "q", "x"])
+    ev = ctx.compile_evidence(question, sources)
+    answer = ev.resolve(question, sources)
+    assert answer.text == "29 February 2024" and answer.ids == ("q", "r")
+    choices = ("Yesterday.", "Tomorrow.")
+    assert ev.resolve(question, sources, choices=choices).text == "Yesterday."
+    assert ev.resolve("When did Sam leave?", sources, choices=choices) is None
+    ctx.excerpts.remove("q")
+    assert ctx.compile_evidence(question, sources).resolve(question, sources) is None
+
+
+def test_graph_temporal_comparison_and_ambiguity():
+    from datetime import date
+
+    sources = {
+        "a": DialogueTurn("a", 1, "Sam", "I visited Berlin last Friday.", date(2024, 3, 4)),
+        "b": DialogueTurn("b", 1, "Sam", "I visited Berlin two days ago.", date(2024, 3, 10)),
+    }
+    ctx = Context("", "t", "ok", 0, excerpts=["b", "a"])
+    q = "When did Sam visit Berlin?"
+    ev = ctx.compile_evidence(q, sources)
+    assert ev.resolve(q, sources) is None
+    first = ev.resolve("When did Sam first visit Berlin?", sources)
+    assert first.text == "1 March 2024" and set(first.ids) == set(sources)
+    assert ev.resolve("When did Sam last visit Berlin?", sources).text == "8 March 2024"
+    assert ev.resolve("How many weeks between Berlin visits?", sources).text == "1"
+    assert ev.resolve("How many days between Berlin visits?", sources).text == "7"
+
+
+@pytest.mark.parametrize("question,body,expected", [
+    ("How often does Sam swim?", "I swim twice a week.", "twice a week"),
+    ("How long did Sam swim?", "I swim for three hours.", "three hours"),
+    ("Where did Sam swim?", "I swim in Lake Erie.", "Lake Erie"),
+    ("Where did Sam swim?", "I did not swim in Lake Erie.", None),
+    ("When did Sam swim?", "I swim next Monday.", "6 January 2025"),
+    ("When did Sam swim?", "I went for a swim two months ago.", "November 2024"),
+    ("When did Sam swim?", "I went for a swim yesterday and today.", None),
+    ("When did Sam swim?", "I went for a swim. I read yesterday.", None),
+    ("When did Sam swim?", "I went for a swim on May 1, 2024.", "1 May 2024"),
+])
+def test_graph_extraction(question, body, expected):
+    from datetime import date
+
+    sources = {"a": DialogueTurn("a", 1, "Sam", body, date(2025, 1, 1))}
+    ctx = Context("", "t", "ok", 0, excerpts=["a"])
+    answer = ctx.compile_evidence(question, sources).resolve(question, sources)
+    assert (answer.text if answer else None) == expected
+
+
 def test_cortex_exchange_order(mem):
     def save(i, body, title="Sam", position=None):
         return mem.remember(title, body, about_turn=position or f"dialogue/{i}/1",

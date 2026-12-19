@@ -2532,3 +2532,95 @@ When copying the Python suite to a model-free temporary directory, add
 the repository's `eval` directory to `PYTHONPATH` so both replay tests
 can import their helpers. The corrected scratch runner passed both
 fallback suites with only the expected model-dependent skip.
+
+## 36. Event graph and direct answers
+
+We added a temporary event graph and extractive answers to the Python
+compiler. Only the selected turns participate. The graph links speakers
+and lexical clues to reports, and links adjacent questions and replies
+within a thread. We compare dates at their stated precision and use the
+message day for relative dates. An event here is a reported statement,
+not a verified real-world fact. The graph and date rules are English
+heuristics. The reader handles abstentions.
+
+### Paired results
+
+We repeated section 35's development protocol against
+`cortex-milestone-44f6c7b`. The control reproduced the archived first
+source on all 12,246 DREAM trials and the ordered IDs on all 1,536
+LoCoMo questions. Five control lists differed below the DREAM winner.
+Eight paired lists differed in membership. Each DREAM row includes
+2,041 questions. Q+ adds the choices during search. The reader received
+the complete selected conversation and choices in both modes. One turn
+used the speaker fallback. No DREAM questions were skipped or invalid.
+
+| Dialogues | Query | Frozen accuracy | New accuracy | Median ms | p95 ms |
+|---:|---|---:|---:|---:|---:|
+| 9 | Q | 64.33% | 65.31% | .266 → .378 | .473 → .635 |
+| 9 | Q+ | 75.94% | 77.51% | .412 → .534 | .745 → .929 |
+| 99 | Q | 56.49% | 58.60% | .610 → .702 | .877 → 1.000 |
+| 99 | Q+ | 71.09% | 72.56% | .950 → 1.067 | 1.389 → 1.546 |
+| 1287 | Q | 50.66% | 50.76% | .988 → 1.097 | 1.323 → 1.464 |
+| 1287 | Q+ | 62.57% | 65.26% | 1.379 → 1.508 | 1.946 → 2.122 |
+
+A prototype that accepted unique literal mentions of an option lost
+accuracy to the previous compiler. The final direct path requires an
+explicit matching question and reply. It abstained on all DREAM trials.
+Every final answer matched the previous compiler at `a2f0e60`. The
+improvements over frozen come from the earlier retrieval work.
+
+### LoCoMo answers
+
+Same five-message limit, 446 adversarial and four unlabeled questions
+excluded and two unresolved evidence references removed. Normalized
+exact match and token F1 use section 34's scoring. An alternate wording
+or date format can miss exact match. There was no semantic judge.
+
+| Measure | Frozen | Previous compiler | New |
+|---|---:|---:|---:|
+| Exact answers | 338 (22.01%) | 376 (24.48%) | 395 (25.72%) |
+| Mean token F1 | 43.945% | 48.687% | 50.158% |
+| Temporal exact | 19/321 | 55/321 | 72/321 |
+| Multi-hop exact | 21/282 | 22/282 | 23/282 |
+| Single-hop exact | 288/841 | 290/841 | 291/841 |
+| Open-domain exact | 10/92 | 9/92 | 9/92 |
+| Any evidence at five | 1213 | 1224 | 1224 |
+
+Against frozen, 76 answers improved and 19 regressed. The first runner
+computed direct candidates but omitted them from the LoCoMo export.
+Its reader-only results supplied a matched control with the same updated
+calendar hints. We verified identical prompts and reran the benchmark
+with explicit direct-answer recording. Hints alone yielded 392 exact
+answers and 50.170% F1. Direct extraction gained four exact answers and
+lost one compared with that control, with a small decrease in mean F1.
+
+The extractor answered 79/1536 questions (5.14%). Calendar answers
+matched on 25/69 and copied spans on 7/10, versus 24 and 5 for the
+reader on those same questions. The remaining 1,457 reader answers
+included 363 exact matches. One frozen and two candidate answers
+reached the generation cap. None were empty.
+
+Median LoCoMo latency rose from 0.885 to 1.061 ms, p95 from 1.236 to
+1.542 ms (medians of three alternating paired repeats). Search timings
+include compilation and the extraction attempt where enabled. They
+exclude reader inference. On the 79 direct questions the median
+through the local answer was 1.329 ms across all three repeats.
+
+### Verification and efficiency
+
+Generation and repeated index builds dominated earlier runs. We reused
+local Qwen3.5-2B Q4_K_M predictions for identical inputs and ran only
+142 new reader prompts for this round's calendar changes. The final
+replay needed no additional generations. No paid calls were made.
+These datasets informed the design, so the results need a fresh holdout.
+
+After the missing direct-answer export we added a scratch check that
+requires a nonempty direct subset, verifies support IDs within the five
+messages, compares each method and text across repeats and checks
+fallback answers against the reader-only control. It rejected a
+deliberately corrupted method label. A separate CSV audit recomputed
+accuracy and token scores. The final files under the ignored
+`target/probes/consensus/` directory are `dream-68-scores.csv` and
+`locomo-68-scores.csv`. The LoCoMo `new_stop` field identifies
+`calendar` or `span` for direct answers. The matched reader control is
+`locomo-66-scores.csv`.

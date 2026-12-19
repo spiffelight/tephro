@@ -208,6 +208,35 @@ database index or background job is required.
 
 See the [compiler comparison](docs/TRAINING.md#35-evidence-compiler).
 
+### Trying a local answer before generation
+
+With the `evidence` and `sources` from the previous example, try the
+optional English extractor before sending the packet to your reader.
+
+```python
+candidate = evidence.resolve(question, sources)
+if candidate is not None:
+    print(candidate.text, candidate.method, candidate.ids)
+else:
+    print(evidence.text)  # Pass these messages to your reader.
+```
+
+Cortex builds a temporary graph of the selected messages, speakers,
+topic words and adjacent replies. It can copy a location, duration or
+recurrence, resolve weekdays and relative calendar units, order dated
+reports, or compute elapsed days and whole weeks. The date annotations
+in `compile_evidence` work independently of direct extraction.
+
+A direct answer is a heuristic candidate. Its IDs refer to the original
+messages. First and last refer only to visible evidence. Quoted speech,
+missing context and multiple events can mislead the extractor. Check the
+cited messages before relying on an answer. For multiple choice, pass
+`choices=options` again to `resolve`. A choice requires an explicit matching
+question followed by an unambiguous verbatim reply. Otherwise use your
+reader. No additional model or persistent graph is required.
+
+See the [event and answer evaluation](docs/TRAINING.md#36-event-graph-and-direct-answers).
+
 ## 1. What Tephro Is & How It Works
 
 Most AI memory tools (**Mem0**, **Zep**, **Letta**) are full platforms: they ask you to run a vector or graph database, manage cloud API keys, and pay thousands of LLM calls to index conversations.

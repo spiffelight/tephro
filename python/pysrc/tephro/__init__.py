@@ -35,7 +35,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Union
 
 from ._tephro import INSTRUCTIONS, Core
 
-__all__ = ["DialogueTurn", "Evidence", "Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "TephroError"]
+__all__ = ["GroundedAnswer", "DialogueTurn", "Evidence", "Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "TephroError"]
 
 MODEL_REPO = "minishlab/potion-base-8M"
 MODEL_FILES = ("config.json", "tokenizer.json", "model.safetensors")
@@ -243,6 +243,24 @@ class Evidence:
     ids: tuple
     text: str
 
+    def resolve(self, question: str, sources: Mapping[str, DialogueTurn], *,
+                choices: Iterable[str] = ()) -> Optional[GroundedAnswer]:
+        """Try local extraction before calling a reader. None requests fallback."""
+        q = question[:512].strip().casefold()
+        if not self.ids or len(question) > 512 or _UNCERTAIN.search(q) or not q.startswith(
+            ("where ", "when ", "how many ", "how much ", "how long ", "how often ", "what time ",
+             "what year ", "what month ")
+        ):
+            return None
+        options = tuple(choices)
+        # With choices, only an explicitly repeated question can be answered locally.
+        if options and not any("?" in sources[k].text and
+                               sources[k].text.strip().casefold().rstrip("?") == q.rstrip("?")
+                               for k in self.ids):
+            return None
+        graph = _EventGraph(self.ids, sources)
+        return _direct_choice(q, options, graph) if options else _extract(q, graph)
+
 
 _FILLER = frozenset("""
 the this that there these those what where when which why how who whom whose
@@ -251,41 +269,221 @@ from and for with into his her him you your they their she them its man woman
 conversation speakers speaker say says think most likely probably according
 """.split())
 _TOKEN = re.compile(r"[^\W_]+")
-_RELATIVE = re.compile(r"\b(yesterday|today|tomorrow|last night|last month|last year|(\d{1,3}) (days?|weeks?) ago)\b", re.I)
-
-
 def _clues(text):
     return {w for w in _TOKEN.findall(text[:512].casefold())
             if (len(w) > 2 or w.isdecimal()) and w not in _FILLER}
 
 
-def _dated(turn):
-    day = turn.day
-    if day is None:
-        return turn.text
+_WEEKDAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
+_NUMBERS = "zero one two three four five six seven eight nine ten eleven twelve".split()
+_OFFSET = re.compile(
+    r"\b(?:(last|next) (" + "|".join(_WEEKDAYS) + r"|month|year)|"
+    r"(yesterday|today|tomorrow|last night|day before yesterday|day after tomorrow)|"
+    r"(\d{1,3}|" + "|".join(_NUMBERS[1:]) + r") (days?|weeks?|months?|years?) (ago|from now))\b", re.I)
+_DURATION = re.compile(r"\b(?:for|over) ((?:\d{1,3}|" + "|".join(_NUMBERS[1:]) +
+                       r") (?:hours?|days?|weeks?|months?|years?))\b", re.I)
+_UNCERTAIN = re.compile(r"\b(?:not|never|might|maybe|perhaps|unless|if|instead|would|could)\b|n['’]t\b", re.I)
 
-    def anchor(m):
-        label = m[0].lower()
-        try:
-            if label == "last month":
-                prev = day.replace(day=1) - timedelta(days=1)
-                stamp = f"{_MONTH_NAMES[prev.month - 1].title()} {prev.year}"
-            elif label == "last year":
-                if day.year == 1:
-                    return m[0]
-                stamp = str(day.year - 1)
+
+def _shift(day, m):
+    """Return a calendar anchor and its precision, or abstain on overflow."""
+    direction, unit, fixed, count, period, suffix = (s.lower() if s else s for s in m.groups())
+    try:
+        if fixed:
+            delta = {"yesterday": -1, "last night": -1, "today": 0, "tomorrow": 1,
+                     "day before yesterday": -2, "day after tomorrow": 2}[fixed]
+        else:
+            amount = (int(count) if count.isdecimal() else _NUMBERS.index(count)) if count else 1
+            if direction == "last" or suffix == "ago":
+                amount = -amount
+            unit = unit or period.rstrip("s")
+            if unit in _WEEKDAYS:
+                distance = (_WEEKDAYS.index(unit) - day.weekday()) * amount
+                delta = amount * (distance % 7 or 7)
+            elif unit == "year":
+                return date(day.year + amount, 1, 1), "year"
+            elif unit == "month":
+                year, month = divmod(day.month - 1 + amount, 12)
+                return date(day.year + year, month + 1, 1), "month"
             else:
-                if m[2]:
-                    delta = -int(m[2]) * (7 if m[3].lower().startswith("week") else 1)
-                else:
-                    delta = {"yesterday": -1, "last night": -1, "today": 0, "tomorrow": 1}[label]
-                event = day + timedelta(days=delta)
-                stamp = f"{event.day} {_MONTH_NAMES[event.month - 1].title()} {event.year}"
-        except OverflowError:
-            return m[0]
-        return f"{m[0]} ({stamp})"
+                delta = amount * (7 if unit == "week" else 1)
+        return day + timedelta(days=delta), "day"
+    except (ValueError, OverflowError):
+        return None
 
-    return _RELATIVE.sub(anchor, turn.text, count=4)
+
+def _stamp(day, precision):
+    if precision == "year":
+        return str(day.year)
+    month = f"{_MONTH_NAMES[day.month - 1].title()} {day.year}"
+    return month if precision == "month" else f"{day.day} {month}"
+
+
+def _dated(turn):
+    def anchor(m):
+        when = _shift(turn.day, m)
+        return f"{m[0]} ({_stamp(*when)})" if when else m[0]
+
+    return _OFFSET.sub(anchor, turn.text, count=4) if turn.day else turn.text
+
+
+@dataclass(frozen=True)
+class GroundedAnswer:
+    """A local candidate with supporting excerpt IDs and its derivation."""
+
+    text: str
+    ids: tuple
+    method: str
+
+
+def _terms(text):
+    # Match ordinary English inflections while keeping the original quote.
+    terms = set()
+    for word in _clues(text):
+        if len(word) > 5 and word.endswith("ing"):
+            word = word[:-3]
+        elif len(word) > 4 and word.endswith("ed"):
+            word = word[:-2]
+        elif len(word) > 4 and word.endswith("s") and not word.endswith("ss"):
+            word = word[:-1]
+        if len(word) > 3 and word.endswith("e"):
+            word = word[:-1]
+        terms.add(word)
+    return terms
+
+
+class _EventGraph:
+    """Packet-local inverted edges between entities, reports and replies."""
+
+    def __init__(self, keys, sources):
+        self.events = {}
+        self.links = {}
+        self.replies = {}
+        positions = {}
+        for key in keys:
+            t = sources[key]
+            self.events[key] = t
+            positions[t.thread, t.position] = key
+            for term in _terms(t.text) | {t.speaker.casefold()}:
+                self.links.setdefault(term, set()).add(key)
+        for key, t in self.events.items():
+            parent = positions.get((t.thread, t.position - 1))
+            if parent and self.events[parent].speaker != t.speaker and "?" in self.events[parent].text:
+                self.replies[key] = parent
+
+    def reports(self, question):
+        names = {t.speaker.casefold() for t in self.events.values()}
+        asked = set(_TOKEN.findall(question.casefold())) & names
+        ignored = {"first", "last", "most", "recent", "long", "often", "many",
+                   "day", "week", "year", "month", "between"}
+        clues = _terms(question) - {w for name in names for w in _terms(name)} - ignored
+        overlap = Counter(k for w in clues for k in self.links.get(w, ()))
+        if not clues:
+            return
+        for key, t in self.events.items():
+            if asked and t.speaker.casefold() not in asked:
+                continue
+            if len(t.text) > 512 or _UNCERTAIN.search(t.text) or "?" in t.text:
+                continue
+            parent = self.replies.get(key)
+            refs = (key,)
+            if not overlap[key] and parent and overlap[parent]:
+                if _UNCERTAIN.search(self.events[parent].text):
+                    continue
+                refs = (parent, key)
+            if sum(overlap[k] for k in refs) >= (1 if "between" in question else min(2, len(clues))):
+                # A later sentence can describe a different event. Only
+                # carry a time or location from the matching statement.
+                for clause in re.split(r"(?<=[.!?])\s+", t.text):
+                    if len(refs) == 1 and not clues.intersection(_terms(clause)):
+                        continue
+                    yield clause, t.day, refs
+                    if len(refs) > 1:
+                        break
+
+
+def _direct_choice(question, choices, graph):
+    # A mere mention can be a distractor. Require a direct reply to
+    # the same question and reject ambiguous or conflicting replies.
+    prompt = _TOKEN.findall(question.casefold())
+    options = [_TOKEN.findall(x.casefold()) for x in choices]
+    found = {}
+    for key, parent in graph.replies.items():
+        if _TOKEN.findall(graph.events[parent].text.casefold()) != prompt:
+            continue
+        reply = graph.events[key].text
+        words = _TOKEN.findall(reply.casefold())
+        if _UNCERTAIN.search(reply) or "?" in reply or options.count(words) != 1 or not words:
+            return None
+        found[options.index(words)] = (parent, key)
+    if len(found) == 1:
+        i, ids = next(iter(found.items()))
+        return GroundedAnswer(choices[i], ids, "quoted reply")
+    return None
+
+
+def _extract(question, graph):
+    dates = {}
+    spans = {}
+    for text, day, refs in graph.reports(question):
+        if question.startswith(("when ", "what year ", "what month ", "how many days ", "how many weeks ")):
+            anchors = list(_OFFSET.finditer(text))
+            explicit = list(_EXPLICIT_DATE.finditer(text.casefold()))
+            if len(anchors) + len(explicit) > 1:
+                return None
+            if anchors and day:
+                value = _shift(day, anchors[0])
+                if value:
+                    dates[value] = refs
+            elif explicit:
+                window = _date_window(explicit[0][0])
+                if window:
+                    precision = "day" if window[0] == window[1] else "month"
+                    dates[date.fromisoformat(window[0]), precision] = refs
+        elif question.startswith("how often "):
+            for m in re.finditer(r"\b(?:(?:once|twice|\d+ times) (?:a|per)|every(?: other)?) "
+                                 r"(?:day|week|month|year)\b", text, re.I):
+                spans[m[0]] = refs
+        elif question.startswith("how long "):
+            for m in _DURATION.finditer(text):
+                spans[m[1]] = refs
+        elif question.startswith("where "):
+            for m in re.finditer(r"\b(?:in|at|to|from) ([A-Z][a-z]+(?: [A-Z][a-z]+){0,3})\b", text):
+                if m[1].casefold() not in _MONTH_NAMES + _WEEKDAYS and m[1].casefold() not in question:
+                    spans[m[1]] = refs
+    if len(spans) == 1:
+        text, ids = next(iter(spans.items()))
+        return GroundedAnswer(text, ids, "span")
+    if not dates:
+        return None
+    if question.startswith("how many "):
+        if (len(dates) != 2 or "between" not in question or any(p != "day" for _, p in dates)
+                or len(set(dates.values())) != 2):
+            return None
+        a, b = sorted(dates)
+        days = (b[0] - a[0]).days
+        if question.startswith("how many weeks"):
+            if days % 7:
+                return None
+            days //= 7
+        return GroundedAnswer(str(days), dates[a] + dates[b], "elapsed")
+    if len(dates) == 1:
+        key = next(iter(dates))
+    elif all(p == "day" for _, p in dates) and re.search(
+            r"\b(first|last(?! (?:week|month|year))|most recent)\b", question):
+        key = min(dates) if "first" in question else max(dates)
+        compared = tuple(dict.fromkeys(k for refs in dates.values() for k in refs))
+        dates[key] = compared
+    else:
+        return None
+    day, precision = key
+    if question.startswith("what year "):
+        precision = "year"
+    elif question.startswith("what month "):
+        if precision == "year":
+            return None
+        precision = "month"
+    return GroundedAnswer(_stamp(day, precision), dates[key], "calendar")
 
 
 @dataclass
