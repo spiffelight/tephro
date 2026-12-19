@@ -366,10 +366,16 @@ class Memory:
         if not turns or turns[-1]["role"] != "user":
             raise ValueError("cortex_context requires a final user question")
         plan = plan_question(turns[-1]["text"], dialogue=True)
-        if features is None:
-            features = {"multi_hop": True}
-        elif isinstance(features, dict):
-            features = {"multi_hop": True, **features}
+        # Only the wording is available at routing time. Short, underspecified
+        # questions and requests spanning multiple facts get more headroom.
+        words = turns[-1]["text"][:512].casefold().split()
+        broad = (plan.answer_type in {"list", "count", "frequency", "duration", "yes_no"}
+                 or len(words) <= 6 or bool({"both", "and", "likely", "might", "would"} & set(words)))
+        if features is None or isinstance(features, dict):
+            features = {"multi_hop": True, "evidence_rerank": True, "discourse": True,
+                        "associative": True, "expand_evidence": broad and chunks is None,
+                        "expand_uncertain": chunks is None and "expand_evidence" not in (features or {}),
+                        **(features or {})}
         ctx = self.context(
             conv, turns, profile=plan.profile, context_since=context_since,
             as_of=as_of, chunks=chunks, trace=trace, features=features,

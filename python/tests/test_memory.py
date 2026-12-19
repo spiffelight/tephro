@@ -114,6 +114,60 @@ def test_cortex_source_dates_fit_whole_messages(mem):
     assert ctx.block.splitlines()[1:] == [f"[2024-01-05] Sam: {bodies[k]}" for k in ctx.excerpts]
 
 
+def test_cortex_exchange_order(mem):
+    def save(i, body, title="Sam", position=None):
+        return mem.remember(title, body, about_turn=position or f"dialogue/{i}/1",
+                            slot=dict(subject="test", attribute=str(i), value="memo"))["id"]
+
+    for i in range(90):
+        detail = "I traveled" if i == 0 else "our schedule?" if i == 1 else "local places"
+        save(i, f"Zanzibar itinerary {detail} {i}")
+    save(90, "Zanzibar itinerary expedition?", "Nova", "dialogue/s/1")
+    reply = save(91, "I rode bikes.", "Sam", "dialogue/s/2")
+    for i in range(10):
+        save(i + 100, f"Zanzibar itinerary travel {i} sapphire{i}orchid")
+
+    def search(reports, exchanges):
+        return mem.cortex_context("lookup", [("user", "Which Zanzibar itinerary expedition did Sam plan?")],
+                                  chunks=50, features=dict(semantic_search=0, dialogue_usage=0,
+                                                           evidence_rerank=reports, discourse=exchanges)).excerpts
+
+    base = search(0, 0)
+    for result in [search(1, 0), search(0, 1), search(1, 1)]:
+        assert result[0] == base[0] and set(result) == set(base)
+        assert result.index(reply) < base.index(reply)
+
+
+def test_cortex_associations_and_limits(mem):
+    def save(i, body):
+        return mem.remember("Sam", body, about_turn=f"dialogue/{i}/1",
+                            slot=dict(subject="test", attribute=str(i), value="memo"))["id"]
+
+    for i in range(100):
+        save(i, f"Zanzibar itinerary local places {i}")
+    targets = set()
+    for i in range(10):
+        rare = " ".join(w + chr(97 + i) for w in ["sapphire", "orchid", "lantern", "nebula"])
+        save(i + 100, "Zanzibar itinerary expedition " + rare)
+        targets.add(save(i + 200, "Secret " + rare))
+
+    msg = [("user", "What are the Zanzibar itinerary expedition plans for Sam?")]
+    flags = dict(semantic_search=0, dialogue_usage=0)
+    wide = mem.cortex_context("wide", msg, features=flags, trace=True)
+    plain = mem.cortex_context("plain", msg, features=dict(flags, associative=0))
+    fixed = mem.cortex_context("fixed", msg, features=dict(flags, expand_evidence=0))
+    small = mem.cortex_context("small", msg, features=flags, chunks=7)
+    assert len(set(wide.excerpts)) == len(wide.excerpts) == wide.trace["evidence_limit"] == 96
+    assert len(wide.block.encode()) <= 12000
+    assert wide.excerpts[:50] == fixed.excerpts == plain.excerpts[:50]
+    assert small.excerpts == fixed.excerpts[:7]
+    assert targets & (set(wide.excerpts) - set(plain.excerpts))
+    hidden = mem.call("context", conv="hidden", turns=[dict(role="user", text=msg[0][1])],
+                      profile="speaker", exclude=list(targets),
+                      features=dict(flags, multi_hop=1, associative=1, expand_evidence=1))
+    assert targets.isdisjoint(hidden["excerpts"])
+
+
 def test_cortex_bridges_visible_turns_only(mem):
     def save(i, body, date="2024-01-01", marked=True):
         return mem.remember("Sam", body, about_turn=f"dialogue/{i}/1" if marked else None,
@@ -130,6 +184,7 @@ def test_cortex_bridges_visible_turns_only(mem):
     query = "What was Sam's Zanzibar expedition itinerary?"
     messages = [("user", query)]
     flags = {"semantic_search": 0, "dialogue_usage": 0}
+    flags["expand_evidence"] = 0
     opts = dict(trace=True, as_of="2024-12-01")
     base = mem.context("base", messages, profile="speaker", features=flags, **opts)
     off = mem.cortex_context("disabled", messages, features=dict(flags, multi_hop=0), **opts)

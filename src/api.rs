@@ -275,6 +275,11 @@ struct Plan {
     speaker: bool,
     compact_evidence: bool,
     multi_hop: bool,
+    evidence_rerank: bool,
+    discourse: bool,
+    associative: bool,
+    expand_evidence: bool,
+    expand_uncertain: bool,
     skip_dialogue_usage: bool,
     learned_rank: bool,
     sufficiency: bool,
@@ -351,6 +356,11 @@ impl Plan {
                     "sufficiency" => plan.sufficiency = on,
                     "learned_rank" => plan.learned_rank = on,
                     "multi_hop" => plan.multi_hop = on,
+                    "evidence_rerank" => plan.evidence_rerank = on,
+                    "discourse" => plan.discourse = on,
+                    "associative" => plan.associative = on,
+                    "expand_evidence" => plan.expand_evidence = on,
+                    "expand_uncertain" => plan.expand_uncertain = on,
                     "compact_evidence" => plan.compact_evidence = on,
                     "mixed_evidence" => plan.evidence = on,
                     "dialogue_usage" => plan.skip_dialogue_usage = !on,
@@ -579,7 +589,6 @@ fn context(m: &mut Tephro, a: &Value, plan: &Plan) -> Result<Value> {
             Some((lo, hi))
         } else { None };
         let default_size = if plan.evidence { 50 } else { a["k"].as_u64().unwrap_or(8) };
-        let limit = a["chunks"].as_u64().unwrap_or(default_size).min(50) as usize;
         let mut input = turns(a)?;
         let speaker = if plan.speaker && plan.evidence && plan.retrieval.reranking != Some(false) {
             anyhow::ensure!(!plan.learned_rank, "speaker context does not use learned_rank");
@@ -591,16 +600,26 @@ fn context(m: &mut Tephro, a: &Value, plan: &Plan) -> Result<Value> {
                 || q.split_whitespace().any(|w| matches!(w, "both" | "and" | "different" | "activities" | "things" | "all" | "some"))
         }) { 36 } else { 20 };
         let mut ex = m.explain_resolve(&input, &opts);
+        let mut top = ex.candidates.iter().filter(|c| !c.in_context);
+        let close = matches!((top.next(), top.next()), (Some(a), Some(b)) if b.p >= a.p * 0.65);
+        let expanded = (plan.expand_evidence || (plan.expand_uncertain && close))
+            && plan.evidence && !plan.learned_rank
+            && plan.retrieval.reranking != Some(false);
+        let ceiling = if expanded { 96 } else { 50 };
+        let limit = a["chunks"].as_u64().unwrap_or(if expanded { ceiling } else { default_size }).min(ceiling) as usize;
         let scores = if plan.learned_rank {
             Some(m.learned_context(&mut ex.candidates, input.last().map_or("", |t| t.text.as_str()), plan.sufficiency)?)
         } else { None };
         let stopped = plan.sufficiency && scores.as_ref().is_some_and(|s| !s.is_empty());
         let limit = if stopped { limit.min(10) } else { limit };
-        let bridge_query = if plan.multi_hop && speaker.is_some() && limit == 50 {
+        let bridge_query = if plan.multi_hop && speaker.is_some() && limit >= 50 {
             input.last().map(|turn| turn.text.as_str())
         } else { None };
         let selection = crate::memory::EvidenceSelection {
             bridge_query,
+            evidence_rerank: plan.evidence_rerank && speaker.is_some(),
+            discourse: plan.discourse && speaker.is_some(),
+            associative: plan.associative,
             limit, breadth: if plan.evidence { breadth } else { limit },
             speaker, compact: plan.compact_evidence, window,
             source_dates: temporal && a["source_dates"] == true,
@@ -612,6 +631,7 @@ fn context(m: &mut Tephro, a: &Value, plan: &Plan) -> Result<Value> {
         if a["trace"] == true {
             result["trace"] = ranked_trace(&ex.candidates, r.timing_us);
             if let Some(scores) = scores { result["trace"]["rank_scores"] = json!(scores); }
+            if expanded { result["trace"]["evidence_limit"] = json!(limit); }
             if plan.multi_hop { result["trace"]["bridge_count"] = json!(bridges); }
             if let Some(span) = window { result["trace"]["date_window"] = json!(span); }
             if let Some(name) = speaker { result["trace"]["speaker"] = json!(name); }

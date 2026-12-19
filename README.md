@@ -73,23 +73,35 @@ labels. For a strict archive cutoff, use the `as_of` argument. See the
 
 ### Connecting evidence across conversations
 
-When a question names one speaker and requests the full 50 results,
-`cortex_context` follows uncommon terms from the first six messages.
-For example, the name of a project in a trip report can lead to another
-conversation about that project. Up to five links can fill the end of
-the result list. The first 45 results keep their order. The search uses
-the existing index and makes no model calls for these links.
+For a single named speaker, Cortex keeps the leading result and can
+reorder positions 2–30. It favors first-person reports and connects
+questions with replies from the other speaker in the same session.
+At 50 results or more, it follows uncommon words in six original
+matches to find up to five links. Expanded searches use ten original
+matches and reward agreement across messages for up to ten more links.
+These lookups reuse the lexical index and never follow a new link again.
 
 ```python
-ctx = db.cortex_context("lookup", messages, trace=True)
-print(ctx.trace["bridge_count"])  # Number of linked messages included
-fast = db.cortex_context("lookup", messages, features={"multi_hop": 0})
+ctx = db.cortex_context("lookup", messages, trace=True)  # Automatically adapt — scope, confidence
+print(ctx.trace["bridge_count"])
+fixed = db.cortex_context("lookup", messages, chunks=50)
+previous = db.cortex_context("lookup", messages, features={
+    "evidence_rerank": 0, "discourse": 0, "associative": 0, "expand_evidence": 0,
+})
 ```
 
-Use the switch to keep the previous ranking for latency-sensitive calls.
-Smaller result limits, ambiguous speakers and count or frequency questions
-already skip this step. Ordinary `context` calls keep their defaults.
-See the [multi-hop replay](docs/TRAINING.md#28-cortex-multi-hop-retrieval).
+By default, short or broad questions and close leading retrieval scores
+can raise the ceiling from 50 to 96 whole messages. The block still fits
+12,000 bytes (8,500 in compact mode). An explicit `chunks` disables
+automatic expansion. Set `expand_evidence` to 1 to request the larger
+ceiling explicitly or 0 to stay at 50 or fewer. Set `expand_uncertain`
+to 0 to disable the score-based trigger alone. The trace reports
+`evidence_limit` on expanded searches.
+
+`multi_hop=0` disables both kinds of links. Ambiguous speakers and
+count or frequency questions skip speaker-specific ranking and links.
+Ordinary `context` calls keep their defaults.
+See the [paired Cortex replay](docs/TRAINING.md#30-cortex-adaptive-evidence).
 
 ## 1. What Tephro Is & How It Works
 

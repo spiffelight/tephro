@@ -2027,3 +2027,91 @@ reduced extra work. The ignored target/probes/chbench.py runs both arms
 on one index per archive and validates against timed.json. Pass hops.json
 from that directory as an argument to rescore. Missing input failed
 loudly. Separate hops-0.json through hops-2.json retain the repeat runs.
+
+## 29. Cortex missed evidence at 9317090
+
+The offline audit verified all 1,536 ordered lists against section 28.
+There were 70 misses and 139 partial matches, with 362 missing labeled
+turns across questions. The 209 incomplete sets split into four groups
+using the first applicable rule below.
+
+1. For 57 questions all missing labels appeared in the 128 raw results.
+2. For 48 more, every label outside that pool was within two positions
+   of a returned message in its session.
+3. For 68 more, every remaining distant label shared a non-query word
+   with a top-ten message. This check uses lowercase ASCII letter runs
+   of length four or more occurring in 2–20 messages in the conversation.
+4. For 36, at least one label was beyond all those routes.
+
+These are possibilities identified using known labels. Shared words
+occurred in 997 of 2,080 random controls using ten non-gold messages
+per draw, so the third route needs stronger evidence. Simulating the
+replacement of the last five results with unseen replies in first-result
+order (+1, -1, +2, -2), retaining the original list when short or over
+the byte limit, gained nine complete sets and lost 19.
+
+To avoid re-indexing during diagnosis, we cached raw traces only for
+incomplete cases and reused the saved rankings. Missing input failed
+loudly. The local ignored target/probes/Cortex-LoCoMo-misses.csv was
+read back and checked against all 209 rows. Section 19 exclusions
+still apply. No label changes, reader calls or answer scoring.
+
+## 30. Cortex adaptive evidence
+
+Compared with 9317090 on the same 1,536 questions and 5,882 turns.
+Section 19 exclusions apply (446 adversarial and four unlabeled questions,
+two unresolved references). This is exploratory retrieval on a reused
+archive. No reader, judge, paid calls or measurement of answer accuracy.
+
+Three offline paired runs alternated call order by question with dialogue
+usage off. Each baseline ranking matched the saved section 28 output.
+All repeats agreed on ordered IDs and byte counts. We checked unique
+IDs, exact source text, dates, result limits and the 12,000-byte cap.
+Times are medians of three per-run statistics for the Python context
+call, including planning. They exclude indexing and answer generation.
+
+| Mode | Hit@10 | Hit@50 | Complete@50 | Any in block | Complete in block | Median | p95 | Mean bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Previous | 1299 | 1466 | 1327 | 1466 | 1327 | 0.782 ms | 1.108 ms | 9724 |
+| Adaptive | 1311 | 1466 | 1327 | 1478 | 1346 | 0.806 ms | 1.134 ms | 10961 |
+
+The first result stayed at 726 hits. Top ten gained 15 questions and
+lost three. All first-50 sets matched. The full block gained 12 hits
+and 19 complete sets without losses. Of 1,536 questions, 58 still had
+no hit and 132 had partial evidence. Reaching 98% needs 28 more hits or
+160 more complete sets, depending on the metric.
+
+| Question type | N | Any before → after | Complete before → after |
+|---|---:|---:|---:|
+| Multi-hop | 282 | 270 → 273 | 163 → 170 |
+| Temporal | 321 | 304 → 308 | 293 → 298 |
+| Open domain | 92 | 71 → 74 | 52 → 57 |
+| Single hop | 841 | 821 → 823 | 819 → 821 |
+
+The planner permits extra messages for lists, counts, frequency,
+duration, yes/no questions, short prompts (six words or fewer), or
+specific conjunctions and uncertainty cues. A second eligible score
+at least 65% of the first also qualifies. This heuristic uses no labels.
+For the 765 queries actually returning over 50 messages, median latency
+went from 0.777 to 0.814 ms. For the other 771 it went from 0.788 to
+0.798 ms. Extra context can increase downstream reading costs.
+
+### Component checks
+
+With the same adaptive expansion, first-person weighting alone yielded
+1302 top-ten hits, discourse alone 1309 and both 1311. Without extra
+associations the block reached 1475 hits and 1345 complete. Always
+expanding without the three new ranking changes reached 1477 and 1350
+at 11954 mean bytes. The adaptive default saved space and recovered
+one more hit at the cost of four complete sets versus that alternative.
+
+An earlier pass reranked the entire pool and lost five net hits at 50.
+We limited reordering to the leading 30 when they fit and kept the
+original anchors for associations. The first six and wider ten now
+share one index traversal. A bit mask counts distinct supporting turns.
+
+For faster iteration we compared seven configurations per archive load,
+then timed only paired runs in isolation. Separate ignored run32 files
+let us verify all ordered lists without reindexing. The scratch timing
+check rejected an intentionally empty repeat. Generated results stay
+under target/probes and are excluded from Git.
