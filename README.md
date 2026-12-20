@@ -10,7 +10,6 @@ to a language model. This branch is the release baseline.
 | Branch | Use it for | What changes |
 |---|---|---|
 | [Stock](https://github.com/spiffelight/tephro/tree/main) | Local memory in an application | The release baseline for notes, chat history and vaults |
-| [Dev](https://github.com/spiffelight/tephro/tree/dev) | Testing changes headed for stock | Same engine as stock at this comparison |
 | [Lab](https://github.com/spiffelight/tephro/tree/codex/tephro-lab) | Large collections and retrieval experiments | Workload profiles, optional acceleration and speaker-aware search |
 | [Cortex](https://github.com/spiffelight/tephro/tree/codex/tephro-cortex) | Answering questions across conversations | Selects evidence, resolves relative dates and can extract short answers |
 
