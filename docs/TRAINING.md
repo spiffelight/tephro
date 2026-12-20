@@ -2831,3 +2831,84 @@ The local comparison keyed reader outputs by the complete input set,
 checked each changed question ID and compared full text, source IDs and
 local answers before scoring. This avoided repeating generation for
 unchanged inputs while testing four different trimming policies.
+
+## 40. Learned evidence selection
+
+We used the 1,536 labeled questions from section 37 and the local
+[9B reader comparison](https://github.com/spiffelight/tephro/blob/779114bb17f25c92905b0c6fa74a4d402685ffba/docs/TRAINING.md#38-reader-and-evidence-comparison).
+The previous section measured compilation plus direct resolution. Here
+both compression and direct extraction were disabled to isolate selection.
+This is development data, with conversations held out for ranker fitting.
+The existing retrieval pipeline has been tuned on LoCoMo.
+
+### Design
+
+Each fold held out one of ten conversations. The other nine supplied
+positive and negative pairs among the first twelve retrieved IDs.
+Unlabeled candidates within a question count as negatives, so incomplete
+annotations can penalize useful messages. We fit twelve coefficients
+over six passes of regularized pairwise logistic updates. Inputs include
+rank, speaker alignment, first person, question form, length, temporal
+cues, term coverage, inverse frequency and reply context. No answer,
+category or supporting ID is available to the scoring function. Only
+the training loss uses the annotated IDs.
+
+The selector orders up to twelve visible candidates, then fills the
+initial five slots in that order. The usual adaptive policy can expand
+to eight. Without a selector, the original final-slot heuristic remains.
+Each fold produced one model. No benchmark weights are shipped.
+
+### Reader results
+
+| Measure | Cortex adaptive | Synapse learned |
+|---|---:|---:|
+| Any labeled turn in reader input | 1,251 | 1,253 |
+| All labeled turns present | 1,042 | 1,042 |
+| Normalized exact | 442 (28.78%) | 445 (28.97%) |
+| Mean token F1 | 52.66% | 52.84% |
+| Judge accepted | 784 (51.04%) | 782 (50.91%) |
+| Mean prompt tokens | 397.19 | 400.13 |
+| Generation cap reached | 2 | 4 |
+
+The local Qwen3.5-9B Q4_K_M reader ran with temperature zero, seed 44,
+thinking disabled, a 36-token cap and a newline stop. The same model
+judged factual equivalence against references without seeing the mode.
+Self-grading can be biased. These figures are distinct from human accuracy
+and from retrieval coverage. Of 306 changed answers, 27 gained and 24
+lost exact matches. The judge accepted 38 newly correct answers and
+rejected 40 previously accepted answers. Keep the selector opt-in.
+
+### Local cost
+
+We alternated all six execution orders over identical saved retrieval
+lists. Values are medians of six passes. We timed compile_evidence alone,
+excluding initial retrieval, local resolution, generation and judging.
+
+| Mode | Median µs | p95 µs |
+|---|---:|---:|
+| Cortex 779114b | 289.55 | 574.55 |
+| Synapse indexed | 130.23 | 226.90 |
+| Synapse learned | 113.58 | 191.75 |
+
+Caching normalized terms and clause polarity at ingestion accounts for
+much of the difference. Learned selection replaces the final-slot scan.
+Ten indexes took 348 ms to build (median of three passes). Tracemalloc
+reported 8,800,591 retained bytes beyond the in-memory source turns.
+This excludes native memory, reader weights and training pairs. The
+coefficient tuple and floats occupied 424 bytes on this interpreter.
+Generation was batched and cached, so end-to-end speed is unverified.
+
+### Verification and efficiency
+
+Generation dominated runtime. We reused 194 identical reader inputs,
+generated 1,342 changed inputs, and ran 211 new judgments after matching
+question and answer pairs and accepting case/space matches. A separate
+audit recomputed all metrics from raw answers and votes and rejected
+an intentionally incomplete run. Replacing cached sets with tuples
+preserved all ten fitted models, all selected IDs and every prompt.
+The baseline matched all 1,536 original inputs. All 115 Python tests passed.
+
+The comparison in the README is checked against the pinned OmniMemEval
+table by sorting its 21 reproduced rows. An altered score failed the
+check. That report has no per-system timing column. We leave cells blank
+with a dash because unrelated vendor latencies measure different runs.

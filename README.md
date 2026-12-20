@@ -7,22 +7,57 @@ memory. The application owns the vault and controls which IDs are visible.
 
 ## Measurements
 
-We replayed 5,882 LoCoMo turns and 1,536 questions. Building ten indexes
-took 181 ms. The parser extracted 159 action clauses, 292 date hints and
-110 additional history records. Of those records, 108 were relationship
-mentions and two described acquisitions. Most mentions gave no name.
-These are counts, without validation of factual accuracy.
+On 1,536 LoCoMo questions the best judged Synapse mode used the
+original adaptive ranking. The optional selector trained on nine other
+conversations for each held-out conversation. Both paths used local
+Qwen3.5-9B as reader and judge. Compression and direct extraction were off.
 
-| Evidence compilation and direct answer attempt | Median | p95 |
-|---|---:|---:|
-| Plain mapping | 276.1 µs | 666.8 µs |
-| Synapse | 235.5 µs | 538.7 µs |
-| Synapse with optional trimming | 239.6 µs | 674.3 µs |
+| Mode | Exact | Judged | Compile median / p95 |
+|---|---:|---:|---:|
+| Cortex | 28.78% | 51.04% | 0.290 / 0.575 ms |
+| Synapse indexed | 28.78% | 51.04% | 0.130 / 0.227 ms |
+| Synapse learned | 28.97% | 50.91% | 0.114 / 0.192 ms |
 
-Default reader inputs matched Cortex on all 1,536 questions. Trimming
-saved 28 of 610,082 prompt tokens and increased tail latency. **Leave
-it off** for this workload. See the [experiment](docs/TRAINING.md#39-history-and-reversible-trimming)
-for the scope, risks and earlier variants.
+These times cover evidence compilation from ranked IDs. Retrieval and
+generation are separate. The index used 8.39 MiB of Python allocations
+beyond the original 5,882 turns and took 348 ms to build. The learned
+selector is faster here but shows no clear accuracy gain. See the
+[paired results](docs/TRAINING.md#40-learned-evidence-selection).
+
+## Learned evidence selection
+
+Train once offline with examples from separate conversations. Each example
+holds a question, a Synapse index, visible retrieval results in rank order
+and the supporting source IDs. At least one query must have a visible
+positive and a negative. Tune and evaluate on disjoint conversations.
+
+```python
+from tephro import Context, DialogueTurn, EvidenceSelector, Synapse
+
+training = Synapse()
+training.ingest("a", DialogueTurn("art", 1, "Jo", "I paint."))
+training.ingest("b", DialogueTurn("art", 2, "Sam", "I enjoy skating."))
+model = EvidenceSelector.fit([
+    ("Who paints?", training, ["b", "a"], ["a"]),
+    ("Who enjoys skating?", training, ["a", "b"], ["b"]),
+])
+
+archive = Synapse()
+archive.ingest("x", DialogueTurn("trip", 1, "Bo", "I like cycling."))
+archive.ingest("y", DialogueTurn("trip", 2, "Lee", "I like swimming."))
+ctx = Context("", "t", "ok", 0, excerpts=["x", "y"])
+evidence = ctx.compile_evidence("Who likes swimming?", archive,
+    selector=model, adaptive=True, limit=8, compress=False)
+print(evidence.text)
+```
+
+This small example illustrates the API. For real use supply the context
+returned by retrieval and representative labels. Save `model.weights`
+as JSON and restore with `EvidenceSelector(weights)`. Training keeps
+pair differences in memory. Serving requires only twelve coefficients
+and the indexed turns. No model file or third-party ML package is needed.
+The selector takes up to twelve visible IDs for cross-session questions.
+Omit `selector` to preserve the original ranking. Compression stays off.
 
 ## Try structured ingestion
 
@@ -91,6 +126,36 @@ Use `evidence.trimmed_ids` to audit changes and `evidence.full_text` to
 retry with the full selection. Recheck access after permission changes.
 The history index is available for inspection and helps protect messages
 during trimming. It does not silently insert new evidence into answers.
+
+## LoCoMo at a glance
+
+| Run | Answers | Local ms | Tokens |
+|---|---:|---:|---:|
+| Lab · Reasoning | 91.00% | 1.206 | 14,827 |
+| Stock · Shortlist + tools | 88.00% | 0.690 | 5,066 |
+| Cortex · Adaptive 9B | 51.04% | 0.290 | 397 |
+| Synapse · Indexed 9B | 51.04% | 0.130 | 397 |
+| 1 · AI-Memory-Book | 92.14% | — | 11,060 |
+| 2 · Counterparts | 90.97% | — | 3,868 |
+| 3 · cachly | 90.71% | — | 6,673 |
+| 4 · MemOS | 90.65% | — | 2,539 |
+| 5 · ThreadAtlas | 88.90% | — | 6,213 |
+| 6 · Maasv | 87.73% | — | 1,551 |
+| 7 · CPersona | 84.03% | — | 4,441 |
+| 8 · Cognee | 83.48% | — | 32,532 |
+| 9 · EverOS | 82.75% | — | 8,559 |
+| 10 · Hindsight | 81.99% | — | 24,683 |
+
+[OmniMemEval top ten](https://github.com/MemTensor/OmniMemEval/blob/a396a2ed19c4b7e8c112d06dbf0d611227f0056a/docs/user_memory/benchmark_results/locomo.md)
+by judged answers on 1,540 questions. Readers and judges vary. A dash means timing was unavailable.
+Tokens are mean reader input, a cost proxy.
+
+Tephro runs are separate. [Stock](https://github.com/spiffelight/tephro/blob/main/eval/results/tephro_locomo_summary.json)
+and [Lab](https://github.com/spiffelight/tephro/blob/codex/tephro-lab/docs/TRAINING.md#15-single-pass-answer-reasoning)
+used DeepSeek Flash on 300 questions, with median local context time.
+[Cortex](https://github.com/spiffelight/tephro/blob/codex/tephro-cortex/docs/TRAINING.md#38-reader-and-evidence-comparison)
+and local Synapse share identical inputs for 1,536 questions, Qwen3.5-9B as reader
+and judge, and median compilation times after retrieval. All timings exclude generation.
 
 ## Choose a branch
 

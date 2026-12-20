@@ -566,6 +566,72 @@ def test_synapse_preserves_compiler_output():
             assert actual.resolve(q, index) == expected.resolve(q, turns)
 
 
+def test_selector_learns_from_supporting_ids_and_respects_visibility():
+    from tephro import Synapse, EvidenceSelector
+
+    archive = Synapse()
+    for key, who, text in [("a", "Sam", "I enjoy skating."), ("b", "Jo", "I paint."),
+                           ("secret", "Sam", "I prefer skating on ice.")]:
+        archive.ingest(key, DialogueTurn(key, 1, who, text))
+    examples = [("Who enjoys skating?", archive, ["b", "a"], ["a"]),
+                ("Who paints?", archive, ["a", "b"], ["b"])]
+    model = EvidenceSelector.fit(examples, epochs=20)
+    assert model == EvidenceSelector.fit(examples, epochs=20)
+    assert model.rank("Who enjoys skating?", archive, ["b", "a"]) == ("a", "b")
+    assert model.rank("Who paints?", archive, ["a", "b"]) == ("b", "a")
+    ctx = Context("", "t", "ok", 0, excerpts=["b", "a"])
+    q = "Who enjoys skating?"
+    before = ctx.compile_evidence(q, archive, limit=1)
+    learned = ctx.compile_evidence(q, archive, selector=model, limit=1)
+    assert learned.ids == ("a",) and not learned.trimmed_ids
+    assert "secret" not in learned.ids and "ice" not in learned.text
+    assert ctx.compile_evidence(q, archive, limit=1) == before
+    assert ctx.excerpts == ["b", "a"]
+    assert EvidenceSelector(list(model.weights)) == model
+
+
+def test_selector_guards_and_candidate_bounds():
+    from tephro import Synapse, EvidenceSelector
+
+    idx = Synapse()
+    for i in range(13):
+        idx.ingest(str(i), DialogueTurn("t", i, "Sam", str(i)))
+    model = EvidenceSelector((0.,) * 12)
+    assert model.rank("q", idx, iter(idx)) == tuple(idx)[:12]
+    assert model.rank("q", idx, ["3", "3", "2"]) == ("3", "2")
+    assert not model.rank("q", idx, [])
+    with pytest.raises(ValueError):
+        EvidenceSelector((0.,))
+    with pytest.raises(ValueError):
+        EvidenceSelector((float("nan"),) * 12)
+    with pytest.raises(ValueError):
+        EvidenceSelector.fit([("q", idx, idx.keys(), ["12"])])
+    ctx = Context("", "t", "ok", 0, excerpts=list(idx))
+    with pytest.raises(ValueError):
+        ctx.compile_evidence("q", idx, limit=13, selector=model)
+    with pytest.raises(ValueError):
+        ctx.compile_evidence("q", dict(idx), selector=model)
+    with pytest.raises(ValueError):
+        ctx.compile_evidence("q", idx, single_thread=True, selector=model)
+
+
+def test_selector_replacement_and_cached_denial_cleanup():
+    from tephro import Synapse, EvidenceSelector
+
+    idx = Synapse()
+    idx.ingest("a", DialogueTurn("t", 1, "Sam", "I never painted. Why?"))
+    idx.ingest("b", DialogueTurn("t", 2, "Sam", "I painted."))
+    ctx = Context("", "t", "ok", 0, excerpts=["a", "b"])
+    for text in ("I never painted. Why?", "I painted.", "I never painted."):
+        idx.ingest("a", DialogueTurn("t", 1, "Sam", text))
+        q = "When did Sam paint?"
+        assert ctx.compile_evidence(q, idx, adaptive=True) == ctx.compile_evidence(q, dict(idx), adaptive=True)
+    idx.discard("a")
+    assert "a" not in idx._features and "a" not in idx._clauses
+    with pytest.raises(KeyError):
+        EvidenceSelector((0.,) * 12).rank("paint", idx, ["a"])
+
+
 def test_synapse_chronology_and_visibility():
     from datetime import date
     from tephro import Synapse

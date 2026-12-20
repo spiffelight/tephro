@@ -24,6 +24,8 @@ from __future__ import annotations
 import json
 from datetime import date, timedelta
 from collections import Counter
+from itertools import islice
+from operator import mul
 import os
 import re
 import sys
@@ -36,7 +38,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Union
 
 from ._tephro import INSTRUCTIONS, Core
 
-__all__ = ["Synapse", "MemoryFact", "EventRole", "GroundedAnswer", "DialogueTurn", "Evidence", "Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "TephroError"]
+__all__ = ["Synapse", "EvidenceSelector", "MemoryFact", "EventRole", "GroundedAnswer", "DialogueTurn", "Evidence", "Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "TephroError"]
 
 MODEL_REPO = "minishlab/potion-base-8M"
 MODEL_FILES = ("config.json", "tokenizer.json", "model.safetensors")
@@ -613,6 +615,8 @@ class Synapse(Mapping[str, DialogueTurn]):
         self._postings = {}
         self._facts = {}
         self._subjects = {}
+        self._features = {}
+        self._clauses = {}
 
     def __getitem__(self, key):
         return self._turns[key]
@@ -640,8 +644,14 @@ class Synapse(Mapping[str, DialogueTurn]):
         roles = tuple(_roles(key, turn))
         anchors = []
         rendered = _dated(turn, anchors)
+        text = turn.text[:512]
+        features = (tuple(_terms(text)), "?" in text, bool(re.search(r"\b(?:I|my|we|our)\b", text, re.I)),
+                    bool(anchors or re.search(r"\d", text)), len(text) / 512)
         self.discard(key)
         self._turns[key] = turn
+        self._features[key] = features
+        if "?" in text or _DENIAL.search(text):
+            self._clauses[key] = tuple((neg, tuple(words)) for neg, words in _clause_terms(text))
         if facts:
             self._facts[key] = facts
             for fact in facts:
@@ -670,6 +680,8 @@ class Synapse(Mapping[str, DialogueTurn]):
                         del self._postings[field]
         self._dates.pop(key, None)
         self._anchors.pop(key, None)
+        self._features.pop(key, None)
+        self._clauses.pop(key, None)
         self._turns.pop(key, None)
 
     def history(self, subject: str, *, visible: Iterable[str],
@@ -772,6 +784,85 @@ def _terms(text):
     return terms
 
 
+@dataclass(frozen=True)
+class EvidenceSelector:
+    """Small pairwise ranker. Fit on separate labeled conversations.
+
+    Examples are (question, Synapse, ranked visible IDs, supporting IDs).
+    Only numeric weights survive training. Keep evaluation archives separate.
+    """
+
+    weights: tuple
+
+    def __post_init__(self):
+        from math import isfinite
+        if len(self.weights) != 12 or not all(isfinite(x) for x in self.weights):
+            raise ValueError("expected 12 finite coefficients")
+        object.__setattr__(self, "weights", tuple(self.weights))
+
+    @staticmethod
+    def _features(question, index, keys):
+        terms = _terms(question)
+        actors = set(_TOKEN.findall(question[:512].casefold()))
+        names = {index[k].speaker.casefold() for k in keys}
+        terms -= names
+        target = actors & names
+        matches = [terms.intersection(index._features[k][0]) for k in keys]
+        counts = Counter(w for hit in matches for w in hit)
+        time_query = bool(actors & {"when", "year", "date", "month", "long"})
+        previous = {}
+        for i, key in enumerate(keys):
+            turn = index[key]
+            _, asks, first, dated, length = index._features[key]
+            hits = matches[i]
+            prior = previous.get((turn.thread, turn.position - 1))
+            same = turn.speaker.casefold() in target
+            yield (1 / (1 + i), 1 / (3 + i) * 3, i / len(keys), same, asks,
+                   first, length, len(hits) / max(1, len(terms)),
+                   sum(1 / counts[w] for w in sorted(hits)), same and first,
+                   time_query and dated, bool(prior and prior[0] and prior[1] != turn.speaker))
+            previous[turn.thread, turn.position] = (asks, turn.speaker)
+
+    @classmethod
+    def fit(cls, examples, *, epochs=6):
+        """Deterministic pairwise logistic updates with bounded examples per query."""
+        from math import exp, sqrt
+        if not isinstance(epochs, int) or not 1 <= epochs <= 50:
+            raise ValueError("epochs must be between 1 and 50")
+        pairs = []
+        for question, index, visible, gold in examples:
+            if not isinstance(index, Synapse):
+                raise TypeError("training requires a Synapse source index")
+            keys = tuple(dict.fromkeys(islice(visible, 12)))
+            labels = set(gold)
+            rows = list(cls._features(question, index, keys))
+            for k, pos in zip(keys, rows):
+                if k in labels:
+                    for other, neg in zip(keys, rows):
+                        if other not in labels:
+                            pairs.append(tuple(a - b for a, b in zip(pos, neg)))
+        if not pairs:
+            raise ValueError("need visible positive and negative evidence")
+        weights = [0.] * 12
+        for epoch in range(epochs):
+            rate = .08 / sqrt(epoch + 1)
+            for diff in pairs:
+                margin = sum(w * v for w, v in zip(weights, diff))
+                gradient = 1 / (1 + exp(min(50., margin)))
+                for j, v in enumerate(diff):
+                    weights[j] += rate * (gradient * v - .001 * weights[j])
+        return cls(tuple(weights))
+
+    def rank(self, question, index, visible):
+        """Return at most 12 visible IDs, with stable input order on ties."""
+        if not isinstance(index, Synapse):
+            raise TypeError("ranking requires a Synapse source index")
+        keys = tuple(dict.fromkeys(islice(visible, 12)))
+        scores = [sum(map(mul, self.weights, row))
+                  for row in self._features(question, index, keys)]
+        return tuple(keys[i] for i in sorted(range(len(keys)), key=scores.__getitem__, reverse=True))
+
+
 class _EventGraph:
     """Packet-local inverted edges between entities, reports and replies."""
 
@@ -784,7 +875,8 @@ class _EventGraph:
             t = sources[key]
             self.events[key] = t
             positions[t.thread, t.position] = key
-            for term in _terms(t.text) | {t.speaker.casefold()}:
+            words = sources._features[key][0] if isinstance(sources, Synapse) else _terms(t.text)
+            for term in set(words) | {t.speaker.casefold()}:
                 self.links.setdefault(term, set()).add(key)
         for key, t in self.events.items():
             parent = positions.get((t.thread, t.position - 1))
@@ -906,6 +998,12 @@ def _extract(question, graph):
     return GroundedAnswer(_stamp(day, precision), dates[key], "calendar")
 
 
+def _clause_terms(text):
+    for clause in re.split(r"(?<=[.!?;])\s+", text):
+        if "?" not in clause:
+            yield bool(_DENIAL.search(clause)), _terms(clause)
+
+
 def _adaptive_packet(question, keys, turns, selected, maximum, plan, sources):
     # A Beta(1,1) prior per clue. Count each speaker/thread only once
     # per polarity. This measures lexical support, not answer correctness.
@@ -918,7 +1016,8 @@ def _adaptive_packet(question, keys, turns, selected, maximum, plan, sources):
 
     def matching(i):
         if i not in matches:
-            matches[i] = clues.intersection(_terms(turns[i].text))
+            terms = sources._features[keys[i]][0] if isinstance(sources, Synapse) else _terms(turns[i].text)
+            matches[i] = clues.intersection(terms)
         return matches[i]
     seen = set()
     roles = []
@@ -937,11 +1036,10 @@ def _adaptive_packet(question, keys, turns, selected, maximum, plan, sources):
             return
         # A question or denial in the following sentence does not
         # change the polarity of an earlier report.
-        for clause in re.split(r"(?<=[.!?;])\s+", text):
-            if "?" not in clause:
-                negative = bool(_DENIAL.search(clause))
-                for w in clues.intersection(_terms(clause)):
-                    support[w][negative].add(source)
+        clauses = sources._clauses[keys[i]] if isinstance(sources, Synapse) else _clause_terms(text)
+        for negative, words in clauses:
+            for w in clues.intersection(words):
+                support[w][negative].add(source)
 
     for i in selected:
         observe(i)
@@ -1023,7 +1121,8 @@ class Context:
     def compile_evidence(self, question: str, sources: Mapping[str, DialogueTurn], *,
                          choices: Iterable[str] = (), single_thread: bool = False,
                          limit: int = 5, adaptive: bool = False,
-                         compress: bool = False) -> Evidence:
+                         compress: bool = False,
+                         selector: Optional[EvidenceSelector] = None) -> Evidence:
         """Compile only visible IDs using caller-supplied original turns.
 
         Use single_thread for self-contained conversations. Otherwise link
@@ -1031,6 +1130,8 @@ class Context:
         Adaptive mode uses up to 32 visible IDs for close thread decisions.
         For cross-session questions it starts with up to five turns and
         expands to at most limit. Confidence measures initial support.
+        Supply a fitted selector for cross-session Synapse queries with
+        limit <= 12. It reorders only the first 12 visible messages.
         compress=True trims low-overlap trailing sentences for factual
         questions. Use Evidence.full_text to retry with the full selection.
         """
@@ -1041,10 +1142,14 @@ class Context:
             limit = min(5, limit)
         confidence, disputed, roles, reconsidered = None, False, (), False
         keys = self.excerpts[:max(12, maximum)]
+        if selector is not None:
+            if single_thread or not isinstance(sources, Synapse) or maximum > 12:
+                raise ValueError("selector requires Synapse, cross-session mode and limit <= 12")
+            keys = selector.rank(question, sources, keys)
         if not keys:
             return Evidence((), "")
         turns = [sources[k] for k in keys]
-        topic = _clues(question)
+        topic = _clues(question) if selector is None or compress else set()
         choices = tuple(choices)
         alternatives = _clues(" ".join(choices)) - topic
         query = topic | alternatives
@@ -1088,7 +1193,7 @@ class Context:
                 if identity in seen:
                     continue
                 seen.add(identity)
-                if len(selected) < max(1, limit - 1):
+                if len(selected) < (limit if selector is not None else max(1, limit - 1)):
                     selected.append(i)
                 else:
                     candidates.append(i)
