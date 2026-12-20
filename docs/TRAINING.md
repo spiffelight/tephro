@@ -2870,3 +2870,48 @@ We reused saved ranked IDs to confirm source counts at both cutoffs
 and checked the ten peer rows against the pinned report. Keeping the
 measurement procedure here lets the four guides share a single visible
 table without repeating the full methodology. No search code changed.
+
+### Coverage recovered from published search logs
+
+Each archive has 1,540 successful queries in the same order within each
+of the ten [LoCoMo conversations](https://github.com/snap-research/locomo/blob/main/data/locomo10.json).
+We checked the question text and order, including duplicates. Four
+questions have no usable source labels. The other 1,536 match the Tephro
+labels question by question. We counted a question once per column.
+
+| Search log | Any | All | First 10 | First 50 | SHA-256 prefix |
+|---|---:|---:|---:|---:|---|
+| [Maasv](https://github.com/maasv-ai/omnimemeval-results/blob/main/locomo-20261031-r2/results/maasv-maasv_v0448_locomo_r2/maasv_locomo_search_results.json) | 1,405 | 1,222 | 759 | 1,405 | b212191fcdc0 |
+| [ThreadAtlas](https://github.com/jhffmn82/threadatlas/blob/main/omnimemeval/baseline/locomo/results/locomo/threadatlas-base-full/threadatlas_locomo_search_results.json) | 1,353 | 1,157 | 1,072 | 1,352 | f10d8d3dc188 |
+| [cachly](https://github.com/cachly-dev/OmniMemEval/releases/tag/cachly-locomo-results-20261030) | 1,371 | 1,202 | 910 | 1,255 | c29bc7eb9053 |
+| [Counterparts](https://github.com/mlapeter/counterparts-omnimemeval/releases/tag/omnimemeval-runs-2026-12) (sessions) | 1,507 | 1,405 | 1,494 | 1,507 | 555b5d90c24b |
+
+These are our calculations on returned context. We kept each source
+once in order of appearance. That order can differ from relevance rank.
+The cutoffs apply to the identifiable sources available, even when
+fewer than 50 are returned.
+
+- Maasv returns up to 20 distinct messages oldest first. We matched
+  timestamp, speaker and message text, normalizing whitespace and
+  zero-width joiners. We left 24 unmatched occurrences out. The largest
+  UTF-8 context was 11,902 bytes, including repeated text.
+- ThreadAtlas cites session timestamps and one-based turn numbers.
+  We counted explicit references even when the passage was abbreviated.
+- For cachly we matched complete speaker and message strings unique
+  within the date, normalizing whitespace and removing added ISO date
+  annotations in parentheses. Edited messages can be missed.
+- Counterparts tags summaries with sessions. We checked the dates on
+  all 56,790 tags and compared distinct sessions with the sessions
+  containing the labeled messages. A session hit can miss the relevant
+  message entirely. These percentages cannot rank message retrieval.
+
+The remaining reports did not provide enough matching source data for
+these cutoffs. The AI-Memory-Book audit gives reader input statistics
+without per-query search times. Cognee's small production example also
+allocates 16 GB to PostgreSQL. Hindsight's image size is for AMD64.
+Neither sizing example measures the timed workload.
+
+For repeat checks, index unique dialogue strings by date once per
+conversation. This cut the four-log check from about 28 to 8 seconds.
+Verify the hashes above before reusing counts. The check rejected an
+empty-context test and reported unmatched occurrences separately.
