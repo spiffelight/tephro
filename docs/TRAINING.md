@@ -2725,3 +2725,75 @@ labels and paired outcomes. It rejected a deliberately missing row.
 The score audit recomputed all answer scores. No paid calls were made.
 Local exports under the ignored `target/probes/consensus/` directory
 are `dream-71-scores.csv` and `locomo-71-scores.csv`.
+
+## 38. Reader and evidence comparison
+
+We held the question, prompt and decoding policy fixed and changed
+the reader and its evidence. This isolates the reader from the 72
+direct answers in section 37. The resulting 2B adaptive baseline is
+396 exact matches, compared with 399 with the extractor enabled.
+
+| Reader | Evidence | Exact match | Token F1 | Judge accepted |
+|---|---|---:|---:|---:|
+| 2B | Adaptive | 396 (25.78%) | 50.73% | 735 (47.85%) |
+| 2B | Labeled only | 518 (33.72%) | 61.09% | 916 (59.64%) |
+| 9B | Adaptive | 442 (28.78%) | 52.66% | 784 (51.04%) |
+| 9B | Labeled only | 527 (34.31%) | 61.63% | 955 (62.17%) |
+
+### Where the difference comes from
+
+The columns below count normalized exact answers. Each arrow changes
+only the input from the adaptive selection to the labeled turns in
+conversation order.
+
+| Labeled turns in the adaptive input | Questions | 2B | 9B |
+|---|---:|---:|---:|
+| All | 1,042 | 361 → 415 | 407 → 423 |
+| Some | 209 | 19 → 35 | 18 → 37 |
+| None | 285 | 16 → 68 | 17 → 67 |
+
+Even on the 1,042 questions where Cortex selected every labeled turn,
+2B gained 86 matches and lost 32 with the shorter, reordered input.
+That leaves 54 net gains associated with evidence presentation.
+The other 68 came from questions missing one or more labeled turns.
+Selection and ordering changed together. This test cannot separate
+their effects, and annotations can omit useful context. Labeled input
+is a diagnostic condition, not an achievable production score or a
+strict upper bound.
+
+### Protocol and limits
+
+We reused the section 37 LoCoMo development set at `dab5e02`, excluding
+446 adversarial and four unlabeled questions and dropping two unresolved
+references. We reconstructed and checked all adaptive inputs against
+the saved text. For the other condition, we kept only the labeled
+turns in source order. Both used the same speaker and date rendering.
+The median prompt lengths were 382 and 158 tokens respectively.
+
+Both readers ran locally with llama.cpp, Vulkan, Q4_K_M weights,
+thinking off, temperature zero, seed 44 and a 36-token limit. The
+prompt requested the shortest complete answer, date resolution and
+a best inference on hypotheticals. Generation stopped at a newline.
+No answer was empty. In table order, 3, 2, 2 and 1 reached the cap.
+Different concurrency levels and cached predictions preclude a fair
+speed comparison between models.
+
+Exact match compares case-folded word sequences after removing English
+articles and punctuation. F1 averages the per-answer token overlap with
+multiplicity. The local Qwen3.5-9B judge saw just the question, reference
+and candidate without reader identity. It accepted matching facts,
+paraphrases, aliases and equivalent dates and was instructed to reject
+incomplete lists or changes in time precision. Identical answers after
+case and whitespace normalization passed automatically. The 9B judge
+also generated half the candidates. Treat acceptance as an exploratory
+estimate subject to self-preference and grading error. No human review
+or fresh holdout was used.
+
+### Verification and efficiency
+
+Generation dominated this run. Reusing 1,533 identical 2B inputs,
+checkpointing individual responses and deduplicating by question and
+candidate reduced the work to 3,262 model judgments for 6,144 answers.
+After interruption the 9B run resumed with 640 responses outstanding.
+A separate check matched every answer to its saved prediction, recomputed
+the metrics and checked the votes. Removing one row made the check fail.
