@@ -48,6 +48,36 @@ judge, so its acceptance rates may favor its own answers. See the
 [reader experiment](docs/TRAINING.md#38-reader-and-evidence-comparison)
 for the scoring rules and error breakdown.
 
+## LoCoMo at a glance
+
+| Run | Answers | Local ms | Tokens |
+|---|---:|---:|---:|
+| Lab · Reasoning | 91.00% | 1.206 | 14,827 |
+| Stock · Shortlist + tools | 88.00% | 0.690 | 5,066 |
+| Cortex · Adaptive 9B | 51.04% | 0.290 | 397 |
+| Synapse · Indexed 9B | 51.04% | 0.130 | 397 |
+| 1 · AI-Memory-Book | 92.14% | — | 11,060 |
+| 2 · Counterparts | 90.97% | — | 3,868 |
+| 3 · cachly | 90.71% | — | 6,673 |
+| 4 · MemOS | 90.65% | — | 2,539 |
+| 5 · ThreadAtlas | 88.90% | — | 6,213 |
+| 6 · Maasv | 87.73% | — | 1,551 |
+| 7 · CPersona | 84.03% | — | 4,441 |
+| 8 · Cognee | 83.48% | — | 32,532 |
+| 9 · EverOS | 82.75% | — | 8,559 |
+| 10 · Hindsight | 81.99% | — | 24,683 |
+
+[OmniMemEval top ten](https://github.com/MemTensor/OmniMemEval/blob/a396a2ed19c4b7e8c112d06dbf0d611227f0056a/docs/user_memory/benchmark_results/locomo.md)
+by judged answers on 1,540 questions. Readers and judges vary. A dash means timing was unavailable.
+Tokens are mean reader input, a cost proxy.
+
+Tephro runs are separate. [Stock](https://github.com/spiffelight/tephro/blob/main/eval/results/tephro_locomo_summary.json)
+and [Lab](https://github.com/spiffelight/tephro/blob/codex/tephro-lab/docs/TRAINING.md#15-single-pass-answer-reasoning)
+used DeepSeek Flash on 300 questions, with median local context time.
+[Cortex](https://github.com/spiffelight/tephro/blob/codex/tephro-cortex/docs/TRAINING.md#38-reader-and-evidence-comparison)
+and local Synapse share identical inputs for 1,536 questions, Qwen3.5-9B as reader
+and judge, and median compilation times after retrieval. All timings exclude generation.
+
 ## Choose a branch
 
 | Branch | Use it for | What changes |
