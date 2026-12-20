@@ -2797,3 +2797,76 @@ candidate reduced the work to 3,262 model judgments for 6,144 answers.
 After interruption the 9B run resumed with 640 responses outstanding.
 A separate check matched every answer to its saved prediction, recomputed
 the metrics and checked the votes. Removing one row made the check fail.
+
+## 39. Comparing search results
+
+The README groups Tephro versions by retrieval coverage, then sorts
+[OmniMemEval's ten leading reproduced runs](https://github.com/MemTensor/OmniMemEval/blob/a396a2ed19c4b7e8c112d06dbf0d611227f0056a/docs/user_memory/benchmark_results/locomo.md)
+by judged answer accuracy. There is no common accuracy ranking. Readers,
+judges, result sizes and test conditions differ.
+
+### Reading the table
+
+The upper and lower values in each paired column follow the header order.
+Any and all refer to finding at least one labeled message and every
+labeled message respectively. Top 10 and 50 apply the any-source test
+at fixed cutoffs. The AI-Memory-Book [reader input analysis](https://github.com/Afloat16/AI-Memory-Book/blob/4a286c86ff2044937500547e6f6abef1188d9366/benchmarks/reports/round23-20261218/locomo/PIPELINE.md)
+uses 1,522 and 1,470 hits out of 1,540. Its measured peak was 48,905
+input bytes including instructions. This is a different stage from the
+full response measured for Tephro.
+
+The median is the midpoint of the search times. The 95th percentile is
+the time by which 95% of searches returned. We used the original timing
+reports linked in the table. For cachly we sorted 1,540 successful
+duration_ms records from the published archive and used the median and
+the observation at zero-based index 1,463. MemOS reports mean and p90.
+Hindsight reports p99 for its engine under a separate load test.
+Cognee and EverOS also use separate timing tests. The EverOS run used
+16 requests per second with simulated providers. Network traffic,
+AI reranking, concurrency and store size can affect latency. The
+published timings do not isolate how much each step costs.
+
+### Tephro retrieval
+
+We used Tephro 647e61b, Lab 20d62c7, Cortex 70fc100 and Synapse a17a228
+on Windows with Python 3.11 and four Rayon worker threads. The same
+5,882 LoCoMo turns were indexed one conversation at a time in memory.
+We scored 1,536 questions using the exclusions in section 37. Tephro
+requested 50 hits, Lab used the speaker profile and Cortex and Synapse
+used cortex_context. Dialogue usage tracking was off. Synapse also
+held its history index. These are development results.
+
+We ran three passes in different orders, using a fresh process for
+each version per pass. The table reports the median of each statistic.
+Search includes returning results to Python and excludes evidence
+compilation, answer generation and judging.
+
+| Version | Top 10 | Top 50 | Any | All | Most messages | Mean source tokens |
+|---|---:|---:|---:|---:|---:|---:|
+| Tephro | 1,129 | 1,282 | 1,282 | 1,081 | 48 | 1,754 |
+| Tephro Lab | 1,287 | 1,453 | 1,453 | 1,308 | 50 | 2,178 |
+| Tephro Cortex | 1,324 | 1,497 | 1,507 | 1,373 | 96 | 2,498 |
+| Tephro Synapse | 1,324 | 1,497 | 1,507 | 1,373 | 96 | 2,498 |
+
+Source tokens count speaker names and message text using cl100k_base.
+README prompt tokens are mean inputs to the answer model in separate
+runs. They include instructions and can contain a smaller selection
+of messages. The [Tephro shortlist with tools](https://github.com/spiffelight/tephro/blob/647e61b/eval/results/tephro_locomo_summary.json)
+and [Lab reasoning](https://github.com/spiffelight/tephro/blob/20d62c7/docs/TRAINING.md#15-single-pass-answer-reasoning)
+used DeepSeek Flash. Cortex and indexed Synapse supplied identical
+inputs for the adaptive 9B run in section 38. Their matching answer
+scores reflect reuse of the same predictions.
+
+RAM is the largest sampled increase in working set after loading the
+dataset. Whole-process peaks were about 112–113 MiB including Python
+and the benchmark. Disk counts the native Windows library and three
+embedding files, excluding the application, user data and answer model.
+Reference model files for other systems can differ from installed
+formats. A deployment recommendation is separate from measured use.
+
+### Verification notes
+
+We reused saved ranked IDs to confirm source counts at both cutoffs
+and checked the ten peer rows against the pinned report. Keeping the
+measurement procedure here lets the four guides share a single visible
+table without repeating the full methodology. No search code changed.
