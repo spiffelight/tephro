@@ -2915,3 +2915,49 @@ For repeat checks, index unique dialogue strings by date once per
 conversation. This cut the four-log check from about 28 to 8 seconds.
 Verify the hashes above before reusing counts. The check rejected an
 empty-context test and reported unmatched occurrences separately.
+
+### Same-PC competitor retrieval
+
+We reused the 5,882 LoCoMo turns and checked the same 1,536 question
+labels against the Tephro run. Competitor reruns used Python 3.12 on the
+same Windows PC, one process at a time, with one warmup query per
+conversation. The clock includes each engine query and output rendering,
+up to the point where the benchmark can read the returned text. We
+excluded ingestion, warmup and reference matching. We used the median
+and nearest-rank p95. Result coverage matches complete speaker-prefixed
+lines unique within the conversation. The first 10 and 50 apply to
+distinct matched messages in output order. Edited and ambiguous text
+can lower these counts. Local search runs did not call an answer model.
+
+We also repeated Cortex's Python 3.11 run. It found evidence for 1,507
+questions and returned all labeled evidence for 1,373. Its median was
+0.866 ms, p95 was 1.207 ms and whole-process peak was 112.4 MiB. The
+table retains the original multi-run Tephro timings.
+
+- **AI-Memory-Book** returned 1,509 any-source hits and 1,446 all-source hits. The first 10 and 50 contained a source for 109 and 417 questions. 0 queries had no exact message match. Whole-process peak was 43.7 MiB from a post-import working set of 30.0 MiB. The SQLite database occupied 1.24 MiB.
+- **CPersona** returned 1,167 any-source hits and 976 all-source hits. The first 10 and 50 contained a source for 617 and 1,160 questions. 0 queries had no exact message match. Whole-process peak was 122.4 MiB from a post-import working set of 79.6 MiB. The SQLite database occupied 5.63 MiB.
+
+
+AI-Memory-Book used [the frozen dialogue selector](https://github.com/Afloat16/AI-Memory-Book/tree/b5287e065f9334708859e5a90b115c2da16641e4/benchmarks/omni_locomo)
+and [its adapter](https://github.com/Afloat16/OmniMemEval/tree/b8385a72132317c63a0a51c0b8c59fb0bfa6805c)
+at top-k 2,000. It rebuilds the per-conversation retrieval index per search.
+The returned context follows dialogue order.
+
+CPersona v2.6.11 used the Python reconstruct entry point, Pro mode with
+its default item limit, session records and embedding mode set to none. Its
+published answer result used a BGE-M3 embedding service. The local
+measurements describe keyword retrieval without transport overhead.
+
+Tephro RAM is incremental, as described above. The reruns show total
+working-set peak and database size in their resource cells. These
+footprints use different accounting. All answer scores and prompt
+token counts still describe their original runs.
+
+The [published OmniMemEval configurations](https://github.com/MemTensor/OmniMemEval/blob/a396a2ed19c4b7e8c112d06dbf0d611227f0056a/docs/user_memory/benchmark_results/locomo.md)
+use hosted MemOS, Cognee, Hindsight and EverOS backends. Self-hosted
+versions need their own runs and model settings. We preserved the
+published results and marked unverified cells NR.
+
+We reused the same dataset reader, label checks, timing and output
+matcher for both adapters. That made missing output and label or
+denominator drift visible before entering a number in the table.
