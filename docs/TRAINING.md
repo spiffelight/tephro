@@ -2769,3 +2769,65 @@ membership tests on the posting intersection. Saved ranked lists allow
 the compiler to be timed independently of retrieval and generation.
 The replay checks prompt equality before timing. All 97 Python tests
 passed with the same native binding as Cortex.
+
+## 39. History and reversible trimming
+
+The in-memory index now tracks visible reports about ownership, family,
+relationships, employers and residence. It retains source clauses, polarity,
+report dates and optional event dates. The rules cover limited English
+forms. Of 110 history records on 5,882 LoCoMo turns, 108 were mentions
+(106 unnamed) and two were acquisitions. Relationship changes, sales and
+moves are covered by synthetic tests. This replay cannot establish their
+real-world accuracy.
+
+### Reader comparison
+
+We reconstructed the 1,536 adaptive inputs from section 37 using the
+same ranked lists and an eight-message maximum. All default inputs
+matched the saved text. For each variant we reused identical prompts
+from the local 2B reader experiment with direct extraction disabled,
+then ran only changed prompts through the same Q4_K_M model and decoding
+settings. There was no new judge. These variants were explored on the
+same development set.
+
+| Trimming experiment | Inputs changed | Prompt tokens saved | Answers changed |
+|---|---:|---:|---:|
+| Standalone social phrases | 67 | 230 | 1 |
+| Selected trailing questions | 6 | 47 | 0 |
+| Broader trailing sentences | 9 | 130 | 0 |
+| Final guarded suffixes | 3 | 28 | 0 |
+
+The first variant reduced one answer's token F1 by 0.1333. All variants
+retained 396 exact matches. Reviewing removed text exposed a gap around
+names at the start of sentences. The final opt-in filter restricts how a
+removable sentence can begin. It protects indexed facts, roles, nearby
+replies, common correction and date cues, and possible disagreements.
+The rules cannot guarantee meaning is preserved. The three changed
+inputs saved only 28 tokens across 610,082 prompt tokens. No accuracy
+gain was observed. Default use should retain the full input.
+
+### Timing and verification
+
+Medians of three passes rotating the order of the three conditions.
+Times cover compilation and the direct answer attempt on ranked inputs,
+excluding retrieval, generation and index building.
+
+| Mode | Median | p95 | Total per 1,536 |
+|---|---:|---:|---:|
+| Plain | 276.1 µs | 666.8 µs | 519.1 ms |
+| Indexed | 235.5 µs | 538.7 µs | 436.0 ms |
+| Indexed with trimming | 239.6 µs | 674.3 µs | 478.8 ms |
+
+Indexing from memory took 181 ms total in one pass, up from 89.8 ms
+for the earlier prototype. The 159 positive action lookups from section
+38 took 2.9 µs median and 7.9 µs p95. All 112 Python tests passed.
+
+### Efficiency notes
+
+The broader parser initially took 313 ms to build ten indexes. A cheap
+predicate and possessive check skips unrelated clauses. Replaying all
+5,882 turns with that check disabled produced identical history records.
+The local comparison keyed reader outputs by the complete input set,
+checked each changed question ID and compared full text, source IDs and
+local answers before scoring. This avoided repeating generation for
+unchanged inputs while testing four different trimming policies.

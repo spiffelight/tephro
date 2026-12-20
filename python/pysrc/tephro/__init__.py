@@ -36,7 +36,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Union
 
 from ._tephro import INSTRUCTIONS, Core
 
-__all__ = ["Synapse", "EventRole", "GroundedAnswer", "DialogueTurn", "Evidence", "Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "TephroError"]
+__all__ = ["Synapse", "MemoryFact", "EventRole", "GroundedAnswer", "DialogueTurn", "Evidence", "Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "TephroError"]
 
 MODEL_REPO = "minishlab/potion-base-8M"
 MODEL_FILES = ("config.json", "tokenizer.json", "model.safetensors")
@@ -312,6 +312,39 @@ def _role_answer(q, roles):
     return None
 
 
+# Keep the entire turn when shortening could change a date, polarity,
+# attribution or event. Never use shortened text for local extraction.
+_PROTECTED = re.compile(
+    r"\b(?:no|nor|except|instead|actually|correction|sorry|but|however|only|"
+    r"anymore|previously|formerly|rather|now|changed|mistake|wrong|because|"
+    r"before|after|then|also|too|first|last|next|since|later|soon|tomorrow|will|used to|"
+    r"one|two|three|four|five|six|seven|eight|nine|ten|both|another|other)\b"
+    r'|[\d"“”\n;]', re.I)
+
+
+def _trim_turn(text, query_words):
+    # Keep whole sentences, including the first statement for context.
+    if len(text) > 2048 or _UNCERTAIN.search(text) or _PROTECTED.search(text) or _OFFSET.search(text):
+        return text
+    parts = re.split(r"(?<=[.!?]) +", text)
+    if len(parts) < 2 or not query_words.intersection(_clues(parts[0])):
+        return text
+    # Only trim a suffix. Preserve named references, numbers, temporal
+    # clues, replies and possible links to the original statement.
+    last = len(parts)
+    while last > 1:
+        tail = parts[last - 1]
+        if (not tail.endswith((".", "!", "?"))
+                or not re.match(r"^(?:Thanks|Thank you|Take care|How are you|Wow|Great|Really glad|"
+                                r"Felt so good|You're|You’re|Sounds|Cool|Nice|Happy to help)\b", tail)
+                or re.search(r"\b[A-Z]", tail[1:])
+                or query_words & _clues(tail) or _DURATION.search(tail)
+                or re.search(r"\b(?:this|that|there|it|he|she|they|them|these|those|his|her|their|our|its|we)\b", tail, re.I)):
+            break
+        last -= 1
+    return text if last == len(parts) else " ".join(parts[:last])
+
+
 @dataclass(frozen=True)
 class Evidence:
     """IDs in reader order and evidence text with optional calendar hints."""
@@ -322,6 +355,13 @@ class Evidence:
     disputed: bool = False
     roles: tuple = ()
     reconsidered: bool = False
+    original_text: Optional[str] = None
+    trimmed_ids: tuple = ()
+
+    @property
+    def full_text(self) -> str:
+        """Reader input before optional trimming, including calendar hints."""
+        return self.original_text if self.original_text is not None else self.text
 
     def resolve(self, question: str, sources: Mapping[str, DialogueTurn], *,
                 choices: Iterable[str] = ()) -> Optional[GroundedAnswer]:
@@ -413,6 +453,150 @@ def _dated(turn, anchors=None):
     return _OFFSET.sub(anchor, turn.text, count=4) if turn.day else turn.text
 
 
+@dataclass(frozen=True)
+class MemoryFact:
+    """One explicit report. A change or denial never erases earlier reports."""
+
+    source: str
+    subject: str
+    relation: str
+    value: str
+    change: str
+    reported: Optional[date]
+    clause: str
+    effective: Optional[date] = None
+    precision: Optional[str] = None
+
+
+_RELATIVE = r"(?:mother|father|mom|dad|son|daughter|brother|sister|friend|best friend|wife|husband|partner|spouse|girlfriend|boyfriend|cousin|aunt|uncle|grandmother|grandfather|colleague|roommate|dog|cat|puppy|kitten|pet|children|kids)"
+_PROPER = r"[A-Z][\w'-]*(?: [A-Z][\w'-]*){0,3}"
+_KIN = re.compile(r"(?:My|(" + _PROPER + r")['’]s) (" + _RELATIVE +
+                  r") (is not|is|was|is no longer|is named) (" + _PROPER + r")")
+_KIN_REVERSE = re.compile(r"(" + _PROPER + r") (is not|is|was|is no longer) my (" + _RELATIVE + r")")
+_PREDICATES = {
+    "residence": ("live in", "lives in", "moved to", "lived in", "left my home in"),
+    "employer": ("work at", "works at", "work for", "works for", "started working at",
+                 "worked at", "quit my job at", "stopped working at"),
+    "owns": ("own", "owns", "bought", "sold", "gave away", "used to own"),
+    "marriage": ("married", "divorced", "am married to", "is married to"),
+}
+_PREDICATE = {v: k for k, values in _PREDICATES.items() for v in values}
+_STATEMENT = re.compile(r"(I|" + _PROPER + r") (no longer |do not |does not |don't |doesn't |now |currently |never )?("
+                        + "|".join(map(re.escape, _PREDICATE)) + r") (.+)")
+_OBJECT = re.compile(r"(?:(?:my|a|an|the) )?([\w'-]+(?: [\w'-]+){0,3})")
+_END = {"sold", "gave away", "divorced", "left my home in", "quit my job at",
+        "stopped working at", "is no longer", "no longer"}
+_PAST = {"was", "worked at", "lived in", "used to own"}
+_TIME_SUFFIX = re.compile(r" (?:" + _OFFSET.pattern + r")$", re.I)
+
+
+_MENTION = re.compile(r"\b[Mm]y (" + _RELATIVE + r")\b(?: (?:named |called )?(" + _PROPER + r"))?")
+_PURCHASE = re.compile(r"^(?:Guess what - )?I (?:just |recently )?(bought|sold|adopted|got|have) (?:a|an|my) ([\w'-]+(?: [\w'-]+){0,3})")
+_ITEM = re.compile(r"(?:\w+ ){0,2}(?:dog|cat|puppy|kitten|car|bike|bicycle|guitar|camera|painting|book|laptop|computer|phone|house|apartment|place|boat|piano|watch|ring|detector|truck|motorcycle|dress|shirt|necklace|bracelet|violin|instrument|tent|kayak|console|skateboard|surfboard|scooter|tablet|backpack|jacket|suit|album|figurine|picture|photo)\b")
+
+
+def _mentions(key, turn, sentence):
+    # A possessive mention is a weaker signal than a named assertion.
+    # Do not silently convert it into a current relationship.
+    clause = sentence[0].strip()
+    if not ("my " in clause or "My " in clause or _PURCHASE.match(clause)):
+        return
+    if (len(clause) > 256 or clause.endswith("?") or _UNCERTAIN.search(clause)
+            or re.search(r'["“”]|\b(?:wish|want|hope|pretend|dream|imagine|either|or)\b', clause, re.I)):
+        return
+    text = clause.rstrip(".!;")
+    bare = _ISO_END.sub("", _TIME_SUFFIX.sub("", text))
+    if _KIN.fullmatch(bare) or _KIN_REVERSE.fullmatch(bare):
+        return
+    for mention in _MENTION.finditer(text):
+        yield MemoryFact(key, turn.speaker, mention[1], (mention[2] or "").removesuffix("'s"),
+                         "mentioned", turn.day, clause)
+    buy = _PURCHASE.match(text)
+    if buy and not re.search(r"\b(?:for|from|to|back|borrowed|rented|instead)\b", text, re.I):
+        item = _ITEM.match(buy[2])
+        rest = text[buy.start(2) + item.end():].strip() if item else ""
+        if rest and not (_OFFSET.fullmatch(rest) or rest.startswith(("and ", "because ", "with ", "in ", "named ", "called "))):
+            return
+        if item and (buy[1] in {"got", "have", "adopted"} or not _STATEMENT.fullmatch(text)
+                     or " and " in text or " because " in text):
+            offset = _OFFSET.search(text)
+            stamp = _shift(turn.day, offset) if offset and turn.day and offset.end() == len(text) and " and " not in text else None
+            change = {"sold": "ended", "have": "reported"}.get(buy[1], "started")
+            yield MemoryFact(key, turn.speaker, "owns", item[0], change, turn.day,
+                             clause, *(stamp or (None, None)))
+
+
+# Cheap rejection before running the collection of full clause parsers.
+# Derive the cue set from the grammar so a new predicate cannot be missed.
+_FACT_CUES = tuple(" " + word + " " for word in _PREDICATE) + (
+    "my ", "My ", "'s ", "â€™s ", " got ", " have ", " adopted ")
+_ISO_END = re.compile(r" on (\d{4}-\d{2}-\d{2})$")
+
+
+def _facts(key, turn):
+    for sentence in re.finditer(r"[^.!?;]+(?:[.!?;]|$)", turn.text):
+        clause = sentence[0].strip()
+        if (len(clause) > 257 or clause.endswith("?")
+                or not any(cue in clause for cue in _FACT_CUES)):
+            continue
+        yield from _mentions(key, turn, sentence)
+        clause = clause.rstrip(".!;")
+        if len(clause) > 256 or re.search(r"\b(?:if|maybe|might|unless|would|could|and|or|but|because|until|except)\b", clause, re.I):
+            continue
+        suffix = _TIME_SUFFIX.search(clause)
+        stamp = _shift(turn.day, suffix) if suffix and turn.day else None
+        text = clause[:suffix.start()] if suffix else clause
+        absolute = _ISO_END.search(text)
+        if absolute:
+            if suffix:
+                continue
+            try:
+                stamp = (date.fromisoformat(absolute[1]), "day")
+            except ValueError:
+                continue
+            text = text[:absolute.start()]
+        forward = _KIN.fullmatch(text)
+        reverse = _KIN_REVERSE.fullmatch(text)
+        modifier = ""
+        if forward:
+            subject, relation, verb, value = forward.groups()
+            subject = subject or turn.speaker
+        elif reverse:
+            value, verb, relation = reverse.groups()
+            subject = turn.speaker
+        else:
+            report = _STATEMENT.fullmatch(text)
+            if not report:
+                continue
+            subject, modifier, verb, value = report.groups()
+            modifier = (modifier or "").strip()
+            if subject != "I" and (" my " in " " + verb + " " or value.startswith("my ")):
+                continue
+            subject = turn.speaker if subject == "I" else subject
+            relation = _PREDICATE[verb]
+            if relation == "owns":
+                item = _OBJECT.fullmatch(value)
+                if not item or re.search(r"\b(?:for|from|to|on|at|in|with|by|of|since|last|next|today|tomorrow|yesterday|not|never|no|borrowed|rented)\b", value, re.I):
+                    continue
+                value = item[1]
+            elif not re.fullmatch(_PROPER, value):
+                continue
+        if subject in {"He", "She", "We", "They", "You", "It", "Who"}:
+            continue
+        if modifier in {"never", "do not", "does not", "don't", "doesn't"} or verb == "is not":
+            change = "denied"
+        elif modifier in _END or verb in _END:
+            change = "ended"
+        elif verb in _PAST:
+            change = "past"
+        elif verb in {"bought", "moved to", "married", "started working at"}:
+            change = "started"
+        else:
+            change = "reported"
+        yield MemoryFact(key, subject, relation, value, change, turn.day, clause,
+                         *(stamp or (None, None)))
+
+
 class Synapse(Mapping[str, DialogueTurn]):
     """Optional in-memory index over one caller-owned dialogue archive.
 
@@ -427,6 +611,8 @@ class Synapse(Mapping[str, DialogueTurn]):
         self._dates = {}
         self._anchors = {}
         self._postings = {}
+        self._facts = {}
+        self._subjects = {}
 
     def __getitem__(self, key):
         return self._turns[key]
@@ -450,11 +636,16 @@ class Synapse(Mapping[str, DialogueTurn]):
         """Insert or replace a source and its derived records."""
         if not isinstance(key, str) or not key or not isinstance(turn, DialogueTurn):
             raise ValueError("expected a nonempty source ID and a DialogueTurn")
+        facts = tuple(_facts(key, turn))
         roles = tuple(_roles(key, turn))
         anchors = []
         rendered = _dated(turn, anchors)
         self.discard(key)
         self._turns[key] = turn
+        if facts:
+            self._facts[key] = facts
+            for fact in facts:
+                self._subjects.setdefault(fact.subject.casefold(), set()).add(key)
         if rendered != turn.text:
             self._dates[key] = rendered
             self._anchors[key] = tuple(anchors)
@@ -466,6 +657,10 @@ class Synapse(Mapping[str, DialogueTurn]):
 
     def discard(self, key: str) -> None:
         """Remove the source, calendar hints and every posting for the ID."""
+        for subject in {f.subject.casefold() for f in self._facts.pop(key, ())}:
+            self._subjects[subject].remove(key)
+            if not self._subjects[subject]:
+                del self._subjects[subject]
         for role in self._roles.pop(key, ()):
             for field in self._keys(role):
                 entries = self._postings.get(field)
@@ -476,6 +671,28 @@ class Synapse(Mapping[str, DialogueTurn]):
         self._dates.pop(key, None)
         self._anchors.pop(key, None)
         self._turns.pop(key, None)
+
+    def history(self, subject: str, *, visible: Iterable[str],
+                relation: Optional[str] = None, value: Optional[str] = None,
+                as_of: Optional[date] = None) -> tuple:
+        """Visible reports, oldest first by message date. Undated reports
+        sort last and are excluded by as_of. Do not infer a current state
+        from the last report alone. Dates within a clause may differ.
+        """
+        allowed = visible if isinstance(visible, (AbstractSet, Mapping)) else set(visible)
+        rows = []
+        for key in self._subjects.get(subject.casefold(), ()):
+            if key not in allowed:
+                continue
+            t = self._turns[key]
+            if as_of is not None and (not t.day or t.day > as_of):
+                continue
+            for n, fact in enumerate(self._facts[key]):
+                if (fact.subject.casefold() == subject.casefold()
+                        and (relation is None or fact.relation == relation.casefold())
+                        and (value is None or fact.value.casefold() == value.casefold())):
+                    rows.append(((t.day is None, t.day, t.thread, t.position, key, n), fact))
+        return tuple(f for _, f in sorted(rows))
 
     def lookup(self, *, visible: Iterable[str], actor: Optional[str] = None,
                action: Optional[str] = None, recipient: Optional[str] = None,
@@ -805,7 +1022,8 @@ class Context:
 
     def compile_evidence(self, question: str, sources: Mapping[str, DialogueTurn], *,
                          choices: Iterable[str] = (), single_thread: bool = False,
-                         limit: int = 5, adaptive: bool = False) -> Evidence:
+                         limit: int = 5, adaptive: bool = False,
+                         compress: bool = False) -> Evidence:
         """Compile only visible IDs using caller-supplied original turns.
 
         Use single_thread for self-contained conversations. Otherwise link
@@ -813,6 +1031,8 @@ class Context:
         Adaptive mode uses up to 32 visible IDs for close thread decisions.
         For cross-session questions it starts with up to five turns and
         expands to at most limit. Confidence measures initial support.
+        compress=True trims low-overlap trailing sentences for factual
+        questions. Use Evidence.full_text to retry with the full selection.
         """
         if not 1 <= limit <= 24:
             raise ValueError("limit must be between 1 and 24")
@@ -825,6 +1045,7 @@ class Context:
             return Evidence((), "")
         turns = [sources[k] for k in keys]
         topic = _clues(question)
+        choices = tuple(choices)
         alternatives = _clues(" ".join(choices)) - topic
         query = topic | alternatives
         calendar = False
@@ -888,6 +1109,16 @@ class Context:
                     question, keys, turns, selected, maximum, plan, sources)
                 reconsidered = len(selected) > initial
 
+        trim = (compress and not single_thread and not disputed and not choices and isinstance(sources, Synapse)
+                and len(question) <= 512
+                and re.match(r"^(?:where|when|who|how many|how much|what year|what month)\b",
+                             question.strip(), re.I)
+                and not re.search(r"\b(?:said|say|respond|reply|reaction|greet|greeting|"
+                                  r"thanks?|thank|quote|feel|congratulate|first words)\b", question, re.I))
+        if trim:
+            query_words = topic
+            positions = {(turns[i].thread, turns[i].position) for i in selected}
+            original, trimmed = [], []
         lines = []
         for i in selected:
             t = turns[i]
@@ -898,9 +1129,19 @@ class Context:
             text = t.text
             if calendar:
                 text = sources._dated_text(keys[i]) if isinstance(sources, Synapse) else _dated(t)
+            if trim:
+                original.append(f"{prefix}{t.speaker}: {text}")
+                protected = (keys[i] in sources._facts or keys[i] in sources._roles
+                             or (t.thread, t.position + 1) in positions)
+                shorter = text if protected else _trim_turn(text, query_words)
+                if shorter != text:
+                    trimmed.append(keys[i])
+                    text = shorter
             lines.append(f"{prefix}{t.speaker}: {text}")
         return Evidence(tuple(keys[i] for i in selected), "\n".join(lines),
-                        confidence, disputed, roles, reconsidered)
+                        confidence, disputed, roles, reconsidered,
+                        "\n".join(original) if trim and trimmed else None,
+                        tuple(trimmed) if trim else ())
 
     def answer_prompt(self, question: str, *, allow_guess: bool = False) -> str:
         """Build a single English QA prompt locally. Send as user content to your reader."""

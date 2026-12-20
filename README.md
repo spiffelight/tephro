@@ -1,26 +1,28 @@
 # Tephro Synapse
 
-Local Python prototype based on Cortex `dab5e02`. Synapse extracts a
-small set of English actions and relative calendar expressions once
-per source message. It stores the original turn, an inverted index of
-role values and the calendar hints in memory. It does not write derived
-records to the vault or require another model.
+Local Python prototype based on Cortex. It keeps original messages,
+indexes actions and calendar hints, and records what people said about
+relationships, possessions, homes and jobs. All derived data stays in
+memory. The application owns the vault and controls which IDs are visible.
 
 ## Measurements
 
-On the ten LoCoMo conversations the prototype ingested **5,882 turns**,
-recognized **159 action clauses in 155 messages** and anchored **292
-relative expressions in 290 messages**. Across all **1,536 questions**
-the compiled reader text matched the stored Cortex input exactly. We
-also compared source IDs, ordering, roles and direct candidates with
-the plain mapping path. These checks measure compatibility and coverage.
-The parser recognizes only a limited set of English verbs. There is no
-claim of higher answer accuracy.
+We replayed 5,882 LoCoMo turns and 1,536 questions. Building ten indexes
+took 181 ms. The parser extracted 159 action clauses, 292 date hints and
+110 additional history records. Of those records, 108 were relationship
+mentions and two described acquisitions. Most mentions gave no name.
+These are counts, without validation of factual accuracy.
 
-Building the ten indexes took 89.8 ms total from in-memory turns.
-Across 1,536 questions, median time to compile evidence and try a direct
-answer went from 284.3 µs with a plain mapping to 242.3 µs with Synapse.
-This excludes retrieval and model inference. See the [timing protocol](docs/TRAINING.md#38-structured-ingestion-prototype).
+| Evidence compilation and direct answer attempt | Median | p95 |
+|---|---:|---:|
+| Plain mapping | 276.1 µs | 666.8 µs |
+| Synapse | 235.5 µs | 538.7 µs |
+| Synapse with optional trimming | 239.6 µs | 674.3 µs |
+
+Default reader inputs matched Cortex on all 1,536 questions. Trimming
+saved 28 of 610,082 prompt tokens and increased tail latency. **Leave
+it off** for this workload. See the [experiment](docs/TRAINING.md#39-history-and-reversible-trimming)
+for the scope, risks and earlier variants.
 
 ## Try structured ingestion
 
@@ -51,6 +53,44 @@ serialize writes and rebuild on restart. Store the source of truth in
 the vault. The search orders matches by message day, not the inferred
 event date. A denial is returned only with `denied=True`. Relative dates
 are hints and quoted speech can refer to a different day.
+
+## Review changes over time
+
+```python
+from datetime import date
+from tephro import DialogueTurn, Synapse
+
+index = Synapse()
+index.ingest("a", DialogueTurn("trip", 1, "Sam", "I bought a bike yesterday.", date(2024, 3, 1)))
+index.ingest("b", DialogueTurn("trip", 2, "Sam", "I sold my bike.", date(2024, 4, 1)))
+reports = index.history("Sam", visible={"a", "b"}, relation="owns", value="bike")
+assert [r.change for r in reports] == ["started", "ended"]
+assert reports[0].effective == date(2024, 2, 29)
+```
+
+Filter by relation such as `sister`, `partner`, `marriage`, `employer`,
+`residence` or `owns`. Read the original clause and source before relying
+on a result. A mention may have an empty value. A denial or a past
+relationship remains in history. The caller decides how to reconcile
+conflicting reports. No automatic inference about current ownership,
+identity or relationships is made.
+
+The optional `as_of` date filters by **report date** and excludes undated
+turns. Without a cutoff, undated turns come last. The separate `effective`
+field can hold a relative date or an explicit date written as
+`on YYYY-MM-DD`. Check `precision` before using it as a particular day.
+
+## Optional reader trimming
+
+Pass `compress=True` to `ctx.compile_evidence(question, index)` to try
+removing trailing conversational phrases. The default is off. Only
+selected factual question forms qualify. Plain mappings, multiple
+choice, single-thread mode and disputed packets bypass the filter.
+Selection, source IDs, local extraction and the vault remain unchanged.
+Use `evidence.trimmed_ids` to audit changes and `evidence.full_text` to
+retry with the full selection. Recheck access after permission changes.
+The history index is available for inspection and helps protect messages
+during trimming. It does not silently insert new evidence into answers.
 
 ## Choose a branch
 

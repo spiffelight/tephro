@@ -566,6 +566,113 @@ def test_synapse_preserves_compiler_output():
             assert actual.resolve(q, index) == expected.resolve(q, turns)
 
 
+def test_synapse_chronology_and_visibility():
+    from datetime import date
+    from tephro import Synapse
+
+    idx = Synapse()
+    first, last = date(2024, 3, 1), date(2024, 4, 1)
+    idx.ingest("b", DialogueTurn("t", 2, "Sam", "I moved to Oslo yesterday. I sold my bike.", last))
+    idx.ingest("a", DialogueTurn("t", 1, "Sam", "I live in Lund. I bought a bike yesterday.", first))
+    idx.ingest("u", DialogueTurn("t", 3, "Sam", "I do not own a bike."))
+    history = idx.history("SAM", visible=iter(idx), relation="owns", value="Bike")
+    assert [(f.source, f.change) for f in history] == [
+        ("a", "started"), ("b", "ended"), ("u", "denied")]
+    assert (history[0].reported, history[0].effective, history[0].precision) == (
+        first, date(2024, 2, 29), "day")
+    assert idx.history("Sam", visible=idx, relation="owns", as_of=first) == history[:1]
+    assert idx.history("Sam", visible={"b"}, relation="owns") == history[1:2]
+    assert idx.history("Sam", visible=[]) == ()
+    with pytest.raises(TypeError):
+        idx.history("Sam")
+    assert [f.value for f in idx.history("Sam", visible=idx, relation="residence")] == ["Lund", "Oslo"]
+    idx.ingest("b", DialogueTurn("t", 2, "Lee", "I work at Acme.", last))
+    assert idx.history("Lee", visible=idx)[0].relation == "employer"
+    assert not idx.history("Sam", visible={"b"})
+    idx.discard("b")
+    assert not idx.history("Lee", visible={"b"})
+
+
+def test_synapse_relationships_preserve_direction_and_uncertainty():
+    from tephro import Synapse
+
+    idx = Synapse()
+    idx.ingest("a", DialogueTurn("t", 1, "Sam", "My sister is Ana. Lee is my partner. I married Lee."))
+    idx.ingest("b", DialogueTurn("t", 2, "Sam", "I divorced Lee. Lee is no longer my partner."))
+    idx.ingest("c", DialogueTurn("t", 3, "Sam", "My friend called. I might own a car. I bought a car for Pat."))
+    idx.ingest("d", DialogueTurn("t", 4, "Sam", "Ana's father is Dan. I have a car accident."))
+    assert [f.value for f in idx.history("Ana", visible=idx)] == ["Dan"]
+    assert not idx.history("Lee", visible=idx)
+    assert [f.change for f in idx.history("Sam", visible=idx, relation="partner")] == ["reported", "ended"]
+    assert [f.change for f in idx.history("Sam", visible=idx, relation="marriage")] == ["started", "ended"]
+    assert [(f.value, f.change) for f in idx.history("Sam", visible=idx, relation="friend")] == [("", "mentioned")]
+    assert not idx.history("Sam", visible=idx, relation="owns")
+    assert idx.history("Sam", visible=idx, relation="sister")[0].value == "Ana"
+
+
+def test_synapse_event_dates_do_not_reorder_reports():
+    from datetime import date
+    from tephro import Synapse
+
+    idx = Synapse()
+    idx.ingest("a", DialogueTurn("t", 1, "Sam", "I moved to Paris on 2022-01-19.", date(2024, 1, 1)))
+    idx.ingest("b", DialogueTurn("t", 2, "Sam", "I lived in Rome on 2021-12-01.", date(2024, 2, 1)))
+    idx.ingest("c", DialogueTurn("t", 3, "Sam", "I moved to Oslo on 2023-02-29."))
+    assert [f.effective for f in idx.history("Sam", visible=idx)] == [
+        date(2022, 1, 19), date(2021, 12, 1)]
+
+
+def test_synapse_mixed_reports_keep_clause_order():
+    from tephro import Synapse
+
+    idx = Synapse()
+    idx.ingest("a", DialogueTurn("t", 1, "Sam", "I bought a bike. My friend arrived. I sold my bike."))
+    assert [f.change for f in idx.history("Sam", visible=idx)] == ["started", "mentioned", "ended"]
+
+
+def test_synapse_trimming_is_reversible_and_reader_only():
+    from tephro import Synapse
+
+    idx = Synapse()
+    idx.ingest("a", DialogueTurn("t", 1, "Sam", "The concert was fantastic. How are you?"))
+    ctx = Context("", "t", "ok", 0, excerpts=["a"])
+    q = "Where was the concert?"
+    plain = ctx.compile_evidence(q, idx)
+    short = ctx.compile_evidence(q, idx, compress=True)
+    assert plain.text == short.full_text == "Sam: The concert was fantastic. How are you?"
+    assert short.text == "Sam: The concert was fantastic."
+    assert short.ids == short.trimmed_ids == ("a",)
+    assert plain.resolve(q, idx) == short.resolve(q, idx)
+    assert ctx.compile_evidence(q, dict(idx), compress=True) == plain
+    assert ctx.compile_evidence(q, idx, compress=True, choices=["concert"]) == plain
+    assert ctx.compile_evidence("Who said concert?", idx, compress=True) == plain
+    idx.ingest("b", DialogueTurn("t", 2, "Pat", "Fine!"))
+    ctx.excerpts.append("b")
+    assert not ctx.compile_evidence(q, idx, compress=True).trimmed_ids
+
+
+@pytest.mark.parametrize("text", [
+    "The concert was great. Actually, wrong venue.",
+    "The concert was good. Never again.",
+    "The concert was great. Yesterday was special.",
+    "The concert was great. Tickets cost 50.",
+    "The concert was great. Pat loved it.",
+    "The concert was great. Pat performed.",
+    "The concert was great. Saturday sold out.",
+    "The concert was great. I own a bike.",
+    "The concert was great. My sister is Rosa.",
+    "The concert was great. What concert was best?",
+])
+def test_synapse_trimming_protects_context(text):
+    from tephro import Synapse
+
+    idx = Synapse()
+    idx.ingest("a", DialogueTurn("t", 1, "Sam", text))
+    ctx = Context("", "t", "ok", 0, excerpts=["a"])
+    q = "Where was the concert?"
+    assert ctx.compile_evidence(q, idx, compress=True) == ctx.compile_evidence(q, idx)
+
+
 def test_cortex_exchange_order(mem):
     def save(i, body, title="Sam", position=None):
         return mem.remember(title, body, about_turn=position or f"dialogue/{i}/1",
