@@ -493,6 +493,79 @@ def test_adaptive_denial_stays_with_its_sentence():
     assert ev.resolve("Who did Sam invite?", turns).text == "Rosa"
 
 
+def test_synapse_visibility_replacement_and_deletion():
+    from datetime import date
+    from tephro import Synapse
+
+    index = Synapse()
+    first = DialogueTurn("a", 1, "Sam", "I invited Rosa in Paris yesterday.", date(2024, 3, 1))
+    index.ingest("a", first)
+    index.ingest("other", first)
+    assert index.anchors("a") == (("yesterday", date(2024, 2, 29), "day"),)
+    assert not index.lookup(visible=[], action="invite")
+    hits = index.lookup(visible=["a"], actor="sam", recipient="Rosa", action="invited", location="Paris")
+    assert len(hits) == 1 and hits[0].source == "a"
+    index.ingest("a", DialogueTurn("a", 1, "Sam", "I did not call Pat."))
+    assert not index.lookup(visible=["a"], actor="Sam", action="invite")
+    assert not index.lookup(visible=["a"], action="call")
+    assert index.lookup(visible=["a"], action="call", denied=True)[0].recipient == "Pat"
+    assert index.anchors("a") == ()
+    index.discard("a")
+    index.discard("a")
+    assert not index.lookup(visible=["a"], action="call", denied=True)
+    with pytest.raises(KeyError):
+        index.anchors("a")
+    assert list(index) == ["other"]
+
+
+def test_synapse_distinguishes_actions_and_never_joins_unrelated_fields():
+    from tephro import Synapse
+
+    index = Synapse()
+    index.ingest("a", DialogueTurn("trip", 1, "Sam", "I met Pat in Oslo. I invited Lee in Rome."))
+    assert not index.lookup(visible=index, action="meet", location="Rome")
+    assert not index.lookup(visible=index, recipient="Lee", location="Oslo")
+    assert len(index.lookup(visible=index, actor="Sam", limit=1)) == 1
+    index.discard("a")
+    assert not index.lookup(visible=["a"], actor="Sam")
+    with pytest.raises(ValueError):
+        index.lookup(visible=[])
+    with pytest.raises(TypeError):
+        index.lookup(actor="Sam")
+
+
+def test_synapse_anchors_follow_render_limit_and_mapping_visibility():
+    from datetime import date
+    from tephro import Synapse
+
+    index = Synapse()
+    text = "I invited Rosa yesterday. Today today today tomorrow."
+    index.ingest("a", DialogueTurn("trip", 1, "Sam", text, date.min))
+    # The first date overflows. The compiler considers four matches in total.
+    assert [a[0] for a in index.anchors("a")] == ["Today", "today", "today"]
+    assert index.lookup(visible=index.keys(), action="invite") == index.lookup(
+        visible=iter(["a"]), action="invite")
+    assert not index.lookup(visible={"b": True}, action="invite")
+
+
+def test_synapse_preserves_compiler_output():
+    from datetime import date
+    from tephro import Synapse
+
+    index = Synapse()
+    turns = {"a": DialogueTurn("trip", 1, "Sam", "I visited Berlin yesterday.", date(2024, 3, 1)),
+             "b": DialogueTurn("trip", 2, "Rosa", "I met Lee in Oslo.")}
+    for k, t in turns.items():
+        index.ingest(k, t)
+    ctx = Context("", "t", "ok", 0, excerpts=["a", "b"])
+    for single in (True, False):
+        for q in ["When did Sam visit Berlin?", "Who did Rosa meet?"]:
+            expected = ctx.compile_evidence(q, turns, adaptive=True, single_thread=single)
+            actual = ctx.compile_evidence(q, index, adaptive=True, single_thread=single)
+            assert actual == expected
+            assert actual.resolve(q, index) == expected.resolve(q, turns)
+
+
 def test_cortex_exchange_order(mem):
     def save(i, body, title="Sam", position=None):
         return mem.remember(title, body, about_turn=position or f"dialogue/{i}/1",

@@ -2725,3 +2725,47 @@ labels and paired outcomes. It rejected a deliberately missing row.
 The score audit recomputed all answer scores. No paid calls were made.
 Local exports under the ignored `target/probes/consensus/` directory
 are `dream-71-scores.csv` and `locomo-71-scores.csv`.
+
+## 38. Structured ingestion prototype
+
+Synapse builds a per-conversation index in Python. It retains source IDs,
+stores action clauses including polarity and attaches calendar anchors.
+Callers must keep the index synchronized with committed records. Visibility
+is required for lookup. Reading the mapping itself is a trusted operation.
+
+We replayed all 5,882 turns in ten LoCoMo conversations. The index found
+159 action clauses in 155 messages and 292 date expressions in 290.
+These are extraction counts without human validation. We reused the
+section 37 ranked lists for 1,536 questions and compared plain and indexed
+compilation with adaptive mode and a limit of eight turns. Evidence objects
+and direct candidates agreed on every question. Every rendered prompt
+matched the saved Cortex input. This measures compatibility. There was
+no new reader run on Synapse.
+
+### Local timing
+
+| Stage | Median | p95 |
+|---|---:|---:|
+| Compile and resolve with plain mapping | 284.3 µs | 703.5 µs |
+| Compile and resolve with Synapse | 242.3 µs | 560.2 µs |
+| Indexed action lookup | 2.9 µs | 7.8 µs |
+
+We built ten indexes once from in-memory turns in 89.8 ms total. For
+compilation we report medians of four paired passes alternating execution
+order. Total times per pass were 534.0 and 447.3 ms respectively. These
+figures exclude database reads, retrieval and generation.
+
+Lookup used 159 positive probes derived from the index itself, filtering
+on actor, action and denial with all conversation IDs visible and a
+limit of ten. We discarded a warmup pass and report medians of three
+repeats. This does not measure unseen queries, natural language accuracy
+or large archives.
+
+### Verification and efficiency
+
+Calendar indexing and rendering now share one pass to keep the four-match
+limit consistent even on overflow. Set and mapping visibility checks use
+membership tests on the posting intersection. Saved ranked lists allow
+the compiler to be timed independently of retrieval and generation.
+The replay checks prompt equality before timing. All 97 Python tests
+passed with the same native binding as Cortex.

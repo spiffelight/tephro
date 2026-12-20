@@ -31,11 +31,12 @@ import threading
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
+from collections.abc import Set as AbstractSet
 from typing import Any, Callable, Iterable, Mapping, Optional, Union
 
 from ._tephro import INSTRUCTIONS, Core
 
-__all__ = ["EventRole", "GroundedAnswer", "DialogueTurn", "Evidence", "Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "TephroError"]
+__all__ = ["Synapse", "EventRole", "GroundedAnswer", "DialogueTurn", "Evidence", "Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "TephroError"]
 
 MODEL_REPO = "minishlab/potion-base-8M"
 MODEL_FILES = ("config.json", "tokenizer.json", "model.safetensors")
@@ -402,12 +403,131 @@ def _stamp(day, precision):
     return month if precision == "month" else f"{day.day} {month}"
 
 
-def _dated(turn):
+def _dated(turn, anchors=None):
     def anchor(m):
         when = _shift(turn.day, m)
+        if when and anchors is not None:
+            anchors.append((m[0], *when))
         return f"{m[0]} ({_stamp(*when)})" if when else m[0]
 
     return _OFFSET.sub(anchor, turn.text, count=4) if turn.day else turn.text
+
+
+class Synapse(Mapping[str, DialogueTurn]):
+    """Optional in-memory index over one caller-owned dialogue archive.
+
+    Ingest only committed turns. Supply the currently authorized IDs to
+    lookup and mirror edits and deletions. Synchronize concurrent writes
+    externally. Like a plain source mapping, this is not an access boundary.
+    """
+
+    def __init__(self):
+        self._turns = {}
+        self._roles = {}
+        self._dates = {}
+        self._anchors = {}
+        self._postings = {}
+
+    def __getitem__(self, key):
+        return self._turns[key]
+
+    def __iter__(self):
+        return iter(self._turns)
+
+    def __len__(self):
+        return len(self._turns)
+
+    @staticmethod
+    def _keys(role):
+        yield ("action", role.action)
+        yield ("actor", role.actor.casefold())
+        if role.recipient:
+            yield ("recipient", role.recipient.casefold())
+        if role.location:
+            yield ("location", role.location.casefold())
+
+    def ingest(self, key: str, turn: DialogueTurn) -> None:
+        """Insert or replace a source and its derived records."""
+        if not isinstance(key, str) or not key or not isinstance(turn, DialogueTurn):
+            raise ValueError("expected a nonempty source ID and a DialogueTurn")
+        roles = tuple(_roles(key, turn))
+        anchors = []
+        rendered = _dated(turn, anchors)
+        self.discard(key)
+        self._turns[key] = turn
+        if rendered != turn.text:
+            self._dates[key] = rendered
+            self._anchors[key] = tuple(anchors)
+        if roles:
+            self._roles[key] = roles
+            for role in roles:
+                for field in self._keys(role):
+                    self._postings.setdefault(field, set()).add(key)
+
+    def discard(self, key: str) -> None:
+        """Remove the source, calendar hints and every posting for the ID."""
+        for role in self._roles.pop(key, ()):
+            for field in self._keys(role):
+                entries = self._postings.get(field)
+                if entries is not None:
+                    entries.discard(key)
+                    if not entries:
+                        del self._postings[field]
+        self._dates.pop(key, None)
+        self._anchors.pop(key, None)
+        self._turns.pop(key, None)
+
+    def lookup(self, *, visible: Iterable[str], actor: Optional[str] = None,
+               action: Optional[str] = None, recipient: Optional[str] = None,
+               location: Optional[str] = None, denied: bool = False,
+               limit: int = 10) -> tuple:
+        """Find matching clauses, newest source days first. No visibility default."""
+        if not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        if action is not None:
+            action = _VERBS.get(action.casefold(), action.casefold())
+        fields = {"actor": actor, "action": action, "recipient": recipient, "location": location}
+        filters = {(k, v.casefold()) for k, v in fields.items() if v is not None}
+        if not filters:
+            raise ValueError("specify an actor, action, recipient or location")
+        postings = [self._postings.get(f, set()) for f in filters]
+        postings.sort(key=len)
+        eligible = postings[0].intersection(*postings[1:])
+        if not eligible:
+            return ()
+        if isinstance(visible, (AbstractSet, Mapping)):
+            eligible = {key for key in eligible if key in visible}
+        else:
+            eligible.intersection_update(visible)
+
+        def order(key):
+            t = self._turns[key]
+            return (-(t.day or date.min).toordinal(), t.thread, -t.position, key)
+
+        hits = []
+        for key in sorted(eligible, key=order):
+            # Two clauses in one message must never supply each other's fields.
+            for role in self._roles[key]:
+                if role.denied == denied and filters.issubset(self._keys(role)):
+                    hits.append(role)
+                    if len(hits) == limit:
+                        return tuple(hits)
+        return tuple(hits)
+
+    def anchors(self, key: str) -> tuple:
+        """Relative phrases with their calendar anchors and precision."""
+        if key not in self._turns:
+            raise KeyError(key)
+        return self._anchors.get(key, ())
+
+    def _dated_text(self, key):
+        return self._dates.get(key, self._turns[key].text)
+
+
+def _source_roles(sources, key, turn):
+    if isinstance(sources, Synapse):
+        return sources._roles.get(key, ())
+    return _roles(key, turn)
 
 
 @dataclass(frozen=True)
@@ -569,7 +689,7 @@ def _extract(question, graph):
     return GroundedAnswer(_stamp(day, precision), dates[key], "calendar")
 
 
-def _adaptive_packet(question, keys, turns, selected, maximum, plan):
+def _adaptive_packet(question, keys, turns, selected, maximum, plan, sources):
     # A Beta(1,1) prior per clue. Count each speaker/thread only once
     # per polarity. This measures lexical support, not answer correctness.
     names = {t.speaker.casefold() for t in turns}
@@ -589,7 +709,7 @@ def _adaptive_packet(question, keys, turns, selected, maximum, plan):
     def observe(i):
         t = turns[i]
         seen.add((t.speaker, t.text.strip()))
-        roles.extend(_roles(keys[i], t))
+        roles.extend(_source_roles(sources, keys[i], t))
         if actors and t.speaker.casefold() not in actors:
             return
         text = t.text[:512]
@@ -734,7 +854,7 @@ class Context:
                 winner = max(groups, key=score)
             selected = sorted(groups[winner][:limit], key=lambda i: turns[i].position)
             if adaptive:
-                roles = tuple(r for i in selected for r in _roles(keys[i], turns[i]))
+                roles = tuple(r for i in selected for r in _source_roles(sources, keys[i], turns[i]))
         else:
             plan = plan_question(question, dialogue=True)
             calendar = bool(plan.date_window or plan.answer_type in ("date", "duration"))
@@ -765,7 +885,7 @@ class Context:
             if adaptive:
                 initial = len(selected)
                 confidence, disputed, roles = _adaptive_packet(
-                    question, keys, turns, selected, maximum, plan)
+                    question, keys, turns, selected, maximum, plan, sources)
                 reconsidered = len(selected) > initial
 
         lines = []
@@ -775,7 +895,10 @@ class Context:
             if calendar and t.day:
                 month = _MONTH_NAMES[t.day.month - 1].title()
                 prefix = f"[Message dated {t.day.day} {month} {t.day.year}] "
-            lines.append(f"{prefix}{t.speaker}: {_dated(t) if calendar else t.text}")
+            text = t.text
+            if calendar:
+                text = sources._dated_text(keys[i]) if isinstance(sources, Synapse) else _dated(t)
+            lines.append(f"{prefix}{t.speaker}: {text}")
         return Evidence(tuple(keys[i] for i in selected), "\n".join(lines),
                         confidence, disputed, roles, reconsidered)
 
