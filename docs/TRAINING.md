@@ -2912,3 +2912,50 @@ The comparison in the README is checked against the pinned OmniMemEval
 table by sorting its 21 reproduced rows. An altered score failed the
 check. That report has no per-system timing column. We leave cells blank
 with a dash because unrelated vendor latencies measure different runs.
+
+## 41. Search time and source coverage across versions
+
+The shared README table measures retrieval through the Python API.
+Previous tables put timings for selecting excerpts after retrieval
+beside timings that included retrieval. The new comparison stops when
+the application receives the retrieved messages, before compilation
+or answer generation. It uses Tephro 647e61b, Lab 20d62c7, Cortex 70fc100
+and Synapse a17a228 on Windows, Python 3.11 and four Rayon threads.
+
+Using the same ten LoCoMo conversations and exclusions as section 37,
+we loaded one conversation per in-memory vault, preserving speakers,
+dates and positions. Tephro requested 50 results. Lab used the speaker
+profile, Cortex and Synapse used cortex_context, and we disabled dialogue
+usage tracking on the research versions. Synapse ingested each turn
+into its additional index. We ran each version in a fresh process in
+three different orders. Each query ran once per pass in dataset order.
+Medians and p95s in the README are medians of the three run statistics.
+
+| Version | Any at 10 | Any at 50 | Any returned | All returned |
+|---|---:|---:|---:|---:|
+| Tephro | 1129 | 1282 | 1282 | 1081 |
+| Tephro Lab | 1287 | 1453 | 1453 | 1308 |
+| Tephro Cortex | 1324 | 1497 | 1507 | 1373 |
+| Tephro Synapse | 1324 | 1497 | 1507 | 1373 |
+
+Different result limits can change coverage. The first ten and first
+fifty columns compare at equal cutoffs. The standard engine varied in
+one result list beyond ten across passes. All reported hit counts were
+stable. This comparison cannot predict hosted response time.
+
+A separate run measured the working set after loading the dataset and
+sampled again after querying each conversation. The largest increase
+includes the model and Python bookkeeping. File sizes count the three
+model files and the native Python extension. No vault was written.
+
+### Verification and efficiency
+
+We kept per-pass rankings in separate scratch outputs. Replaying IDs
+against source annotations let us check all cutoffs without rerunning
+timings. The checker rejected an incomplete pass. We counted tokens
+outside timing using the first pass, rendering speaker, colon, space,
+message and newline for each result. The competitor search measurements
+come from primary reports and archives, separate from the answer
+leaderboard. We used the duration_ms field on 1,540 successful cachly
+records. Service setup, memory requirements and measured peaks are
+labeled separately in the guides.

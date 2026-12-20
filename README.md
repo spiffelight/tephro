@@ -1,11 +1,91 @@
 # Tephro Synapse
 
-Local Python prototype based on Cortex. It keeps original messages,
-indexes actions and calendar hints, and records what people said about
-relationships, possessions, homes and jobs. All derived data stays in
-memory. The application owns the vault and controls which IDs are visible.
+Tephro Synapse is a local prototype for apps that track changes over
+time. It builds on Tephro Cortex and indexes events as messages arrive.
+If someone buys a bike and later sells it, you can inspect both reports
+and their dates. The app controls who can see the original messages.
 
-## Measurements
+## Which Tephro fits your app?
+
+| Version | Best for | Evidence found | Median search |
+|---|---|---:|---:|
+| [Tephro](https://github.com/spiffelight/tephro/tree/main) | Fast lookup in notes and chats | 83.46% | **0.665 ms** |
+| [Tephro Lab](https://github.com/spiffelight/tephro/tree/codex/tephro-lab) | Large collections and searches by speaker | 94.60% | 0.770 ms |
+| [Tephro Cortex](https://github.com/spiffelight/tephro/tree/codex/tephro-cortex) | Connecting people, dates and events across chats | **98.11%** | 0.918 ms |
+| Tephro Synapse (local prototype) | Tracking how facts change over time | **98.11%** | 0.925 ms |
+
+**Why choose Cortex?** Even with the same 50-result cutoff, it found
+support for 215 more questions than Tephro. Its full search took about
+a quarter of a millisecond longer at the median. Choose Tephro for straightforward
+lookups and Cortex when missing a detail could change the answer.
+
+All four searched locally on CPU. On 1,536 LoCoMo questions, a hit means
+the returned messages included at least one labeled source. The clock
+stopped when the app received the results. Answer generation comes later.
+
+<details>
+<summary>Search quality, memory and disk use</summary>
+
+| Version | First 10 | First 50 | All sources found | 95% returned within | Added RAM | Model + engine |
+|---|---:|---:|---:|---:|---:|---:|
+| Tephro | 73.50% | 83.46% | 70.38% | 0.972 ms | 47.1 MiB | 33.7 MiB |
+| Tephro Lab | 83.79% | 94.60% | 85.16% | 1.179 ms | 52.4 MiB | 34.2 MiB |
+| Tephro Cortex | 86.20% | 97.46% | 89.39% | 1.338 ms | 52.6 MiB | 34.3 MiB |
+| Tephro Synapse | 86.20% | 97.46% | 89.39% | 1.364 ms | 53.9 MiB | 34.3 MiB |
+
+First 10 and First 50 count questions with at least one source in that
+many results. All sources found uses the entire response. The longest
+responses contained 48, 50, 96 and 96 messages respectively. The returned
+speaker names and text averaged 1,754, 2,178, 2,498 and 2,498 tokens
+using `cl100k_base`. Apps can send a smaller selection to a reader.
+
+We indexed 5,882 messages across ten conversations, one conversation
+at a time. We measured three serial passes on Windows with four CPU
+worker threads, using the median of each pass statistic. Tephro used
+`recall(k=50)`, Lab used the speaker profile and Cortex and Synapse
+used `cortex_context` with usage tracking off. Synapse also held its
+history index. These are development results on familiar conversations.
+
+RAM is the largest sampled increase in process working set after loading
+the test data. Whole-process peaks were about 112–113 MiB including
+Python and the test harness. Disk figures count the Windows native
+library and embedding model files. They exclude Python, saved user data
+and any answer model.
+
+</details>
+
+<details>
+<summary>Ten other memory systems · search time and resource use</summary>
+
+Search times are medians unless marked otherwise. The first five come
+from LoCoMo runs. The next four use separate tests. Hardware, network
+calls and workloads vary. Answers and average input tokens come from
+OmniMemEval. They measure a different task from finding a source.
+
+| System | Search to results | Resource or setup | Answers | Tokens |
+|---|---:|---|---:|---:|
+| [CPersona](https://github.com/Cloto-dev/CPersona/blob/master/benchmarks/measurements/results-omnimemeval-2_6_11.md) | 72.7 ms | Pro mode, [BGE-M3](https://github.com/MemTensor/OmniMemEval/blob/a396a2ed19c4b7e8c112d06dbf0d611227f0056a/docs/user_memory/cpersona.md) | 84.03% | 4,441 |
+| [Counterparts](https://github.com/mlapeter/counterparts-omnimemeval/releases/tag/omnimemeval-runs-2026-12) | 211.2 ms | [About 30 MB model](https://counterparts.ai/guides/local-ai-memory/), SQLite | 90.97% | 3,868 |
+| [Maasv](https://github.com/maasv-ai/omnimemeval-results/blob/main/locomo-20261031-r2/results/maasv-maasv_v0448_locomo_r2/exp_report.md) | 237.0 ms | Self-hosted, [no LLM in memory service](https://github.com/MemTensor/OmniMemEval/blob/a396a2ed19c4b7e8c112d06dbf0d611227f0056a/docs/user_memory/maasv.md) | 87.73% | 1,551 |
+| [ThreadAtlas](https://github.com/jhffmn82/threadatlas/blob/main/omnimemeval/baseline/locomo/results/locomo/threadatlas-base-full/exp_report.md) | 498.8 ms | CPU, [BGE-small](https://github.com/MemTensor/OmniMemEval/blob/a396a2ed19c4b7e8c112d06dbf0d611227f0056a/docs/user_memory/threadatlas.md) | 88.90% | 6,213 |
+| [cachly](https://github.com/cachly-dev/OmniMemEval/releases/tag/cachly-locomo-results-20261030) | 1,470.2 ms | [Valkey, BGE-M3 and remote reranking](https://github.com/MemTensor/OmniMemEval/blob/a396a2ed19c4b7e8c112d06dbf0d611227f0056a/docs/user_memory/cachly.md) | 90.71% | 6,673 |
+| [Cognee](https://www.cognee.ai/ai-memory-retrieval-latency-at-scale) | ~10 ms | Small lexical search, 15 results | 83.48% | 32,532 |
+| [Hindsight Memlake](https://hindsight.ai/oss/blog/2026/10/13/memlake) | 71 ms | Engine only, 3 million memories | 81.99% | 24,683 |
+| [MemOS](https://arxiv.org/pdf/2507.03724v4#page=27) | 440.5 ms mean | LoCoMo API test, 10 queries/s | 90.65% | 2,539 |
+| [EverOS](https://github.com/EverMind-AI/EverOS/blob/main/benchmarks/throughput.md) | 720 ms | 595 MB peak, hybrid, 16 queries/s, simulated providers | 82.75% | 8,559 |
+| [AI-Memory-Book](https://github.com/Afloat16/AI-Memory-Book/blob/4a286c86ff2044937500547e6f6abef1188d9366/benchmarks/reports/round23-20261218/locomo/PIPELINE.md) | Time unpublished | CPU, SQLite, up to 48,905 bytes of input | 92.14% | 11,060 |
+
+The [OmniMemEval top ten](https://github.com/MemTensor/OmniMemEval/blob/a396a2ed19c4b7e8c112d06dbf0d611227f0056a/docs/user_memory/benchmark_results/locomo.md)
+supplied the comparison set and lists answer scores and prompt tokens.
+We calculated cachly’s median from 1,540 successful search records.
+For scale, standard model files are [2.27 GB for BGE-M3](https://huggingface.co/BAAI/bge-m3/tree/main)
+and [133 MB for BGE-small](https://huggingface.co/BAAI/bge-small-en-v1.5/tree/main).
+Deployed formats can differ. The [Hindsight full API recommends 2 GB RAM](https://hindsight.ai/oss/developer/installation)
+for a separate deployment from the Memlake timing.
+
+</details>
+
+## Preparing evidence after search
 
 On 1,536 LoCoMo questions the best judged Synapse mode used the
 original adaptive ranking. The optional selector trained on nine other
@@ -127,50 +207,9 @@ retry with the full selection. Recheck access after permission changes.
 The history index is available for inspection and helps protect messages
 during trimming. It does not silently insert new evidence into answers.
 
-## LoCoMo at a glance
+## Build from source
 
-| Run | Answers | Local ms | Tokens |
-|---|---:|---:|---:|
-| Lab · Reasoning | 91.00% | 1.206 | 14,827 |
-| Stock · Shortlist + tools | 88.00% | 0.690 | 5,066 |
-| Cortex · Adaptive 9B | 51.04% | 0.290 | 397 |
-| Synapse · Indexed 9B | 51.04% | 0.130 | 397 |
-| 1 · AI-Memory-Book | 92.14% | — | 11,060 |
-| 2 · Counterparts | 90.97% | — | 3,868 |
-| 3 · cachly | 90.71% | — | 6,673 |
-| 4 · MemOS | 90.65% | — | 2,539 |
-| 5 · ThreadAtlas | 88.90% | — | 6,213 |
-| 6 · Maasv | 87.73% | — | 1,551 |
-| 7 · CPersona | 84.03% | — | 4,441 |
-| 8 · Cognee | 83.48% | — | 32,532 |
-| 9 · EverOS | 82.75% | — | 8,559 |
-| 10 · Hindsight | 81.99% | — | 24,683 |
-
-[OmniMemEval top ten](https://github.com/MemTensor/OmniMemEval/blob/a396a2ed19c4b7e8c112d06dbf0d611227f0056a/docs/user_memory/benchmark_results/locomo.md)
-by judged answers on 1,540 questions. Readers and judges vary. A dash means timing was unavailable.
-Tokens are mean reader input, a cost proxy.
-
-Tephro runs are separate. [Stock](https://github.com/spiffelight/tephro/blob/main/eval/results/tephro_locomo_summary.json)
-and [Lab](https://github.com/spiffelight/tephro/blob/codex/tephro-lab/docs/TRAINING.md#15-single-pass-answer-reasoning)
-used DeepSeek Flash on 300 questions, with median local context time.
-[Cortex](https://github.com/spiffelight/tephro/blob/codex/tephro-cortex/docs/TRAINING.md#38-reader-and-evidence-comparison)
-and local Synapse share identical inputs for 1,536 questions, Qwen3.5-9B as reader
-and judge, and median compilation times after retrieval. All timings exclude generation.
-
-## Choose a branch
-
-| Branch | Use it for | What changes |
-|---|---|---|
-| [Stock](https://github.com/spiffelight/tephro/tree/main) | Local memory in an application | The release baseline for notes, chat history and vaults |
-| [Lab](https://github.com/spiffelight/tephro/tree/codex/tephro-lab) | Large collections and retrieval experiments | Workload profiles, optional acceleration and speaker-aware search |
-| [Cortex](https://github.com/spiffelight/tephro/tree/codex/tephro-cortex) | Answering questions across conversations | Selects evidence, resolves relative dates and can extract short answers |
-
-Synapse is a local prototype based on Cortex. It moves some event and date
-processing to ingestion. It is not part of the published packages.
-
-## Build this branch
-
-Use a checkout of this branch for the experiments below. In an activated
+Download the source for this version. In an activated
 Python environment with Rust installed, run from the repository root
 
 ```bash
@@ -182,7 +221,7 @@ python -m pytest python/tests -q
 ```
 
 The Python binding can download its embedding model on first use.
-Pass a local model directory for offline runs. See the [stock guide](https://github.com/spiffelight/tephro/tree/main)
+Pass a local model directory for offline runs. See the [Tephro guide](https://github.com/spiffelight/tephro/tree/main)
 for the shared APIs and [training notes](docs/TRAINING.md) for experiments.
 
 <details>
