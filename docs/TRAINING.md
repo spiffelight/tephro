@@ -2849,9 +2849,9 @@ compilation, answer generation and judging.
 | Tephro Synapse | 1,324 | 1,497 | 1,507 | 1,373 | 96 | 2,498 |
 
 Source tokens count speaker names and message text using cl100k_base.
-README prompt tokens are mean inputs to the answer model in separate
-runs. They include instructions and can contain a smaller selection
-of messages. The [Tephro shortlist with tools](https://github.com/spiffelight/tephro/blob/647e61b/eval/results/tephro_locomo_summary.json)
+The current README prompt tokens are measured in the matched local
+reader run below. Earlier runs used separate configurations. The
+[Tephro shortlist with tools](https://github.com/spiffelight/tephro/blob/647e61b/eval/results/tephro_locomo_summary.json)
 and [Lab reasoning](https://github.com/spiffelight/tephro/blob/20d62c7/docs/TRAINING.md#15-single-pass-answer-reasoning)
 used DeepSeek Flash. Cortex and indexed Synapse supplied identical
 inputs for the adaptive 9B run in section 38. Their matching answer
@@ -2863,6 +2863,45 @@ and the benchmark. Disk counts the native Windows library and three
 embedding files, excluding the application, user data and answer model.
 Reference model files for other systems can differ from installed
 formats. A deployment recommendation is separate from measured use.
+
+### Matched local reader run
+
+All four Tephro editions answered the same stratified sample of 300 LoCoMo
+questions using the original seed 7 sampler. The sample uses categories 1–4
+with evidence labels. The underlying data has ten conversations and 5,882 turns.
+Retrieval used per-conversation in-memory stores with the Potion base 8M
+embedder. Stock used recall at 50, Lab used the speaker profile at 50, and
+Cortex and Synapse used cortex_context with dialogue usage tracking off.
+In each case the reader received up to the first 32 distinct retrieved turns,
+rendered with dates and speakers in conversation order. The Synapse learned
+selector was outside the tested configuration.
+
+The local reader was Qwen4-35B-A3B Unbound Compact using the Strata
+HIP WMMA profile, Compact weights, Q4 PLE, and 1207 MTP. The benchmark
+copy used four concurrent 8,192-token slots. Thinking was off for the
+short-answer task, with a 96-token output budget and newline stop.
+Qwen3.5-9B Q4_K_M independently judged factual equivalence with thinking
+disabled. A normalized exact match passed without a judge call.
+Both backends received temperature zero and seed 44. Prompt tokens are means
+reported by the reader. These are development results. OmniMemEval's answer
+results keep their original protocols, and the retrieval latency column
+continues to measure search separately.
+
+The earlier DeepSeek Flash runs remain useful as standalone results
+(88.00% for Tephro with tools and 91.00% for Lab reasoning). The separate
+Qwen3.5-9B reader experiment accepted 51.04% across 1,536 adaptive inputs.
+Those result sets used different answer setups from this matched run.
+
+| Edition | Judge accepted | Answer accuracy | Mean prompt tokens | Empty | Output cap |
+|---|---:|---:|---:|---:|---:|
+| Tephro | 224/300 | 74.67% | 1,727.52 | 0 | 3 |
+| Tephro Lab | 236/300 | 78.67% | 1,989.47 | 0 | 0 |
+| Tephro Cortex | 246/300 | 82.00% | 1,991.03 | 0 | 1 |
+| Tephro Synapse | 246/300 | 82.00% | 1,991.03 | 0 | 1 |
+
+Category counts in order: 55, 63, 18, 164. Dataset SHA-256 prefix `79fa87e90f040813`.
+
+Reusing identical question and context pairs reduced the number of local generations. The audit separately matched the original sample, answers and judge votes, and recomputed every reported value. Local GPU model hosts ran sequentially.
 
 ### Verification notes
 
