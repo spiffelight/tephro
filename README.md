@@ -16,10 +16,10 @@ Tephro versions are ordered by evidence found. The [ten other systems](https://g
 
 | System | Evidence % ↑ | Search ms ↓ | Answers % ↑ | Hits % | Tokens | Resources | Search setup |
 |---|---:|---:|---:|---:|---:|---|---|
-| [Tephro Cortex](https://github.com/spiffelight/tephro/tree/codex/tephro-cortex) | **98.11**<br>89.39 | 0.918 / 1.338 | 51.04² | 86.20<br>97.46 | 397 | 52.6 MiB RAM<br>34.3 MiB disk | Cross-chat dates and speakers. |
-| Tephro Synapse | **98.11**<br>89.39 | 0.925 / 1.364 | 51.04² | 86.20<br>97.46 | 397 | 53.9 MiB RAM<br>34.3 MiB disk | Cortex plus a history index. Prototype. |
-| [Tephro Lab](https://github.com/spiffelight/tephro/tree/codex/tephro-lab) | 94.60<br>85.16 | 0.770 / 1.179 | 91.00¹ | 83.79<br>94.60 | 14,827 | 52.4 MiB RAM<br>34.2 MiB disk | Speaker priority for large collections. |
-| [Tephro](https://github.com/spiffelight/tephro/tree/main) | 83.46<br>70.38 | **0.665** / **0.972** | 88.00¹ | 73.50<br>83.46 | 5,066 | 47.1 MiB RAM<br>33.7 MiB disk | Local keyword and vector search. |
+| [Tephro Cortex](https://github.com/spiffelight/tephro/tree/codex/tephro-cortex) | **98.11**<br>89.39 | 0.918 / 1.338 | 82.00¹ | 86.20<br>97.46 | 1,991 | 52.6 MiB RAM<br>34.3 MiB disk | Cross-chat dates and speakers. |
+| Tephro Synapse | **98.11**<br>89.39 | 0.925 / 1.364 | 82.00¹ | 86.20<br>97.46 | 1,991 | 53.9 MiB RAM<br>34.3 MiB disk | Cortex plus a history index. Prototype. |
+| [Tephro Lab](https://github.com/spiffelight/tephro/tree/codex/tephro-lab) | 94.60<br>85.16 | 0.770 / 1.179 | 78.67¹ | 83.79<br>94.60 | 1,989 | 52.4 MiB RAM<br>34.2 MiB disk | Speaker priority for large collections. |
+| [Tephro](https://github.com/spiffelight/tephro/tree/main) | 83.46<br>70.38 | **0.665** / **0.972** | 74.67¹ | 73.50<br>83.46 | 1,728 | 47.1 MiB RAM<br>33.7 MiB disk | Local keyword and vector search. |
 | [AI-Memory-Book](https://github.com/Afloat16/AI-Memory-Book/blob/4a286c86ff2044937500547e6f6abef1188d9366/benchmarks/reports/round23-20261218/locomo/PIPELINE.md) | 98.24<br>94.14 | 103 / 135ᴸ | 92.14 | 7.10<br>27.15⁴ | 11,060 | 43.7 MiB peak RAM<br>1.24 MiB DB | SQLite. Chronological context. |
 | [Counterparts](https://github.com/mlapeter/counterparts-omnimemeval/releases/tag/omnimemeval-runs-2026-12) | 98.11<br>91.47ˢ | 211 / 223 | 90.97 | 97.27<br>98.11ˢ | 3,868 | [~30 MB model](https://counterparts.ai/guides/local-ai-memory/) | [Claude writes memories](https://github.com/MemTensor/OmniMemEval/blob/a396a2ed19c4b7e8c112d06dbf0d611227f0056a/docs/user_memory/counterparts.md). Copies store before search. |
 | [cachly](https://github.com/cachly-dev/OmniMemEval/releases/tag/cachly-locomo-results-20261030) | 89.26<br>78.26 | 1,470 / 4,662 | 90.71 | 59.24<br>81.71⁴ | 6,673 | [2.27 GB†](https://huggingface.co/BAAI/bge-m3/tree/main) | [Valkey and BGE-M3](https://github.com/MemTensor/OmniMemEval/blob/a396a2ed19c4b7e8c112d06dbf0d611227f0056a/docs/user_memory/cachly.md). Remote rerank of 25 hits. |
@@ -35,7 +35,7 @@ Tephro versions are ordered by evidence found. The [ten other systems](https://g
 
 **Search** shows median/p95 before answer generation. Times above 100 ms are rounded to the nearest millisecond. ᴸ Our local rerun on the Tephro PC. ᴾ Published test. Hindsight’s top 10 counts memories across 200 questions. Service RAM excludes the model host. **NR** means no verified figure.
 
-**Answers and tokens** come from separate judged runs. ¹ DeepSeek Flash, 300 questions. ² Qwen3.5-9B, 1,536. † Model file. ‡ Deployment guidance. [Test details and exact timings](https://github.com/spiffelight/tephro/blob/codex/tephro-cortex/docs/TRAINING.md#39-comparing-search-results)
+**Answers and tokens** come from separate judged runs. ¹ All four Tephro editions used the same 300 LoCoMo questions, local reader, and local judge. † Model file. ‡ Deployment guidance. [Test details and exact timings](https://github.com/spiffelight/tephro/blob/codex/tephro-cortex/docs/TRAINING.md#39-comparing-search-results)
 
 ## Searching one million passages
 
