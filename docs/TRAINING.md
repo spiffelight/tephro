@@ -2961,3 +2961,46 @@ published results and marked unverified cells NR.
 We reused the same dataset reader, label checks, timing and output
 matcher for both adapters. That made missing output and label or
 denominator drift visible before entering a number in the table.
+
+### Self-hosted LoCoMo services on the Tephro PC
+
+These local retrieval runs use the same 1,536 validated evidence
+questions (5,882 source turns) on the Ryzen 7 7800X3D / Radeon RX 9060 XT
+Tephro PC. The timed search runs were serial and used WSL2 with
+inference through Windows Ollama. Timing includes loopback HTTP and
+query-side model calls and ends when retrieval returns. Published answer
+results and prompt tokens use their original configurations.
+
+PSS is the largest sampled combined proportional set size of the service
+processes at five-second intervals. RSS is the process's recorded resident
+memory high-water mark. Both exclude the Windows model host and its GPU
+allocations. Store size is the logical byte size of the indexed workload.
+Model blobs add about 2.11 GiB for BGE-M3 plus MemOperator, or 3.40 GiB for
+BGE-M3 plus Qwen3 4B. Tephro's resource cells use the Windows process and
+library measurements described above.
+
+Top 10 and 50 apply to distinct source units in returned order. Session
+coverage uses whole sessions. Verbatim coverage requires unique source
+text in the returned context and can miss paraphrases.
+
+| System | Evidence unit | Any | All | First 10 | First 50 | Median ms | p95 ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| MemOS | linked | 1,424 | 1,289 | 326 | 728 | 783.993 | 972.100 |
+| EverOS | sessions | 1,501 | 1,449 | 1,427 | 1,501 | 101.394 | 127.756 |
+
+- **MemOS** MemOS at 6c63b6eb with Neo4j 5.26.6, Qdrant 1.15.3, BGE-M3 and MemOperator 1.7B Q4_K_M. The pinned adapter queried both role stores at top-k 20. A post-timing capture matched linked turn text inside the cited source session.
+- **EverOS** EverOS 1.8.0 native memory API and hybrid search at top-k 20, with Qwen3 4B Q4_K_M for schema-constrained ingestion and BGE-M3 for embeddings. The endpoint returns ranked episodes with session IDs.
+
+Hindsight's local importer was stopped after repeated timeouts.
+The [published decision benchmark](https://benchmarks.hindsight.ai/models)
+reports an evidence memory in the top 10 for 95.0% of 200 LoCoMo questions,
+from up to 300 candidates, using hs-decide-1-flash. Its separate
+[passage embedding benchmark](https://hindsight.ai/oss/blog/2026/10/21/nemotron-3-5-embed-in-hindsight)
+reports 81.9% evidence recall at 10 using Nemotron 3.5 Embed.
+[Memlake](https://docs.hindsight.ai/enterprise/memlake/architecture/#query-latency-and-cold-starts)
+reports 71 ms median and 90 ms p99 warm engine recall for a 3.08-million-memory bank
+on one 6-vCPU node. [Installation guidance](https://hindsight.ai/oss/developer/installation)
+specifies 2 GB recommended RAM and an approximately 4.5 GB AMD64 full image.
+The any/all, top 50 and p95 figures for a matched search remain unavailable.
+
+We checked all report question orders and evidence labels before updating the tables. The shared collector validates each completed run independently. It rejected an empty search fixture and identified missing local receipts before the table update.
