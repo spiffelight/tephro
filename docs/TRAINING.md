@@ -2843,7 +2843,7 @@ compilation, answer generation and judging.
 
 | Version | Top 10 | Top 50 | Any | All | Most messages | Mean source tokens |
 |---|---:|---:|---:|---:|---:|---:|
-| Tephro | 1,129 | 1,282 | 1,282 | 1,081 | 48 | 1,754 |
+| Tephro | 1,234 | 1,415 | 1,415 | 1,236 | 48 | 1,775 |
 | Tephro Lab | 1,287 | 1,453 | 1,453 | 1,308 | 50 | 2,178 |
 | Tephro Cortex | 1,324 | 1,497 | 1,507 | 1,373 | 96 | 2,498 |
 | Tephro Synapse | 1,324 | 1,497 | 1,507 | 1,373 | 96 | 2,498 |
@@ -2894,7 +2894,7 @@ Those result sets used different answer setups from this matched run.
 
 | Edition | Judge accepted | Answer accuracy | Mean prompt tokens | Empty | Output cap |
 |---|---:|---:|---:|---:|---:|
-| Tephro | 224/300 | 74.67% | 1,727.52 | 0 | 3 |
+| Tephro | 232/300 | 77.33% | 1,735.99 | 0 | 2 |
 | Tephro Lab | 236/300 | 78.67% | 1,989.47 | 0 | 0 |
 | Tephro Cortex | 246/300 | 82.00% | 1,991.03 | 0 | 1 |
 | Tephro Synapse | 246/300 | 82.00% | 1,991.03 | 0 | 1 |
@@ -2908,7 +2908,11 @@ Reusing identical question and context pairs reduced the number of local generat
 We reused saved ranked IDs to confirm source counts at both cutoffs
 and checked the ten peer rows against the pinned report. Keeping the
 measurement procedure here lets the four guides share a single visible
-table without repeating the full methodology. No search code changed.
+table without repeating the full methodology.
+
+Only the stock row was rerun for [dialogue retrieval](https://github.com/spiffelight/tephro/blob/main/docs/TRAINING.md#10-stock-dialogue-retrieval).
+Its source tokens count each message as `speaker: text` with photo captions.
+The other rows and the earlier whole-process range describe the original run.
 
 ### Coverage recovered from published search logs
 
