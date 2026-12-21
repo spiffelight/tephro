@@ -10,7 +10,7 @@ For exact product IDs, use your database’s primary key lookup.
 
 **Tephro · Fastest simple lookup.** Its median was 0.665 ms. At the same top-50 cutoff Cortex found evidence for 215 more questions.
 
-![LoCoMo evidence found and median search time for four Tephro editions and ten competitors. All four Tephro editions are below 1 ms. Evidence units and test setups vary. Numeric values and sources are in the table below.](docs/locomo-evidence-vs-latency.png)
+![LoCoMo evidence found and median search time for four Tephro editions and ten competitors. All four Tephro editions are below 1 ms. Evidence units and test setups vary. Numeric values and sources are in the table below.](docs/locomo-14-system-comparison.png)
 
 Tephro versions are ordered by evidence found. The [ten other systems](https://github.com/MemTensor/OmniMemEval/blob/a396a2ed19c4b7e8c112d06dbf0d611227f0056a/docs/user_memory/benchmark_results/locomo.md) follow in order of published answer accuracy.
 
