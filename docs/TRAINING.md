@@ -709,3 +709,53 @@ note.
 2. **Real users:** who are the 3–5 consenting users for a second real test set?
 3. **Teacher budget,** only if synthetic data passes its gate. I'll price it at current
    rates first.
+
+## 10. Stock dialogue retrieval
+
+We compared stock at `078d935` with `7e55ec2` using speaker, date
+and nearby replies on tagged messages. No extra model or index is required.
+Use `dialogue/<thread>/<position>` as the turn ID. Import each thread
+contiguously with increasing positions, the speaker as title, a unique
+slot per message and the original timestamp. Only the 16 strongest matching
+turns can help messages up to two places away in that thread. Ordinary
+notes and unmarked transcript chunks do not receive this boost.
+
+We used LoCoMo categories 1–4 with evidence labels, ten in-memory
+conversations and 5,882 messages. Each query requested 50 results
+with Potion base 8M. The largest return was 48 messages.
+
+| Of 1,536 questions | Before | After |
+|---|---:|---:|
+| Any evidence at 1 | 584 | 637 |
+| Any at 10 | 1,129 | 1,234 |
+| Any at 32 | 1,252 | 1,380 |
+| Any at 50 | 1,282 | 1,415 |
+| All at 50 | 1,081 | 1,236 |
+
+At 50, 135 questions gained evidence and two lost it. The local reader
+received the first 32 distinct messages in chronological order using
+the [same 300 questions, reader and judge](https://github.com/spiffelight/tephro/blob/codex/tephro-cortex/docs/TRAINING.md#matched-local-reader-run).
+Accepted answers rose from 224 to 232 (26 gains and 18 losses).
+These are development results on familiar conversations. They do not measure
+performance on unseen chats or million-document collections.
+
+| Build | Median ms | p95 ms | Added RAM MiB | Process MiB | Disk MiB |
+|---|---:|---:|---:|---:|---:|
+| Before | 0.608 | 0.827 | 47.2 | 75.7 | 33.75 |
+| After | 0.630 | 0.841 | 47.3 | 75.8 | 33.76 |
+
+These are medians of three fresh Windows processes per build with four
+Rayon threads. Timings cover Python recall and ID extraction without
+answer generation. RAM is the sampled peak working set and its increase
+from after dataset loading. Disk covers the native binding and the three
+embedding files. The binding grew by 16,896 bytes.
+
+To avoid retaining full contexts during timing, each pass kept a digest
+of each ordered result and checked it against the saved ranking. Up to
+two queries per pass returned different message sets in the first 32.
+Neither question was in the reader sample. Evidence hits at every reported
+cutoff were unchanged. The original build reproduced all 300 reader
+contexts. We reused answers only
+for identical questions and contexts, and judge votes only for identical
+questions, references and predictions. This kept the rerun local and
+avoided repeating identical model calls.
