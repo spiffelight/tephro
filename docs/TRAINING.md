@@ -2962,6 +2962,20 @@ We reused the same dataset reader, label checks, timing and output
 matcher for both adapters. That made missing output and label or
 denominator drift visible before entering a number in the table.
 
+### Exact search timings behind the README
+
+The README rounds times above 100 ms to the nearest millisecond. These
+are the original timings for the remaining rows affected by rounding.
+Run scope and source links appear in the [comparison table at full precision](https://github.com/spiffelight/tephro/blob/a825ccc37d57e67af13f91171426e1daaadbc864/README.md#memory-search-compared).
+
+| System | Median ms | p95 ms |
+|---|---:|---:|
+| AI-Memory-Book | 102.760 | 134.716 |
+| Counterparts | 211.2 | 223.2 |
+| cachly | 1,470.2 | 4,662.4 |
+| ThreadAtlas | 498.8 | 574.2 |
+| Maasv | 237.0 | 401.8 |
+
 ### Self-hosted LoCoMo services on the Tephro PC
 
 These local retrieval runs use the same 1,536 validated evidence
@@ -3006,3 +3020,5 @@ specifies 2 GB recommended RAM and an approximately 4.5 GB AMD64 full image.
 The any/all, top 50 and p95 figures for a matched search remain unavailable.
 
 We checked all report question orders and evidence labels before updating the tables. The shared collector validates each completed run independently. It rejected an empty search fixture and identified missing local receipts before the table update. For Cognee, a two-session preflight established that unique filenames avoided the adapter’s document-name conflict, and that schema-constrained Ollama extraction returned source text. That check caught an ingestion failure a one-session smoke could not detect.
+
+For the README layout pass, one transformation validated all 14 timing pairs before applying the same layout to the four editions. Matching comparison and image hashes caught edition drift without rereading four large tables.
