@@ -429,6 +429,7 @@ impl Tephro {
         self.type_rows = Default::default();
         self.tx_rows = Bits::default();
         self.chats.clear();
+        self.has_dialogue = false;
         self.slots.clear();
         self.by_created.clear();
         self.by_path.clear();

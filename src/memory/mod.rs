@@ -119,7 +119,7 @@ struct Agg {
     bm: f32,
     bm_rank: Option<usize>,
     alias: Option<String>,
-    /// 1- and 2-hop damped spreading activation bonus over Obsidian links and backlinks.
+    /// Damped spreading activation over note links or adjacent dialogue turns.
     spread: f32,
     /// Raw and normalized `[0, 1]` token-level ColBERT MaxSim scores over the shortlist.
     maxsim: f32,
@@ -205,6 +205,7 @@ pub struct Tephro {
     pub(super) tx_rows: Bits,
     /// Transcript notes per conversation in time order, for `neighbours`.
     pub(super) chats: HashMap<String, Vec<(DateTime<Utc>, u32)>>,
+    has_dialogue: bool,
     pub(super) slots: HashMap<(String, String), Vec<u32>>,
     /// (created, note) sorted by time, for the recency channel.
     pub(super) by_created: Vec<(DateTime<Utc>, u32)>,
@@ -303,6 +304,7 @@ impl Tephro {
             type_rows: Default::default(),
             tx_rows: Bits::default(),
             chats: HashMap::new(),
+            has_dialogue: false,
             slots: HashMap::new(),
             by_created: Vec::new(),
             backend: VaultBackend::InMemory,
@@ -463,6 +465,7 @@ impl Tephro {
         terms: Option<Vec<(Vec<(String, u16)>, u32)>>,
     ) -> u32 {
         let idx = self.notes.len() as u32;
+        self.has_dialogue |= Self::dialogue_position(&note).is_some();
         let full = format!("{}\n\n{}", note.title, note.body);
         let mut rows = Vec::with_capacity(parts.len());
         let mut terms = terms.map(|t| t.into_iter());
@@ -851,6 +854,74 @@ impl Tephro {
         Some(weighted)
     }
 
+    /// A marked turn is stored as dialogue/<thread>/<position>, with its author as title.
+    fn dialogue_position(note: &Note) -> Option<(&str, u32)> {
+        let (thread, position) = note.about_turn.as_deref()?.strip_prefix("dialogue/")?.rsplit_once('/')?;
+        if thread.is_empty() {
+            return None;
+        }
+        Some((thread, position.parse().ok()?))
+    }
+
+    fn rank_dialogue(
+        &self,
+        pool: &mut HashMap<u32, Agg>,
+        words: &[String],
+        span: Option<crate::note::TimeSpan>,
+        visible: impl Fn(u32) -> bool,
+        speaker_weight: f32,
+    ) {
+        const SEED_LIMIT: usize = 16;
+        let named = |name: &str| words.iter().any(|w| w.eq_ignore_ascii_case(name));
+        let user = &self.cfg.log_user_name;
+        let assistant = &self.cfg.log_assistant_name;
+        let target = match (named(user), named(assistant)) {
+            (true, false) => Some(user),
+            (false, true) => Some(assistant),
+            _ => None,
+        };
+        let bonus = |note: &Note| {
+            let speaker = target.is_some_and(|name| note.title.eq_ignore_ascii_case(name));
+            let dated = span.zip(note.when()).is_some_and(|(q, when)| q.overlaps(&when));
+            speaker as u8 as f32 * speaker_weight * 0.18 + dated as u8 as f32 * 0.30
+        };
+        let max_bm = pool.values().map(|s| s.bm).fold(0.001f32, f32::max);
+        let mut seeds = Vec::new();
+        for (&idx, score) in pool.iter_mut() {
+            let rec = &self.notes[idx as usize];
+            let Some(position) = Self::dialogue_position(&rec.note) else { continue };
+            if !rec.is_live_current() || !visible(idx) {
+                continue;
+            }
+            score.spread += bonus(&rec.note);
+            let relevance = score.bm / max_bm + score.cos.unwrap_or_default();
+            if relevance > 0.0 {
+                seeds.push((idx, position, relevance));
+            }
+        }
+        seeds.sort_unstable_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+        // Contiguous imports need no position index. Verify both coordinates before
+        // borrowing relevance so gaps, other threads and filtered notes stay isolated.
+        for (rank, &(idx, (thread, pos), _)) in seeds.iter().take(SEED_LIMIT).enumerate() {
+            for offset in [-2, -1, 1, 2] {
+                let Some(next) = idx.checked_add_signed(offset) else { continue };
+                let Some(rec) = self.notes.get(next as usize) else { continue };
+                let Some(expected) = pos.checked_add_signed(offset) else { continue };
+                if !rec.is_live_current() || !visible(next) || Self::dialogue_position(&rec.note) != Some((thread, expected)) {
+                    continue;
+                }
+                let weight = match offset {
+                    1 => 0.75,
+                    -1 => 0.60,
+                    _ => 0.40,
+                };
+                let support = weight / (1.0 + rank as f32 * 0.10);
+                let entry = pool.entry(next).or_default();
+                entry.spread = entry.spread.max(bonus(&rec.note) + support);
+            }
+        }
+    }
+
     /// Score candidates for a prepared query. `q2` is the query for the reranker, if any.
     #[allow(clippy::too_many_arguments)]
     fn score(
@@ -1071,6 +1142,10 @@ impl Tephro {
                 agg.entry(idx).or_default();
             }
         }
+        let span = timeparse::parse(time_text, now);
+        if self.has_dialogue && opts.filters.about.is_none() {
+            self.rank_dialogue(&mut agg, qwords, span, visible, w_spk);
+        }
         if let Some(about) = &opts.filters.about {
             let owners: HashSet<u32> = self.alias.find(about).into_iter().collect();
             let needle = text::normalize(about);
@@ -1097,7 +1172,6 @@ impl Tephro {
 
         prof.mark("exact cosines");
         let max_bm = agg.values().map(|a| a.bm).fold(0.0f32, f32::max);
-        let span = timeparse::parse(time_text, now);
         let lower = text::normalize(time_text);
         let past = PAST_CUES.iter().any(|c| lower.contains(c));
         let session = opts.conv.as_ref().and_then(|c| self.sessions.get(c));
@@ -1390,7 +1464,7 @@ impl Tephro {
                 why.push("speaker".into());
             }
             if a.spread > 0.0 {
-                why.push("linked".into());
+                why.push(if Self::dialogue_position(n).is_some() { "dialogue" } else { "linked" }.into());
             }
             if let Some(c) = n.created {
                 let h = hours_since(now, c);

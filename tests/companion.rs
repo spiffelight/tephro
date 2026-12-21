@@ -1,13 +1,65 @@
 //! The companion-facing layer: chat-log memory and the JSON host operations.
 use chrono::{Duration, TimeZone, Utc};
 use tephro::api::call;
-use tephro::{Config, HashEmbedder, Tephro, QueryOpts, Role};
+use tephro::{Config, HashEmbedder, Note, Tephro, QueryOpts, Role};
 use serde_json::json;
 
 fn open(dir: &std::path::Path) -> Tephro {
     let mut m = Tephro::open(dir, Box::new(HashEmbedder::new(256)), Config::default()).unwrap();
     m.set_clock(|| Utc.with_ymd_and_hms(2026, 10, 24, 12, 0, 0).unwrap());
     m
+}
+
+#[test]
+fn marked_dialogue_only_borrows_from_visible_adjacent_turns() {
+    let mut question = Note::new("ask", "Ari", "What did you name your telescope?");
+    question.about_turn = Some("dialogue/astronomy/1".into());
+    let mut reply = Note::new("reply", "Sam", "Orion");
+    reply.about_turn = Some("dialogue/astronomy/2".into());
+    let mut other = Note::new("other", "Sam", "Andromeda");
+    other.about_turn = Some("dialogue/other/3".into());
+    let mut gap = Note::new("gap", "Sam", "Lyra");
+    gap.about_turn = Some("dialogue/other/5".into());
+    let notes = vec![question, reply, other, gap];
+    let memory = Tephro::from_notes(notes, Box::new(HashEmbedder::new(256)), Config::default());
+    let boosted = |opts: &QueryOpts| {
+        memory.recall("telescope", opts).items.into_iter()
+            .filter(|item| item.why.iter().any(|why| why == "dialogue"))
+            .map(|item| item.id)
+            .collect::<Vec<_>>()
+    };
+    assert!(boosted(&QueryOpts::default()).contains(&"reply".to_string()));
+    assert!(boosted(&QueryOpts { exclude: vec!["ask".into()], ..Default::default() }).is_empty());
+    let result = memory.recall("telescope", &QueryOpts { exclude: vec!["reply".into()], ..Default::default() });
+    assert!(result.items.iter().all(|item| !item.why.iter().any(|w| w == "dialogue")));
+    assert!(result.items.iter().all(|item| item.id != "reply"));
+}
+
+#[test]
+fn dialogue_speaker_and_date_signals_require_marked_turns() {
+    let cfg = Config { log_user_name: "Ari".into(), log_assistant_name: "Sam".into(), ..Config::default() };
+    let mut marked = Note::new("source", "Sam", "I adopted a kitten.");
+    marked.about_turn = Some("dialogue/pets/1".into());
+    marked.created = Some(Utc.with_ymd_and_hms(2024, 6, 2, 0, 0, 0).unwrap());
+    let mut plain = marked.clone();
+    plain.id = "plain".into();
+    plain.about_turn = None;
+    let mut unmarked = marked.clone();
+    unmarked.about_turn = None;
+    let baseline = Tephro::from_notes(vec![plain.clone(), unmarked], Box::new(HashEmbedder::new(256)), cfg.clone());
+    let memory = Tephro::from_notes(vec![plain, marked], Box::new(HashEmbedder::new(256)), cfg);
+    for query in ["Sam's kitten", "kitten in June 2024"] {
+        let results = memory.recall(query, &QueryOpts::default());
+        let control = baseline.recall(query, &QueryOpts::default());
+        let before = control.items.iter().find(|item| item.id == "source").unwrap();
+        let after = results.items.iter().find(|item| item.id == "source").unwrap();
+        assert!(after.p > before.p);
+        assert!(after.why.iter().any(|why| why == "dialogue"));
+        let other = results.items.iter().find(|item| item.id == "plain").unwrap();
+        assert!(!other.why.iter().any(|why| why == "dialogue"));
+    }
+    let both = memory.recall("Sam and Ari kitten", &QueryOpts::default());
+    assert!(both.items.iter().all(|item| !item.why.iter().any(|why| why == "dialogue")));
 }
 
 #[test]
