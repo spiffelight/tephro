@@ -2987,9 +2987,11 @@ text in the returned context and can miss paraphrases.
 |---|---|---:|---:|---:|---:|---:|---:|
 | MemOS | linked | 1,424 | 1,289 | 326 | 728 | 783.993 | 972.100 |
 | EverOS | sessions | 1,501 | 1,449 | 1,427 | 1,501 | 101.394 | 127.756 |
+| Cognee | verbatim | 1,426 | 1,319 | 465 | 933 | 339.463 | 375.118 |
 
-- **MemOS** MemOS at 6c63b6eb with Neo4j 5.26.6, Qdrant 1.15.3, BGE-M3 and MemOperator 1.7B Q4_K_M. The pinned adapter queried both role stores at top-k 20. A post-timing capture matched linked turn text inside the cited source session.
+- **MemOS** MemOS at 6c63b6eb with Neo4j 5.26.6, Qdrant 1.15.3, BGE-M3 and MemOperator 1.7B Q4_K_M. The pinned adapter queried both role stores at top-k 20. A post-timing capture matched linked turn text inside the cited source session. Search archive SHA-256 prefix `721f8272e6e7`.
 - **EverOS** EverOS 1.8.0 native memory API and hybrid search at top-k 20, with Qwen3 4B Q4_K_M for schema-constrained ingestion and BGE-M3 for embeddings. The endpoint returns ranked episodes with session IDs.
+- **Cognee** Cognee 1.6.3, schema-constrained Qwen3 4B Q4_K_M via the built-in Instructor Ollama adapter, and BGE-M3. The pinned adapter requested graph context without a completion. Search archive SHA-256 prefix `77e206376525`.
 
 Hindsight's local importer was stopped after repeated timeouts.
 The [published decision benchmark](https://benchmarks.hindsight.ai/models)
@@ -3003,4 +3005,4 @@ on one 6-vCPU node. [Installation guidance](https://hindsight.ai/oss/developer/i
 specifies 2 GB recommended RAM and an approximately 4.5 GB AMD64 full image.
 The any/all, top 50 and p95 figures for a matched search remain unavailable.
 
-We checked all report question orders and evidence labels before updating the tables. The shared collector validates each completed run independently. It rejected an empty search fixture and identified missing local receipts before the table update.
+We checked all report question orders and evidence labels before updating the tables. The shared collector validates each completed run independently. It rejected an empty search fixture and identified missing local receipts before the table update. For Cognee, a two-session preflight established that unique filenames avoided the adapter’s document-name conflict, and that schema-constrained Ollama extraction returned source text. That check caught an ingestion failure a one-session smoke could not detect.
