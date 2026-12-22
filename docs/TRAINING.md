@@ -3211,3 +3211,63 @@ names and figures when the search and answer runs change separately.
 The original 32-turn reader scores remain historical. The newer table
 uses the conversation reader where available. Saved prompts and judgments
 were checked for all 900 advanced-edition cases to avoid rerunning inference.
+
+### Cortex advice and calendar test
+
+We compared c04d88a with the updated ConversationReader on the same
+300 LoCoMo development questions and saved retrieval results. We used
+the AtomicChat Qwen4 35B A3B IQ2_XS model locally with lazy loading,
+one 32K slot, temperature zero, seed 44 and thinking disabled. The
+answer limit was 96 tokens. Matching normalized references passed
+directly. The same model judged other answers in a separate call.
+
+| Measure | Previous | Updated |
+|---|---:|---:|
+| One read | 228/300 | 231/300 |
+| Extra reads after abstention | 5 | 4 |
+| Correct including retries | 229/300 (76.33%) | 231/300 (77.00%) |
+| All labeled messages in final input | 258/300 | 259/300 |
+| Mean input tokens including retries | 2,321 | 2,350 |
+| Median generation time including retries | 3.604 s | 3.629 s |
+| p95 generation time including retries | 7.026 s | 7.005 s |
+
+Two judgments changed, both to correct. One answer recovered the actual
+knee advice from the speaker's reply. In the other, the reference asks
+what Gina told Jon, but the labeled message D7:5 is Jon advising Gina.
+We retained the benchmark label. Only one gain is clearly supported.
+One updated answer reached the token limit. Both versions matched 89
+normalized references exactly. The small gain on a development sample
+with self-grading leaves substantial uncertainty. The earlier four-way
+test used a different reader and a separate judge.
+
+The trial also tested longer instructions on eight duration questions.
+Both variants scored 5/8. We dropped these instructions. We verified
+the final prompts and possible retry inputs for all 300 questions.
+The final reader changed 14 first reads, improving advice answers from
+8/14 to 10/14. We reused identical inputs by exact key and saved each
+response immediately. This let us resume at 173 completed pairs after
+a shutdown. Offline replay verified all 300 pairs from 326 generations
+and 224 judgments across the trial, including the discarded variant.
+Timings include reused generation measurements and exclude judging.
+
+#### Reader preparation
+
+We alternated six passes per version across 1,536 saved rankings.
+These measurements exclude search and model inference. Values are
+medians across passes. p95 is the 95th percentile within a pass.
+
+| Step | Before | After |
+|---|---:|---:|
+| All questions, median / p95 | 33.55 / 417.75 µs | 28.15 / 63.10 µs |
+| Date and duration questions, median | 296.03 µs | 31.35 µs |
+| Advice questions, median | 26.98 µs | 63.47 µs |
+| All labeled messages in initial input | 1,303 | 1,305 |
+| Build all ten readers, median of three | 34.77 ms | 114.51 ms |
+| Retained Python allocations, ten readers | 1.57 MB | 2.20 MB |
+
+The reader stores changed calendar lines and uses bit masks to find
+recommendation exchanges. Building the index costs more up front.
+Reuse it within one visibility scope and rebuild after edits or access
+changes. Set `link_advice=False` to skip recommendation indexing and
+restore the previous selection behavior. All 1,536 prompts with this
+setting matched the previous reader.

@@ -1216,3 +1216,43 @@ def test_conversation_retry_only_after_abstention():
     assert reader.retry(q, [0], "Sam") is None
     assert reader.retry(q, [0, 1], "Not enough information") is None
     assert reader.retry(q, [0], "Not enough information.")[0] == [0, 1]
+
+
+def test_calendar_preparation_matches_stateless_prompts():
+    from tephro import ConversationReader, reader_prompt
+
+    rows = [("a", "2024-03-01", "Lee", "I moved yesterday.\nIt was wet."),
+            ("b", "2024-03-05", "Pat", "We went last week.")]
+    reader = ConversationReader(rows)
+    text = "\n".join(f"[{day}] {who}: {body}" for _, day, who, body in rows)
+    for question in ["When did Lee move?", "Who moved?", "When did Pat go?"]:
+        ids, system, user = reader.prepare(question, ["b", "a"])
+        assert ids == ["a", "b"]
+        assert (system, user) == reader_prompt(question, text, wide=True)
+
+
+def test_advice_links_stay_in_scope_and_can_be_disabled():
+    from tephro import ConversationReader
+
+    rows = [(0, "2024-02-28", "Lee", "Earlier day"),
+            (1, "2024-02-29", "Pat", "Try squash."),
+            (2, "2024-02-29", "Lee", "What helps a sore knee?"),
+            (3, "2024-02-29", "Pat", "Maybe look into swimming."),
+            (4, "2024-03-01", "Lee", "We discussed this.")]
+    reader = ConversationReader(rows)
+    q = "What did Pat suggest for a sore knee?"
+    ids, system, _ = reader.prepare(q, [4, 4, 99])
+    assert ids == [1, 2, 3, 4] and "offered advice" in system
+    assert reader.prepare(q, [99])[0] == []
+    assert reader.prepare("Who discussed this?", [4])[0] == [4]
+    assert ConversationReader(rows, link_advice=False).prepare(q, [4])[0] == [4]
+    assert ConversationReader(rows[:3] + rows[4:]).prepare(q, [4])[0] == [1, 4]
+
+
+def test_advice_index_and_expansion_are_bounded():
+    from tephro import ConversationReader
+
+    rows = [(i, "2024-05-01", "Lee", f"Try this recipe {i}.") for i in range(400)]
+    reader = ConversationReader(rows)
+    ids, _, _ = reader.prepare("What did Lee suggest?", [399])
+    assert len(ids) == 17 and 399 in ids and min(ids) >= 143
