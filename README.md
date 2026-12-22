@@ -14,7 +14,7 @@ and their dates. The app controls who can see the original messages.
 | [Tephro Cortex](https://github.com/spiffelight/tephro/tree/codex/tephro-cortex) | Questions that span conversations | Connects speakers, dates and replies to find supporting messages. Can answer some questions directly. |
 | [Tephro Synapse](https://github.com/spiffelight/tephro/tree/codex/tephro-synapse) | Changing facts and timelines | Adds an event index to Cortex as messages arrive. Spend more at write time to inspect earlier and later reports. Prototype. |
 
-For a million passages, Reflex took **0.508 ms** per warm search versus **24.359 ms** for Tephro (medians). It found a top-ten hit on 149 vs 140 of 472 queries, but only 19 vs 22 on a separate 35-query graded test. [See the workload](https://github.com/spiffelight/tephro/blob/codex/tephro-reflex/docs/TRAINING.md#18-real-web-passages).
+On a million passages, [Reflex](https://github.com/spiffelight/tephro/blob/codex/tephro-reflex/docs/TRAINING.md#passage-focus) took **0.503 ms** per warm search (median). Turning on `passage_focus` raised top-ten hits from 149 to 154 of 472 at **0.537 ms**, but reduced graded hits from 19 to 18 of 35. In the [earlier comparison](https://github.com/spiffelight/tephro/blob/codex/tephro-reflex/docs/TRAINING.md#18-real-web-passages), Tephro took 24.359 ms and Reflex took 0.508 ms.
 
 ## Memory search compared
 
