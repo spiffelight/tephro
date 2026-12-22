@@ -353,6 +353,7 @@ impl Plan {
                     "mixed_evidence" => plan.evidence = on,
                     "dialogue_usage" => plan.skip_dialogue_usage = !on,
                     "term_coverage" => r.term_coverage = on,
+                    "passage_focus" => r.passage_focus = on,
                     "shortlist_vectors" => r.shortlist_vectors = on,
                     "semantic_search" => r.semantic_search = Some(on),
                     "keyword_search" => r.keyword_search = Some(on),

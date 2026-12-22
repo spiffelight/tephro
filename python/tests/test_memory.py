@@ -142,6 +142,23 @@ def test_dialogue_ranking_and_context(mem):
     assert "猫" not in ctx.block and "Which garden" not in ctx.block
 
 
+def test_passage_focus_is_request_local():
+    with Memory(model=MODEL if MODEL.exists() else None) as m:
+        phrase = m.remember("A", "green tea with milk")["id"]
+        m.remember("B", "tea with green milk")
+
+        def scores(**kw):
+            return {x["id"]: x["p"] for x in m.recall("green tea", profile="documents", **kw)["items"]}
+
+        before = scores()
+        assert len(before) == 2
+        assert scores(features={"passage_focus": 0}) == before
+        enabled = {"features": {"passage_focus": 1}}
+        assert scores(**enabled)[phrase] > before[phrase]
+        assert phrase not in scores(exclude=[phrase], **enabled)
+        assert scores() == before
+
+
 def test_profiles_and_feature_precedence():
     config = {"profile": "instant", "features": {"typo_tolerance": 0}}
     with Memory(model=MODEL if MODEL.exists() else None, config=config) as m:

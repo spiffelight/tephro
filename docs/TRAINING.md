@@ -2068,3 +2068,45 @@ names and figures when the search and answer runs change separately.
 The original 32-turn reader scores remain historical. The newer table
 uses the conversation reader where available. Saved prompts and judgments
 were checked for all 900 advanced-edition cases to avoid rerunning inference.
+
+### Passage focus
+
+We reused the million passages and judgments in section 18. The first
+control was e3e8418. The 472 development queries include correlated
+variants. The 35 graded queries are separate, previously evaluated data.
+We used release builds with SIMD and IVF-PQ compiled in, four Rayon threads
+and the documents profile. This profile needs no IVF training. Timings
+cover k=10 recall through the local API, excluding the build and 12 warmups.
+Each figure is the median of four development passes. The graded panel ran once.
+
+The in-memory posting now carries passage length in two padding bytes.
+Values of 65,535 and above use the original length table. The on-disk
+format is unchanged. Query explanations share posting lookups. The
+first before/after runs measured 0.662 / 0.564 ms median, 1.729 / 1.632 ms
+p95, and 2.992 / 2.993 GB peak sampled working set including ingestion.
+Every ordered top ten matched. Timing varies between process launches.
+
+We replayed the 24 candidates to compare proximity, coverage, opening
+words and adjacent terms on the development panel. The optional
+`passage_focus` signal adds 0.2 per distinct content term in the opening
+12 words and 0.3 per intact adjacent content pair within the stored
+snippet. It uses the first occurrence of each query word, skips queries
+over 32 words and leaves learned weights alone. Its case comparison is
+ASCII-insensitive. Only the documents profile with lexical evidence uses it.
+
+| Final build | Median | p95 | MRR@10 | Original / 238 | Typo / 120 | Synonym / 64 | Ambiguous / 50 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Default documents | 0.503 ms | 1.559 ms | 0.1356 | 86 | 41 | 16 | 6 |
+| Passage focus | 0.537 ms | 1.603 ms | 0.1420 | 88 | 43 | 18 | 5 |
+
+The final paired run alternated which mode went first by query in one
+loaded process. Peak sampled working set was 2.994 GB. First-place hits
+rose from 36 to 39. Graded nDCG@10 rose from 0.4114 to 0.4125 while
+graded hits fell from 19 to 18. The option stays off by default.
+
+To avoid rebuilding a million-row index for each idea, we saved the
+shortlist for exploratory scoring and reran the actual engine for both
+final paths. The checker requires the panel hash, complete IDs, a successful
+exit and ordered equality against each separate build. A missing-run
+negative test failed. The verification runner also rejected an invalid
+Cargo command and reports ignored tests, skips and warnings separately.

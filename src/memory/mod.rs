@@ -185,6 +185,45 @@ pub(super) const STOPWORDS: &[&str] = &[
 ];
 const SNIPPET_CHARS: usize = 400;
 
+/// A small tie preference for a passage that opens on topic or keeps
+/// a query phrase intact. Count each term and pair once, even in lists.
+fn opening_score(query: &[String], content: u32, snippet: &str) -> f32 {
+    if content == 0 || query.len() > 32 {
+        return 0.0;
+    }
+    let (mut previous, mut early, mut phrases) = (0u32, 0u32, 0u32);
+    let terms = snippet.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    for (pos, word) in terms.enumerate() {
+        let mut current = 0u32;
+        let mut remaining = content;
+        while remaining != 0 {
+            let i = remaining.trailing_zeros();
+            remaining &= remaining - 1;
+            if query[i as usize].eq_ignore_ascii_case(word) {
+                current |= 1 << i;
+            }
+        }
+        if pos < 12 {
+            early |= current;
+        }
+        phrases |= (previous << 1) & current;
+        previous = current;
+    }
+    0.2 * early.count_ones() as f32 + 0.3 * phrases.count_ones() as f32
+}
+
+#[test]
+fn passage_opening_counts_distinct_terms_and_preserves_gaps() {
+    let q = text::words("green tea in winter");
+    let score = |s| opening_score(&q, 0b1011, s);
+    assert_eq!(score("GREEN tea, green tea"), 0.2 * 2.0 + 0.3);
+    assert_eq!(score("green black tea in winter"), 0.2 * 3.0);
+    assert_eq!(score("tea winter"), 0.2 * 2.0);
+    assert_eq!(score("greener team"), 0.0);
+    assert_eq!(score("1 2 3 4 5 6 7 8 9 10 11 12 green tea"), 0.3);
+    assert_eq!(opening_score(&vec!["green".into(); 33], u32::MAX, "green"), 0.0);
+}
+
 pub struct Tephro {
     pub(super) cfg: Config,
     pub(super) embedder: Box<dyn Embedder>,
@@ -1416,10 +1455,23 @@ impl Tephro {
         let mut feature_max = max_bm;
         if documents && self.params_version == 0 && max_bm > 0.0 {
             let context: Vec<_> = eff_qwords.iter().filter(|w| MAXSIM_STOP.contains(&w.as_str())).take(6).collect();
+            let mut content = 0u32;
+            if plan.passage_focus && eff_qwords.len() <= 32 {
+                for (i, w) in eff_qwords.iter().enumerate() {
+                    if !MAXSIM_STOP.contains(&w.as_str()) && !eff_qwords[..i].contains(w) {
+                        content |= 1 << i;
+                    }
+                }
+            }
             for (_, a) in &mut rows {
                 if a.bm > 0.0 {
                     let matches = context.iter().filter(|w| self.bm25.contains(w, a.best_row)).count();
-                    a.bm += 0.075 * max_bm * matches as f32;
+                    if content == 0 {
+                        a.bm += 0.075 * max_bm * matches as f32;
+                    } else {
+                        let opening = opening_score(&eff_qwords, content, &self.snips[a.best_row as usize]);
+                        a.bm += max_bm * (0.075 * matches as f32 + opening / eff_params.w[2]);
+                    }
                     feature_max = feature_max.max(a.bm);
                 }
             }
@@ -1428,9 +1480,14 @@ impl Tephro {
         }
         let idx_pc = self.cfg.effective_index_passage_chars();
         let base_pc = self.cfg.passage_chars.max(1);
-        let mut uniq_q: Vec<&String> = qwords.iter().collect();
+        let mut uniq_q: Vec<_> = qwords.iter().filter(|w| w.chars().nth(2).is_some()).collect();
         uniq_q.sort();
         uniq_q.dedup();
+        // Stable IDF order preserves alphabetical ties. Stop at two matching terms per note.
+        let mut reasons: Vec<_> = uniq_q.into_iter()
+            .map(|w| (w, self.bm25.idf(w), self.bm25.matcher(w, !literal && self.cfg.stem_bm25)))
+            .collect();
+        reasons.sort_by(|x, y| y.1.total_cmp(&x.1));
         let mut feats = Vec::with_capacity(rows.len());
         let mut whys = Vec::with_capacity(rows.len());
         let mut in_ctx = Vec::with_capacity(rows.len());
@@ -1474,24 +1531,8 @@ impl Tephro {
             }
             if narrow { why.push("vector:shortlist".into()); }
             if a.bm > 0.0 {
-                let mut terms: Vec<(&String, f32)> = uniq_q
-                    .iter()
-                    .filter(|w| {
-                        w.chars().count() > 2
-                            && rec.rows.iter().any(|r| {
-                                if !literal && self.cfg.stem_bm25 {
-                                    self.bm25.contains_or_stem(w, *r)
-                                } else {
-                                    self.bm25.contains(w, *r)
-                                }
-                            })
-                    })
-                    .map(|w| (*w, self.bm25.idf(w)))
-                    .collect();
-                terms.sort_by(|x, y| y.1.total_cmp(&x.1));
-                for (t, _) in terms.into_iter().take(2) {
-                    let source = if literal { "coverage" } else { "bm25" };
-                    why.push(format!("{source}:{t}"));
+                for (t, _, _) in reasons.iter().filter(|(_, _, matches)| rec.rows.iter().any(matches)).take(2) {
+                    why.push(format!("bm25:{t}"));
                 }
                 for (orig, corr) in &typos {
                     if rec.rows.iter().any(|r| self.bm25.contains(corr, *r)) {

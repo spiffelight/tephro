@@ -353,6 +353,8 @@ pub struct Retrieval {
     pub dialogue: bool,
     /// Select informative document terms before scoring candidate vectors.
     pub documents: bool,
+    /// Reward opening terms and contiguous phrases in the documents profile.
+    pub passage_focus: bool,
     #[cfg(feature = "ivf-pq")]
     pub ivf_pq: bool,
     /// Rerank only the lexical shortlist when it contains an all-term match.

@@ -81,7 +81,10 @@ struct Scratch {
 /// Block-Max upper-bound pruning, and optional dual exact+stemmed matching.
 pub struct Bm25 {
     terms: HashMap<String, u32>,
-    postings: Vec<Vec<(u32, u16)>>,
+    // Row, frequency, passage length. Use the existing alignment padding
+    // to avoid a random length lookup per hit. MAX escapes to the full u32.
+    // The disk representation remains (row, frequency) plus the length table.
+    postings: Vec<Vec<(u32, u16, u16)>>,
     blocks: Vec<Vec<BlockSummary>>,
     term_max_tf: Vec<u16>,
     term_min_dl: Vec<u32>,
@@ -180,7 +183,7 @@ impl Bm25 {
                 bits.reserve_exact(words - bits.len());
                 bits.resize(words, 0);
             }
-            for &(row, _) in &postings[*done..] {
+            for &(row, _, _) in &postings[*done..] {
                 bits[row as usize / 64] |= 1 << (row % 64);
             }
             *done = postings.len();
@@ -259,7 +262,7 @@ impl Bm25 {
                 self.term_min_dl.push(u32::MAX);
             }
             let p_idx = self.postings[t].len();
-            self.postings[t].push((row, *n));
+            self.postings[t].push((row, *n, tokens.min(u16::MAX as u32) as u16));
             if p_idx % BM_BLOCK == 0 {
                 self.blocks[t].push(BlockSummary { max_tf: *n, min_dl: tokens });
             } else if let Some(last) = self.blocks[t].last_mut() {
@@ -288,7 +291,7 @@ impl Bm25 {
             out.extend_from_slice(&(t.len() as u16).to_le_bytes());
             out.extend_from_slice(t.as_bytes());
             out.extend_from_slice(&(plist.len() as u32).to_le_bytes());
-            for (row, tf) in plist {
+            for (row, tf, _) in plist {
                 out.extend_from_slice(&row.to_le_bytes());
                 out.extend_from_slice(&tf.to_le_bytes());
             }
@@ -315,23 +318,24 @@ impl Bm25 {
             let t = std::str::from_utf8(take(tl)?).ok()?.to_string();
             let n = u32_(take(4)?) as usize;
             let raw = take(n * 6)?;
-            let plist: Vec<(u32, u16)> =
-                raw.chunks_exact(6).map(|c| (u32_(&c[..4]), u16::from_le_bytes([c[4], c[5]]))).collect();
+            let plist: Vec<(u32, u16, u16)> =
+                raw.chunks_exact(6).map(|c| (u32_(&c[..4]), u16::from_le_bytes([c[4], c[5]]), 0)).collect();
             raw_terms.push((t, plist));
         }
         let nd = u32_(take(4)?) as usize;
         let doc_len: Vec<u32> = take(nd * 4)?.chunks_exact(4).map(u32_).collect();
         let mut me = Bm25 { doc_len, ..Default::default() };
         me.total_len = me.doc_len.iter().map(|d| *d as u64).sum();
-        for (id, (t, plist)) in raw_terms.into_iter().enumerate() {
+        for (id, (t, mut plist)) in raw_terms.into_iter().enumerate() {
             let mut bsum = Vec::with_capacity(plist.len().div_ceil(BM_BLOCK));
             let mut max_tf = 0u16;
             let mut min_dl = u32::MAX;
-            for chunk in plist.chunks(BM_BLOCK) {
+            for chunk in plist.chunks_mut(BM_BLOCK) {
                 let mut bmax = 0u16;
                 let mut bmin = u32::MAX;
-                for &(row, tf) in chunk {
+                for &mut (row, tf, ref mut short) in chunk {
                     let dl = *me.doc_len.get(row as usize)?;
+                    *short = dl.min(u16::MAX as u32) as u16;
                     bmax = bmax.max(tf);
                     bmin = bmin.min(dl);
                 }
@@ -348,6 +352,11 @@ impl Bm25 {
         Some(me)
     }
 
+    #[inline]
+    fn passage_length(&self, row: usize, short: u16) -> f32 {
+        if short == u16::MAX { self.doc_len[row] as f32 } else { short as f32 }
+    }
+
     /// Whether `row` contains exact `term` (postings are sorted by row, so this is a binary search).
     pub fn contains(&self, term: &str, row: u32) -> bool {
         self.terms.get(term).is_some_and(|&t| self.postings[t as usize].binary_search_by_key(&row, |p| p.0).is_ok())
@@ -360,6 +369,22 @@ impl Bm25 {
         }
         let st = text::stem(term);
         st != term && self.contains(&format!("~{st}"), row)
+    }
+
+    /// Resolve the posting lists once when checking many candidate passages.
+    pub(crate) fn matcher<'a>(&'a self, term: &str, stems: bool) -> impl Fn(&u32) -> bool + 'a {
+        let lookup = |word: &str| self.terms.get(word).map(|&id| &self.postings[id as usize]);
+        let exact = lookup(term);
+        let related = if stems {
+            let stem = text::stem(term);
+            if stem != term { lookup(&format!("~{stem}")) } else { None }
+        } else {
+            None
+        };
+        move |row| {
+            exact.is_some_and(|p| p.binary_search_by_key(row, |entry| entry.0).is_ok())
+                || related.is_some_and(|p| p.binary_search_by_key(row, |entry| entry.0).is_ok())
+        }
     }
 
     /// How many passages contain `term`.
@@ -437,7 +462,7 @@ impl Bm25 {
             if !text::is_damerau_dist_1(word, term) {
                 continue;
             }
-            let live_df = self.postings[tid as usize].iter().filter(|&&(r, _)| !mask.get(r as usize)).count();
+            let live_df = self.postings[tid as usize].iter().filter(|&&(r, _, _)| !mask.get(r as usize)).count();
             if live_df == 0 {
                 continue;
             }
@@ -532,7 +557,7 @@ impl Bm25 {
             let start = first as usize / TILE * TILE;
             for (list, idf, group, stem) in &mut streams {
                 let mut consumed = 0;
-                for &(row, tf) in list.iter() {
+                for &(row, tf, short) in list.iter() {
                     let r = row as usize;
                     if r >= start + TILE {
                         break;
@@ -548,7 +573,7 @@ impl Bm25 {
                     if scores[offset] == 0.0 {
                         touched.push(offset);
                     }
-                    scores[offset] += *idf * bm25_tf_norm(tf as f32, self.doc_len[r] as f32, avg);
+                    scores[offset] += *idf * bm25_tf_norm(tf as f32, self.passage_length(r, short), avg);
                 }
                 *list = &list[consumed..];
             }
@@ -668,13 +693,13 @@ impl Bm25 {
                             }
                         }
                     }
-                    for &(row, tf) in chunk {
+                    for &(row, tf, short) in chunk {
                         let r = row as usize;
                         if mask.get(r) {
                             continue;
                         }
                         sc.exact_hit[r] = wgen;
-                        let add = idf * bm25_tf_norm(tf as f32, self.doc_len[r] as f32, avg);
+                        let add = idf * bm25_tf_norm(tf as f32, self.passage_length(r, short), avg);
                         let entry = &mut sc.acc[r];
                         let new_score = if entry.0 == gen {
                             entry.1 + add
@@ -708,12 +733,12 @@ impl Bm25 {
                             }
                         }
                     }
-                    for &(row, tf) in chunk {
+                    for &(row, tf, short) in chunk {
                         let r = row as usize;
                         if mask.get(r) || sc.exact_hit[r] == wgen {
                             continue; // already scored via exact surface match
                         }
-                        let add = idf * bm25_tf_norm(tf as f32, self.doc_len[r] as f32, avg);
+                        let add = idf * bm25_tf_norm(tf as f32, self.passage_length(r, short), avg);
                         let entry = &mut sc.acc[r];
                         let new_score = if entry.0 == gen {
                             entry.1 + add
@@ -765,6 +790,30 @@ mod tests {
             }
         }
         assert_eq!(b.unique_typo_match("kittenn",&mask).as_deref(), Some("kitten"));
+    }
+
+    #[test]
+    fn inline_lengths_survive_reload_and_overflow() {
+        assert_eq!(std::mem::size_of::<(u32, u16, u16)>(), 8);
+        let mut b = Bm25::default();
+        let mut mask = Bits::default();
+        for row in 0..4100 {
+            let len = [1, 65534, 65535, 100000][row % 4];
+            b.add_counts(row as u32, &[("term".into(), 1)], len);
+            mask.push(row % 13 == 0);
+        }
+        let bytes = b.to_bytes();
+        let restored = Bm25::from_bytes(&bytes).unwrap();
+        assert_eq!(bytes, restored.to_bytes());
+        let avg = b.total_len as f32 / b.doc_len.len() as f32;
+        for index in [&b, &restored] {
+            let hits = index.document_search(&[("term", 1.0)], 4100, &mask, false);
+            assert_eq!(hits.len(), 4100 - (0..4100).filter(|&i| mask.get(i)).count());
+            for (row, score) in hits {
+                let dl = b.doc_len[row as usize];
+                assert_eq!(score, index.idf("term") * bm25_tf_norm(1.0, dl as f32, avg));
+            }
+        }
     }
 
     #[test]

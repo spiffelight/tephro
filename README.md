@@ -13,7 +13,7 @@ For exact product IDs, use your database’s primary key lookup.
 | [Tephro Cortex](https://github.com/spiffelight/tephro/tree/codex/tephro-cortex) | Questions that span conversations | Connects speakers, dates and replies to find supporting messages. Can answer some questions directly. |
 | [Tephro Synapse](https://github.com/spiffelight/tephro/tree/codex/tephro-synapse) | Changing facts and timelines | Adds an event index to Cortex as messages arrive. Spend more at write time to inspect earlier and later reports. Prototype. |
 
-For a million passages, Reflex took **0.508 ms** per warm search versus **24.359 ms** for Tephro (medians). It found a top-ten hit on 149 vs 140 of 472 queries, but only 19 vs 22 on a separate 35-query graded test. [See the workload](https://github.com/spiffelight/tephro/blob/codex/tephro-reflex/docs/TRAINING.md#18-real-web-passages).
+On a million passages, [Reflex](https://github.com/spiffelight/tephro/blob/codex/tephro-reflex/docs/TRAINING.md#passage-focus) took **0.503 ms** per warm search (median). Turning on `passage_focus` raised top-ten hits from 149 to 154 of 472 at **0.537 ms**, but reduced graded hits from 19 to 18 of 35. In the [earlier comparison](https://github.com/spiffelight/tephro/blob/codex/tephro-reflex/docs/TRAINING.md#18-real-web-passages), Tephro took 24.359 ms and Reflex took 0.508 ms.
 
 ## Memory search compared
 
@@ -82,6 +82,21 @@ The default uses calendar hints. With 32 messages, it scored 246/300
 `reader_prompt`. The cap applies in your code, before formatting.
 
 ## Searching one million passages
+
+For manuals or catalogs where a phrase like “green tea” carries meaning,
+try `memory.recall("green tea", profile="documents", features={"passage_focus": 1})`.
+It gives a small boost to intact phrases and words in the first 12 words
+of a matching passage. Keep it off for broad or ambiguous lookups.
+
+| Current Reflex | Median | p95 | First / 472 | Hits / 472 | Graded hits / 35 | Graded nDCG@10 |
+|---|---:|---:|---:|---:|---:|---:|
+| Documents | 0.503 ms | 1.559 ms | 36 | 149 | 19 | 0.4114 |
+| Documents with passage focus | 0.537 ms | 1.603 ms | 39 | 154 | 18 | 0.4125 |
+
+[Paired measurements](docs/TRAINING.md#passage-focus) used the same loaded
+index. Both modes stayed below 1 ms at the median. Slower searches exceeded it.
+
+### Earlier comparison
 
 Warm serial recall over the first million MS MARCO passages, with a
 top-ten cutoff. The 472-query development panel includes original queries,
