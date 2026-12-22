@@ -574,3 +574,78 @@ def test_in_memory_ephemeral_store():
         m.remember("Favorite editor", "Uses Neovim with Lua config")
         ctx = m.context("c1", [{"role": "user", "content": "Which editor do I use?"}])
         assert "Neovim" in ctx.block
+
+
+def test_reader_attaches_calendar_hints_to_reporting_turn():
+    from tephro import reader_prompt
+
+    lines = ("[2024-03-01] Sam: Yesterday I bought a ticket.\n"
+             "[2024-03-08] Jo: Last Friday I used mine.\n"
+             "[2024-03-10] Jo: Last month was busy.\n"
+             "[2024-02-31] Sam: Yesterday was sunny.\n"
+             "[0001-01-01] Jo: Yesterday was cold.")
+    system, prompt = reader_prompt("When did Sam buy a ticket?", lines)
+    assert "event itself" in system
+    assert "Yesterday (29 February 2024)" in prompt
+    assert "Last Friday (1 March 2024)" in prompt
+    assert "Last month (February 2024)" in prompt
+    assert "[2024-02-31] Sam: Yesterday was sunny." in prompt
+    assert "[0001-01-01] Jo: Yesterday was cold." in prompt
+    assert lines in reader_prompt("Who bought a ticket?", lines)[1]
+
+
+def test_reader_collects_only_for_list_or_count():
+    from tephro import reader_limit, reader_prompt
+
+    for question in ("How many books did Sam read?", "Which cities has Jo visited?"):
+        assert reader_limit(question) == 50
+        assert "distinct events" in reader_prompt(question, "", wide=True)[0]
+        assert "distinct events" not in reader_prompt(question, "")[0]
+    assert reader_limit("Which cities has Jo visited in 2024?") == 32
+    assert reader_limit("Who bought the ticket?") == 32
+
+
+def test_conversation_reader_scope_dates_and_order():
+    from tephro import ConversationReader
+
+    rows = [("a", "2024-02-28", "Lee", "Before"),
+            ("b", "2024-02-29", "Pat", "Did you finish?"),
+            ("c", "2024-02-29", "Lee", "I did."),
+            ("d", "2024-03-01", "Pat", "Unrelated")]
+    reader = ConversationReader(rows)
+    q = "What did Lee say on 29 February 2024?"
+    ids, system, user = reader.prepare(q, ["c", "c", "unknown", "a"])
+    assert ids == ["a", "b", "c"]
+    assert "2024-02-29" in system and "Unrelated" not in user
+    assert reader.prepare(q, ["unknown"])[0] == []
+    assert reader.prepare("What happened in February 2024?", ["c"])[0] == ["c"]
+    assert reader.prepare("What happened between 2024-02-28 and 2024-02-29?", ["c"])[0] == ["c"]
+    with pytest.raises(ValueError):
+        ConversationReader(rows + rows)
+    with pytest.raises(ValueError):
+        ConversationReader(reversed(rows))
+
+
+def test_conversation_reader_bounds_and_duration():
+    from tephro import ConversationReader, reader_prompt
+
+    rows = [(i, "2024-01-01", "Lee", f"{i} hours") for i in range(100)]
+    reader = ConversationReader(rows + [(100, "2024-02-01", "Lee", "Two days")])
+    ids, _, user = reader.prepare("How long did it take?", [99])
+    assert len(ids) == 13 and 99 in ids and "Two days" not in user
+    assert len(reader.prepare("What happened on 2024-01-01?", [99])[0]) == 17
+    ids, system, user = reader.prepare("Who worked?", [1, 0])
+    assert ids == [0, 1]
+    assert (system, user) == reader_prompt("Who worked?", "[2024-01-01] Lee: 0 hours\n[2024-01-01] Lee: 1 hours", wide=True)
+
+
+def test_conversation_retry_only_after_abstention():
+    from tephro import ConversationReader
+
+    reader = ConversationReader([(0, "2024-03-01", "Pat", "Name?"),
+                                 (1, "2024-03-01", "Lee", "Sam"),
+                                 (2, "2024-03-02", "Lee", "Different day")])
+    q = "Which name?"
+    assert reader.retry(q, [0], "Sam") is None
+    assert reader.retry(q, [0, 1], "Not enough information") is None
+    assert reader.retry(q, [0], "Not enough information.")[0] == [0, 1]

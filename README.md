@@ -1,8 +1,19 @@
-# Tephro Lab
+# Tephro Reflex
 
-Choose how to search for each request. Use the documents setting for
+Tephro Reflex was previously called Tephro Lab. Choose how to search for each request. Use the documents setting for
 large text collections and the speaker setting to find who said what.
 For exact product IDs, use your database’s primary key lookup.
+
+## Which Tephro fits?
+
+| Edition | Use it for | How it works |
+|---|---|---|
+| [Tephro](https://github.com/spiffelight/tephro/tree/main) | Notes, desktop apps and small local archives | Combines keyword and vector search. Keeps the installation small and works without a model server. |
+| [Tephro Reflex](https://github.com/spiffelight/tephro/tree/codex/tephro-reflex) | Catalogs, inventory descriptions and large document collections | Adapts search to the workload. Use a database key for exact SKU lookups. |
+| [Tephro Cortex](https://github.com/spiffelight/tephro/tree/codex/tephro-cortex) | Questions that span conversations | Connects speakers, dates and replies to find supporting messages. Can answer some questions directly. |
+| [Tephro Synapse](https://github.com/spiffelight/tephro/tree/codex/tephro-synapse) | Changing facts and timelines | Adds an event index to Cortex as messages arrive. Spend more at write time to inspect earlier and later reports. Prototype. |
+
+For a million passages, Reflex took **0.508 ms** per warm search versus **24.359 ms** for Tephro (medians). It found a top-ten hit on 149 vs 140 of 472 queries, but only 19 vs 22 on a separate 35-query graded test. [See the workload](https://github.com/spiffelight/tephro/blob/codex/tephro-reflex/docs/TRAINING.md#18-real-web-passages).
 
 ## Memory search compared
 
@@ -10,15 +21,15 @@ For exact product IDs, use your database’s primary key lookup.
 
 **Tephro · Fastest search.** Stock found evidence for 92.12% of questions in 0.630 ms median. At the same top-50 cutoff, Cortex found evidence for 82 more questions.
 
-![LoCoMo evidence found and median search time for four Tephro editions and ten competitors. All four Tephro editions are below 1 ms. Evidence units and test setups vary. Numeric values and sources are in the table below.](docs/locomo-14-system-comparison.png?v=stock-9212)
+![LoCoMo evidence found and median search time for four Tephro editions and ten competitors. All four Tephro editions are below 1 ms. Evidence units and test setups vary. Numeric values and sources are in the table below.](docs/locomo-14-system-comparison.png?v=reflex-01)
 
 Tephro versions are ordered by evidence found. The [ten other systems](https://github.com/MemTensor/OmniMemEval/blob/a396a2ed19c4b7e8c112d06dbf0d611227f0056a/docs/user_memory/benchmark_results/locomo.md) follow in order of published answer accuracy.
 
 | System | Evidence % ↑ | Search ms ↓ | Answers % ↑ | Hits % | Tokens | Resources | Search setup |
 |---|---:|---:|---:|---:|---:|---|---|
-| [Tephro Cortex](https://github.com/spiffelight/tephro/tree/codex/tephro-cortex) | **98.11**<br>89.39 | 0.918 / 1.338 | 82.00¹ | 86.20<br>97.46 | 1,991 | 52.6 MiB RAM<br>34.3 MiB disk | Cross-chat dates and speakers. |
-| Tephro Synapse | **98.11**<br>89.39 | 0.925 / 1.364 | 82.00¹ | 86.20<br>97.46 | 1,991 | 53.9 MiB RAM<br>34.3 MiB disk | Cortex plus a history index. Prototype. |
-| [Tephro Lab](https://github.com/spiffelight/tephro/tree/codex/tephro-lab) | 94.60<br>85.16 | 0.770 / 1.179 | 78.67¹ | 83.79<br>94.60 | 1,989 | 52.4 MiB RAM<br>34.2 MiB disk | Speaker priority for large collections. |
+| [Tephro Cortex](https://github.com/spiffelight/tephro/tree/codex/tephro-cortex) | **98.11**<br>89.39 | 0.918 / 1.338 | 86.67¹ | 86.20<br>97.46 | 2,305 | 52.6 MiB RAM<br>34.3 MiB disk | Cross-chat dates and speakers. |
+| [Tephro Synapse](https://github.com/spiffelight/tephro/tree/codex/tephro-synapse) | **98.11**<br>89.39 | 0.925 / 1.364 | 86.67¹ | 86.20<br>97.46 | 2,305 | 53.9 MiB RAM<br>34.3 MiB disk | Cortex plus a history index. Prototype. |
+| [Tephro Reflex](https://github.com/spiffelight/tephro/tree/codex/tephro-reflex) | 94.60<br>85.16 | 0.770 / 1.179 | 84.00¹ | 83.79<br>94.60 | 2,364 | 52.4 MiB RAM<br>34.2 MiB disk | Speaker priority for large collections. |
 | [Tephro](https://github.com/spiffelight/tephro/tree/main) | 92.12<br>80.47 | **0.630** / **0.841** | 77.33¹ | 80.34<br>92.12 | 1,736 | 47.3 MiB RAM<br>33.8 MiB disk | Keywords, vectors and nearby chat turns. |
 | [AI-Memory-Book](https://github.com/Afloat16/AI-Memory-Book/blob/4a286c86ff2044937500547e6f6abef1188d9366/benchmarks/reports/round23-20261218/locomo/PIPELINE.md) | 98.24<br>94.14 | 103 / 135ᴸ | 92.14 | 7.10<br>27.15⁴ | 11,060 | 43.7 MiB peak RAM<br>1.24 MiB DB | SQLite. Chronological context. |
 | [Counterparts](https://github.com/mlapeter/counterparts-omnimemeval/releases/tag/omnimemeval-runs-2026-12) | 98.11<br>91.47ˢ | 211 / 223 | 90.97 | 97.27<br>98.11ˢ | 3,868 | [~30 MB model](https://counterparts.ai/guides/local-ai-memory/) | [Claude writes memories](https://github.com/MemTensor/OmniMemEval/blob/a396a2ed19c4b7e8c112d06dbf0d611227f0056a/docs/user_memory/counterparts.md). Copies store before search. |
@@ -35,7 +46,40 @@ Tephro versions are ordered by evidence found. The [ten other systems](https://g
 
 **Search** shows median/p95 before answer generation. Times above 100 ms are rounded to the nearest millisecond. ᴸ Our local rerun on the Tephro PC. ᴾ Published test. Hindsight’s top 10 counts memories across 200 questions. Service RAM excludes the model host. **NR** means no verified figure.
 
-**Answers and tokens** come from separate judged runs. ¹ All four Tephro editions used the same 300 LoCoMo questions, local reader, and local judge. † Model file. ‡ Deployment guidance. [Test details and exact timings](https://github.com/spiffelight/tephro/blob/codex/tephro-cortex/docs/TRAINING.md#39-comparing-search-results)
+¹ **Answers** are local model judgments on 300 LoCoMo development questions. Tephro used one read (232 correct). Reflex used 9 extra reads (252 correct), Cortex and Synapse 4 each (260 correct, identical prompts). Tokens include retries. The optional selector and compression were off. Competitors used different readers and tests.
+
+**Search** covers 1,536 questions. It excludes generation and the optional reader preparation step (0.023–0.024 ms median on saved results). † Model file. ‡ Deployment guidance. [Search methods](https://github.com/spiffelight/tephro/blob/codex/tephro-cortex/docs/TRAINING.md#39-comparing-search-results) · [Reader methods](https://github.com/spiffelight/tephro/blob/codex/tephro-cortex/docs/TRAINING.md#conversation-reader)
+
+### Answering from a conversation
+
+The optional [ConversationReader](docs/TRAINING.md#conversation-reader) scored
+**251/300 (83.67%)** with one local read. Retrying 9 explicit
+abstentions raised that to **252/300 (84.00%)** on the same LoCoMo
+development sample. These scores use a local model judge. The comparison
+table above retains the original matched prompt.
+
+#### Formatting excerpts without a conversation index
+
+With `reader_prompt` and optional wider lists,
+Reflex went from 236 to **248 of 300** model-judged LoCoMo answers
+(82.67%). This [development test](docs/TRAINING.md#26-reading-dated-messages)
+used the same local reader and judge. Search is unchanged.
+
+```python
+from tephro import reader_prompt
+
+system, user = reader_prompt(
+    "When did Sam buy a ticket?",
+    "[2024-03-01] Sam: I bought a ticket yesterday.",
+)
+```
+
+Pass the two strings to your model as system and user messages. Supply
+only authorized messages in chronological order, one per line.
+The default uses calendar hints. With 32 messages, it scored 246/300
+(82.00%). For wider lists, cap ranked messages at
+`tephro.reader_limit(question)` before sorting and pass `wide=True` to
+`reader_prompt`. The cap applies in your code, before formatting.
 
 ## Searching one million passages
 
@@ -86,7 +130,7 @@ for the shared APIs and [training notes](docs/TRAINING.md) for experiments.
 
 ## Workload profiles
 
-Use the lab build for these options. Pick one default per vault, then override
+Use the Reflex build for these options. Pick one default per vault, then override
 it for individual requests. Omitting both profile and features keeps the
 original behavior.
 
@@ -274,7 +318,7 @@ An instant request skips vector search but the index still contains vectors.
 
 #### Optional IVF-PQ for large catalogs
 
-Build the lab Python extension with the two Cargo features below. Omit
+Build the Reflex Python extension with the two Cargo features below. Omit
 `tephro/ivf-pq` to compile out the index and its scoring backend entirely.
 The regular Rust library uses `--features simd,ivf-pq`.
 
@@ -379,7 +423,7 @@ maturin develop --manifest-path python/Cargo.toml --release --features tephro/si
 python eval/locomo_modes.py --replay --count-tokens --qa 0 --modes lean --lean-chunks 16 --max-candidates 24 --maxsim-depth 40 --out target/lean-16
 ```
 
-See the [paired measurements](docs/TRAINING.md#11-stock-and-lab-comparison)
+See the [paired measurements](docs/TRAINING.md#11-stock-and-reflex-comparison)
 before choosing how many excerpts to send to a reader.
 
 ### Adaptive transcript experiment

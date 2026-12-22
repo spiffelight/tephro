@@ -710,7 +710,7 @@ note.
 3. **Teacher budget,** only if synthetic data passes its gate. I'll price it at current
    rates first.
 
-## 10. Tephro lab experiments, 13 December 2026
+## 10. Tephro reflex experiments, 13 December 2026
 
 The local branch starts at `710374a`. Reproduction commands are in the
 [README](../README.md#local-research-branch). The first two search examples
@@ -786,12 +786,12 @@ The separate span table avoids duplicating every offset in every trace.
 The negative tests cover empty evidence, missing runs, changed control hashes
 and over-budget candidates. Run the full sample after pilot checks.
 
-## 11. Stock and lab comparison
+## 11. Stock and reflex comparison
 
 These are paired measurements against the frozen `710374a` extension. Both
 release builds opened the same ten local transcript-only vaults, with four
 Rayon threads and the same CPU, model, date and dataset as section 10. The
-lab used the new signed AVX2 kernel. Compact reproduced every stock prompt
+reflex used the new signed AVX2 kernel. Compact reproduced every stock prompt
 hash and ordered excerpt list on the 1,531 eligible questions. Lean retained
 those same ten excerpts and removed duplicated opener text.
 
@@ -808,7 +808,7 @@ answer accuracy or end-to-end reader latency.
 |---|---:|---|---:|---:|---|---|
 | Stock compact | 10 | 48 / auto | 1,267 (82.76%) | 2,586 | 792 / 1,128 / 1,340 | — |
 | Stock full | 10 + neighbours | 48 / auto | 1,354 (88.44%) | 6,054 | 882 / 1,274 / 1,489 | 87 / 0 |
-| Lab compact | 10 | 48 / auto | 1,267 (82.76%) | 2,586 | 684 / 957 / 1,081 | 0 / 0 |
+| Reflex compact | 10 | 48 / auto | 1,267 (82.76%) | 2,586 | 684 / 957 / 1,081 | 0 / 0 |
 | Lean | 10 | 48 / auto | 1,267 (82.76%) | 2,318 | 699 / 972 / 1,127 | 0 / 0 |
 | Lean | 12 | 16 / 24 | 1,257 (82.10%) | 2,774 | 481 / 638 / 738 | 17 / 27 |
 | Lean | 16 | 24 / 40 | 1,302 (85.04%) | 3,663 | 617 / 846 / 1,014 | 47 / 12 |
@@ -854,8 +854,8 @@ as exploratory results. The default stays unchanged.
 |---|---:|---:|
 | Stock compact | 1,267 / 1,531 | 82.76% |
 | Stock full | 1,354 / 1,531 | 88.44% |
-| Lab Deep | 1,479 / 1,531 | 96.60% |
-| Lab adaptive | 1,505 / 1,531 | 98.30% |
+| Reflex Deep | 1,479 / 1,531 | 96.60% |
+| Reflex adaptive | 1,505 / 1,531 | 98.30% |
 
 Five questions lacked usable labels. Excluding four more with partial
 labels gives 1,501 / 1,527. Adaptive gained 35 and lost 9 versus Deep.
@@ -1141,9 +1141,9 @@ No new dependency, network call, persistent index format or deadline was added.
 
 ### Measuring retrieval
 
-Stock 710374a and lab use the same release Rust driver, no default features,
+Stock 710374a and reflex use the same release Rust driver, no default features,
 four Rayon threads, potion-base-8M, 256 dimensions and INT8 after 20,000
-passages. Lab enables its SIMD feature. The catalog is the Cartesian product
+passages. Reflex enables its SIMD feature. The catalog is the Cartesian product
 of ten values each for color, size, material, use, style and product type.
 Insert 1,000,000 distinct six-word facts in a deterministic permutation,
 one passage per record. Build via Tephro::from_notes and verify note and
@@ -1152,7 +1152,7 @@ for recall with k=10, including query embedding when used, ranking, feedback
 bookkeeping and construction of the JSON value. It excludes transport,
 external readers and text serialization. One process runs at a time.
 
-Rotate lab profiles on the same live index, so they share caches. Discard
+Rotate reflex profiles on the same live index, so they share caches. Discard
 ten warmups per arm. Measure 100 reordered descriptions, 100 four-attribute
 queries and 100 product word substitutions (including singular forms).
 The correct ID is known for complete and variant queries. Any product
@@ -1188,7 +1188,7 @@ prefixes. Use separate output names per experiment.
 | Recall setting | p50 ms | Mean ms | p95 ms | p99 ms | Valid first | Stock top-ten overlap |
 |---|---:|---:|---:|---:|---:|---:|
 | Stock | 19.075 | 19.189 | 20.724 | 21.858 | 300/300 | 100% |
-| Lab default | 17.727 | 17.872 | 19.687 | 20.662 | 300/300 | 100% |
+| Reflex default | 17.727 | 17.872 | 19.687 | 20.662 | 300/300 | 100% |
 | Instant | 0.451 | 1.434 | 3.951 | 4.193 | 211/300 | 41.5% |
 | Search | 6.930 | 7.832 | 11.237 | 11.938 | 300/300 | 91.8% |
 | Balanced | 11.715 | 11.857 | 13.581 | 15.200 | 300/300 | 95.8% |
@@ -1206,16 +1206,16 @@ Instant found the intended product first on only 11/100 word variants.
 All eight settings included a valid product in the top ten for every
 query. Every top-ten item satisfied all four attributes on partial
 queries. Auto reduces median time by 26.9× and mean time by 5.0× versus
-stock for this specific mixture. Within the earlier lab run without the
+stock for this specific mixture. Within the earlier reflex run without the
 shortlist optimization, auto took 6.778 ms median and had 91.8% top-ten
 overlap. A product search that prioritizes alternative recommendations
 can use search to keep full-vector discovery.
 
 Peak process working set across creation and queries was 3,882,127,360
-bytes for stock and 1,767,948,288 for lab, a 54.5% reduction. Both
+bytes for stock and 1,767,948,288 for reflex, a 54.5% reduction. Both
 reported 256,002,048 vector bytes. Catalog generation through index
 construction took 15.983 s and 13.467 s respectively, one build each.
-Separate processes may encounter different system load. The lab default
+Separate processes may encounter different system load. The reflex default
 is the closest comparison for existing applications. Profile speedups
 also include changes to candidate depth, ranking and retrieval strategy.
 These numbers do not measure LoCoMo answers or production throughput.
@@ -1256,11 +1256,11 @@ scores as calibrated probabilities.
 
 ### One million records
 
-Same setup as section 16. Stock 710374a and previous lab 113fb6c were
+Same setup as section 16. Stock 710374a and previous reflex 113fb6c were
 rerun using their archived release binaries stock2 and labauto. New builds
 use the same harness with explicit preparation, the new flag and in-process
 controls. Each process runs alone, rotating arms within a shared index.
-The old and new processes differ in cache sharing and system load. Lab Auto
+The old and new processes differ in cache sharing and system load. Reflex Auto
 and Search had identical top-ten sets between the old and new controls.
 Numbers are microseconds across 300 measured queries after ten warmups.
 The comparison covers retrieval only and uses four Rayon workers.
@@ -1268,8 +1268,8 @@ The comparison covers retrieval only and uses four Rayon workers.
 | Setting | Median | Mean | p95 | p99 | Valid first |
 |---|---:|---:|---:|---:|---:|
 | Stock | 19532 | 20227 | 28838 | 31509 | 300 |
-| Previous lab Auto | 804 | 3475 | 9757 | 10921 | 300 |
-| Previous lab Search | 5893 | 6866 | 9634 | 10554 | 300 |
+| Previous reflex Auto | 804 | 3475 | 9757 | 10921 | 300 |
+| Previous reflex Search | 5893 | 6866 | 9634 | 10554 | 300 |
 | New Auto, flag off | 471 | 3192 | 9008 | 9755 | 300 |
 | New Auto, flag on | 466 | 518 | 925 | 1056 | 300 |
 | New Search, flag off | 5702 | 6711 | 8999 | 9804 | 300 |
@@ -1293,10 +1293,10 @@ have much sparser terms, skew, frequent updates and concurrent load.
 
 The derived index reported 20,367,232 bytes in addition to the 256,002,048
 bytes for INT8. It took 1.337 seconds to prepare after 11.624 seconds of
-catalog generation and indexing, versus 12.762 seconds for previous lab
+catalog generation and indexing, versus 12.762 seconds for previous reflex
 and 15.526 for stock. Peak working sets were 1.762 GB, 1.764 GB and
 3.882 GB respectively. The temporary ingestion peak can hide additional
-resident storage. No reduction in resident memory versus previous lab
+resident storage. No reduction in resident memory versus previous reflex
 is inferred.
 
 ### Failures, safeguards and efficiency
@@ -1329,11 +1329,11 @@ These are short web passages. Corpus IDs ran from 0 to
 one note per ID. Tephro indexed 1,004,139 chunks. The first million are
 a contiguous subset and may differ from the full collection.
 
-Stock 710374a and the previous lab 8d2fcfb were built before changing
+Stock 710374a and the previous reflex 8d2fcfb were built before changing
 retrieval. Each process loaded potion-base-8M and int8 passage vectors
 (257,061,632 bytes). We used release builds with default features off,
-four Rayon threads, and SIMD and IVF-PQ compiled in for lab. Previous
-lab auto and search used a prepared IVF index and alternated query order
+four Rayon threads, and SIMD and IVF-PQ compiled in for reflex. Previous
+reflex auto and search used a prepared IVF index and alternated query order
 in a shared process with a keyword control. The document runs needed
 no IVF preparation. Stock and each final document setting ran in
 separate processes. No simultaneous timing jobs.
@@ -1343,9 +1343,9 @@ and result construction. It excludes indexing, network, client parsing and
 answer generation. We excluded 12 unrelated warmups per setting. This
 measures serial warm retrieval. It does not measure concurrent SaaS traffic.
 Build times were 53.704 s for stock, 51.145 s plus 1.406 s preparation for
-previous lab and 51.627 s for documents. Peak process working sets including
+previous reflex and 51.627 s for documents. Peak process working sets including
 loading were 5.40, 3.00 and 3.00 GB respectively (decimal). Most memory
-savings already existed in lab.
+savings already existed in reflex.
 
 ### Development panel
 
@@ -1366,8 +1366,8 @@ with maxsim_depth 24 and the default 0 (64 candidates here), respectively.
 | Setting | Median | Mean | p95 | p99 | Under 1 ms | First | Hits / 472 | MRR@10 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | Stock | 24.359 | 25.181 | 39.478 | 44.603 | 0 | 34 | 140 | 0.1352 |
-| Previous lab auto | 14.351 | 14.954 | 28.543 | 35.075 | 0 | 35 | 137 | 0.1357 |
-| Previous lab search | 14.079 | 14.774 | 29.092 | 34.556 | 0 | 35 | 137 | 0.1357 |
+| Previous reflex auto | 14.351 | 14.954 | 28.543 | 35.075 | 0 | 35 | 137 | 0.1357 |
+| Previous reflex search | 14.079 | 14.774 | 29.092 | 34.556 | 0 | 35 | 137 | 0.1357 |
 | Documents | 0.508 | 0.626 | 1.397 | 2.315 | 392 | 36 | 149 | 0.1356 |
 | Documents repeat | 0.518 | 0.643 | 1.450 | 2.290 | 390 | 36 | 149 | 0.1356 |
 | Documents + 24 | 0.915 | 0.997 | 1.882 | 2.574 | 266 | 33 | 154 | 0.1318 |
@@ -1708,7 +1708,7 @@ trace128.jsonl records a separate untimed trace. With isolated.jsonl as
 argument, evfinal.py reconstructs all evidence blocks and compares the
 alternatives, and evfeat.py prepares features.json. Use system Python
 with scikit-learn for evtree.py target/locomo-dialogue/features.json,
-then lab Python for evcombo.py isolated.jsonl. Write fresh outputs
+then reflex Python for evcombo.py isolated.jsonl. Write fresh outputs
 when repeating. Runners reject missing or incomplete input. A negative
 test failed on truncated rankings. The initial reconstruction caught a
 message skipped by the byte limit in the top fifty. Storing the full
@@ -1760,8 +1760,8 @@ complete at ten), 1431 hits, 1269 complete sets, 1922 tokens and
 0.770/1.048 ms. Every decision was checked against saved predictions.
 Retain the full context by default.
 
-Reproduction from the lab root uses ignored target/locomo-dialogue.
-Use its rfeat.py isolated.jsonl with lab Python and rtrain.py with system
+Reproduction from the reflex root uses ignored target/locomo-dialogue.
+Use its rfeat.py isolated.jsonl with reflex Python and rtrain.py with system
 Python and argument target/locomo-dialogue/rustfeat.json. Rank0 through
 rank9 are fold models. rank10 is trained on all cases. Run rrun.py with
 target/locomo-dialogue/rust.jsonl. Append report to validate a saved run.
@@ -1838,8 +1838,8 @@ top 50 were reproduced on average. No general accuracy advantage follows.
 The same route lost 64 web hits and recovered 16 versus the full scan.
 
 Local scratch files pqdata.py, pqbuild.py and prioritybuild.py prepare
-and run the experiments against target/probes/real. Use lab Python for
-pqdata.py and system Python for builds from the lab root. pqverify.py
+and run the experiments against target/probes/real. Use reflex Python for
+pqdata.py and system Python for builds from the reflex root. pqverify.py
 million.tsv and priverify.py priority.tsv check all 6,144 and 8,008
 rankings respectively. Fresh output files prevent accidental merges.
 The validators rejected malformed and incomplete inputs in negative
@@ -1914,7 +1914,7 @@ loads the Python extension, so finish the audit before rebuilding it.
 An overlapping build encountered a Windows file lock and was restarted
 from the binding stage after the audit exited.
 
-### Lab baseline handoff
+### Reflex baseline handoff
 
 The branch includes the engine, tests and evaluation sources. Paths
 under target/ refer to local experiments and generated artifacts that
@@ -1922,3 +1922,149 @@ are excluded from Git. A pre-push review checked the outgoing history
 as well as the working tree for private files, binary artifacts and
 credentials. The Python profile tests use the wrapper's normal model
 resolution when a checkout has no repository-local embedding model.
+
+## 26. Reading dated messages
+
+These paired development runs used 300 LoCoMo questions (categories 1–4,
+seed 7, dataset SHA-256 prefix `79fa87e90f040813`). We reproduced all
+900 baseline contexts. The reader was local Qwen4-35B-A3B Unbound Compact
+with Strata, temperature zero, seed 44 and a 96-token answer cap.
+Normalized exact matches passed directly. Qwen3.5-9B Q4_K_M graded other
+answers with the original prompt. No retrieval or compression changes.
+
+| Edition | Baseline /300 | Calendar /300 | Calendar + lists /300 | Selected | Mean input tokens | Gains / losses |
+|---|---:|---:|---:|---:|---:|---:|
+| Reflex | 236 | 246 | 248 | 82.67% | 2,193.2 | 15 / 3 |
+| Cortex | 246 | 256 | 257 | 85.67% | 2,200.7 | 15 / 4 |
+| Synapse | 246 | 256 | 257 | 85.67% | 2,200.7 | 15 / 4 |
+
+The selected score uses calendar and wider lists.
+The baseline used the first 32 distinct ranked turns in chronological order.
+The calendar rule detected 105 questions from text alone. It distinguishes
+reporting dates from events and annotates relative dates beside the original
+phrase, up to four per line. Month and year offsets retain their precision.
+It assumes English and literal dates. Quotes and ambiguous relative phrases
+can still mislead the reader.
+
+The second trial used up to 50 turns and a short deduplication instruction
+on 50 separate list or count questions. Neither rule sees labels or answers.
+Both trials used a single request per question. Identical prompts across
+editions shared answers. Only changed inputs required new generation
+(202 calendar and 98 list prompts). We verified the saved question order,
+answer keys and judge votes against the original sample. The audit rejects
+missing runs. Cortex and Synapse supplied the same prompts, so they are
+one observation. The Synapse learned selector was off.
+
+These are machine judgments on familiar conversations. A secondary check
+of standalone calendar dates found one accepted wrong date per edition
+both before and after the calendar change. The judge accepted 8 December
+instead of 11 December in the new run. Other mistakes may remain.
+
+The [Mem0 benchmark prompts](https://github.com/mem0ai/memory-benchmarks/blob/main/benchmarks/locomo/prompts.py)
+distinguish reports from events. [LongMemEval](https://arxiv.org/html/2410.10813v1)
+studies structured reading. We used local date arithmetic and kept
+Tephro's existing grading criteria.
+
+Prompt preparation over five passes of 300 saved contexts took about
+0.003 ms median and 0.27 ms p95 with calendar hints. A cheap check for
+date words on ASCII lines reduced p95 from about 0.55 ms. We checked
+the resulting prompts against both runs. These times exclude message
+selection, search, generation and judging.
+
+### Speaker grouping experiment
+
+[Unmodified sources and summaries in ECHO](https://arxiv.org/html/2608.21755v2)
+and [persona memory in Synthius-Mem](https://arxiv.org/abs/2604.11563)
+inspired a smaller experiment. We grouped the existing messages by
+speaker, named participant first, retaining dates and order within each
+group. We did not reproduce either system. ECHO's 98.04% is aggregate
+source Hit@10. Synthius-Mem reports 98.64% on core facts and 94.37%
+overall. Neither is the answer metric on this 300-question sample.
+
+| Correct out of 300 | Existing wide reader | Grouped lists with original short-answer instructions |
+|---|---:|---:|
+| Reflex | 248 | 246 |
+| Cortex | 257 | 253 |
+| Synapse | 257 | 253 |
+
+Only 50 list and count questions changed per edition. Grouping saved
+about 390 input tokens per changed prompt. It also separated questions
+from replies. We retained chronological order. A separate experiment
+with revised instructions improved judged inference on 11 questions
+from 5 to 8 in Reflex and 6 to 8 in Cortex and Synapse. The judge accepted
+different answers such as Power Yoga for Hatha Yoga. One response hit
+the output cap. We excluded that change too.
+
+We shared identical prompts and reused votes only for identical question,
+reference and prediction triples. One draft used escaped line breaks.
+We discarded that run and verified all 98 unique corrected prompt keys
+against an independent reconstruction. Check separators and prompt keys
+before starting future reader runs to avoid unnecessary regeneration.
+
+### Conversation reader
+
+Build once per authorized conversation. Give the reader only rows that
+the caller may see, including any query-specific restrictions. Expansion
+may include messages outside the initial ranking. Rebuild when access,
+filters or messages change. Use ISO dates and chronological input.
+
+```python
+from tephro import ConversationReader
+
+reader = ConversationReader([
+    ("a", "2024-02-29", "Pat", "Did you finish the mural?"),
+    ("b", "2024-02-29", "Lee", "Yes, this morning."),
+])
+question = "What did Lee say on 29 February 2024?"
+ranked = ["a"]  # Replace with the IDs returned by search.
+ids, system, user = reader.prepare(question, ranked)
+```
+
+Pass system and user to your reader. For an optional second call, use
+`reader.retry(question, ranked, answer)` with the original ranking. It
+returns the same tuple or None. Only retry once. The helper does not
+contact a model. Allow space for up to 80 messages and check your model's
+token limit separately.
+
+The first pass starts with the existing 32 or 50 messages. For a single
+explicit day it considers the first 32 messages from that day and adds
+up to 16. For duration questions it considers up to 256 messages with
+time units and adds up to 12 from dates already retrieved. The prompt
+separates event and reporting dates and asks for elapsed time. After
+an explicit “Not enough information” response, an optional second pass
+adds up to 32 adjacent or lower-ranked messages in chronological order.
+
+| Edition | Previous wide | One read | With retry | Extra reads | Complete evidence / 1,536 | Prepare median / p95 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Reflex | 248 | 251 | 252 | 9 | 1,270 → 1,277 | 0.024 / 0.332 |
+| Cortex | 257 | 259 | 260 | 4 | 1,300 → 1,303 | 0.023 / 0.324 |
+| Synapse | 257 | 259 | 260 | 4 | 1,300 → 1,303 | 0.024 / 0.328 |
+
+Answers are model-judged counts on the same 300 development questions
+as the preceding reader comparison. The first pass averaged 2,253 input
+tokens. Including retry calls, Reflex averaged 2,364 and Cortex and Synapse
+2,305. One Reflex output hit the length limit. The judge accepted about two
+months against nearly three months in Reflex. Treat small gains cautiously.
+Cortex and Synapse supplied the same prompts.
+
+The separate 1,536-question run counts every labeled message present
+in the first reader input. Timings are medians of three fresh local passes
+over saved ranks, including selection, ordering and formatting. They
+exclude index construction, search, generation and retries.
+
+We reproduced the original rankings for all 900 cases before reusing
+unchanged predictions. We checked generated prompts against saved keys
+and reused judgments only for identical questions, references and answers.
+A separate list expansion recovered six more complete sets for Reflex and
+seven for Cortex and Synapse, but added zero correct Reflex answers and
+lost three for each other edition. It was excluded. Running that comparison
+separately avoided regenerating the date and duration answers.
+
+### Edition comparison maintenance
+
+Generate the four edition guides and the chart from the same comparison
+and check row counts and equality before publishing. This catches stale
+names and figures when the search and answer runs change separately.
+The original 32-turn reader scores remain historical. The newer table
+uses the conversation reader where available. Saved prompts and judgments
+were checked for all 900 advanced-edition cases to avoid rerunning inference.
