@@ -52,6 +52,11 @@ Tephro versions are ordered by evidence found. The [ten other systems](https://g
 
 ## Other Tephro tests
 
+The latest [stock optimization](docs/TRAINING.md#stock-search-optimization)
+cut median search time **7.5%** in a separate paired run (0.776 → 0.718 ms).
+The table above keeps the original four-edition measurements together.
+All 300 answer prompts stayed identical.
+
 | Workload | Result | Median local time |
 |---|---:|---:|
 | LoCoMo recall, 1,531 questions | At least one labeled chunk in the first ten on 93.7% | 0.85 ms |

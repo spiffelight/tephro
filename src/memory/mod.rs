@@ -899,10 +899,17 @@ impl Tephro {
                 seeds.push((idx, position, relevance));
             }
         }
-        seeds.sort_unstable_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+        let by_score = |a: &(u32, (&str, u32), f32), b: &(u32, (&str, u32), f32)| {
+            b.2.total_cmp(&a.2).then(a.0.cmp(&b.0))
+        };
+        if seeds.len() > SEED_LIMIT {
+            seeds.select_nth_unstable_by(SEED_LIMIT, by_score);
+            seeds.truncate(SEED_LIMIT);
+        }
+        seeds.sort_unstable_by(by_score);
         // Contiguous imports need no position index. Verify both coordinates before
         // borrowing relevance so gaps, other threads and filtered notes stay isolated.
-        for (rank, &(idx, (thread, pos), _)) in seeds.iter().take(SEED_LIMIT).enumerate() {
+        for (rank, &(idx, (thread, pos), _)) in seeds.iter().enumerate() {
             for offset in [-2, -1, 1, 2] {
                 let Some(next) = idx.checked_add_signed(offset) else { continue };
                 let Some(rec) = self.notes.get(next as usize) else { continue };
@@ -1233,11 +1240,15 @@ impl Tephro {
                 (k, i, x)
             })
             .collect();
+        // Equal scores at the cutoff must not depend on randomized map iteration.
+        let by_rank = |a: &(f32, u32, Agg), b: &(f32, u32, Agg)| {
+            b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
+        };
         if keyed.len() > keep {
-            keyed.select_nth_unstable_by(keep, |a, b| b.0.total_cmp(&a.0));
+            keyed.select_nth_unstable_by(keep, by_rank);
             keyed.truncate(keep);
         }
-        keyed.sort_by(|a, b| b.0.total_cmp(&a.0));
+        keyed.sort_unstable_by(by_rank);
         let mut rows: Vec<(u32, Agg)> = keyed.into_iter().map(|(_, i, x)| (i, x)).collect();
 
         // Static ColBERT token-level MaxSim reranking (+ optional speaker-scoped utterance
@@ -1388,9 +1399,14 @@ impl Tephro {
 
         let idx_pc = self.cfg.effective_index_passage_chars();
         let base_pc = self.cfg.passage_chars.max(1);
-        let mut uniq_q: Vec<&String> = qwords.iter().collect();
+        let mut uniq_q: Vec<_> = qwords.iter().filter(|w| w.chars().nth(2).is_some()).collect();
         uniq_q.sort();
         uniq_q.dedup();
+        // Stable IDF order preserves alphabetical ties. Stop at two matching terms per note.
+        let mut reasons: Vec<_> = uniq_q.into_iter()
+            .map(|w| (w, self.bm25.idf(w), self.bm25.matcher(w, self.cfg.stem_bm25)))
+            .collect();
+        reasons.sort_by(|x, y| y.1.total_cmp(&x.1));
         let mut feats = Vec::with_capacity(rows.len());
         let mut whys = Vec::with_capacity(rows.len());
         let mut in_ctx = Vec::with_capacity(rows.len());
@@ -1433,22 +1449,7 @@ impl Tephro {
                 });
             }
             if a.bm > 0.0 {
-                let mut terms: Vec<(&String, f32)> = uniq_q
-                    .iter()
-                    .filter(|w| {
-                        w.chars().count() > 2
-                            && rec.rows.iter().any(|r| {
-                                if self.cfg.stem_bm25 {
-                                    self.bm25.contains_or_stem(w, *r)
-                                } else {
-                                    self.bm25.contains(w, *r)
-                                }
-                            })
-                    })
-                    .map(|w| (*w, self.bm25.idf(w)))
-                    .collect();
-                terms.sort_by(|x, y| y.1.total_cmp(&x.1));
-                for (t, _) in terms.into_iter().take(2) {
+                for (t, _, _) in reasons.iter().filter(|(_, _, matches)| rec.rows.iter().any(matches)).take(2) {
                     why.push(format!("bm25:{t}"));
                 }
                 for (orig, corr) in &typos {

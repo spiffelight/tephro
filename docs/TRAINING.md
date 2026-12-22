@@ -768,3 +768,28 @@ names and figures when the search and answer runs change separately.
 The original 32-turn reader scores remain historical. The newer table
 uses the conversation reader where available. Saved prompts and judgments
 were checked for all 900 advanced-edition cases to avoid rerunning inference.
+
+### Stock search optimization
+
+We compared 6392d0b and the optimized release extension locally. Each
+build ran five passes over 1,536 LoCoMo queries, alternating order after
+the initial baseline. The Python harness used four Rayon threads and
+recorded 73,728 returned messages per pass, including explanations.
+
+| Median across passes | Before | After |
+|---|---:|---:|
+| Median recall | 0.7763 ms | 0.7178 ms |
+| p95 recall | 1.1481 ms | 1.0553 ms |
+| Python extension | 4,483,584 bytes | 4,477,440 bytes |
+| Any / all evidence | 1,415 / 1,236 | 1,415 / 1,236 |
+
+Query terms now share resolved posting lists and one ordering by rarity.
+Only the best 16 dialogue seeds need sorting. A row tie-break stabilizes
+the shortlist. The old build sometimes exchanged two identical farewells
+from different dates. All five new passes agreed on every ID and explanation.
+All 300 saved reader inputs matched, so no new model calls were needed.
+
+The paired check compares explanations by message ID and checks full
+rank order across repeated candidate runs. An empty-input negative test
+failed as expected. Keeping these checks together exposed the old tie
+variation without a separate round of answer generation.

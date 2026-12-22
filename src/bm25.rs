@@ -252,6 +252,22 @@ impl Bm25 {
         st != term && self.contains(&format!("~{st}"), row)
     }
 
+    /// Resolve the posting lists once when checking many candidate passages.
+    pub(crate) fn matcher<'a>(&'a self, term: &str, stems: bool) -> impl Fn(&u32) -> bool + 'a {
+        let lookup = |word: &str| self.terms.get(word).map(|&id| &self.postings[id as usize]);
+        let exact = lookup(term);
+        let related = if stems {
+            let stem = text::stem(term);
+            if stem != term { lookup(&format!("~{stem}")) } else { None }
+        } else {
+            None
+        };
+        move |row| {
+            exact.is_some_and(|p| p.binary_search_by_key(row, |entry| entry.0).is_ok())
+                || related.is_some_and(|p| p.binary_search_by_key(row, |entry| entry.0).is_ok())
+        }
+    }
+
     /// How many passages contain `term`.
     pub fn df(&self, term: &str) -> usize {
         self.terms.get(term).map_or(0, |&t| self.postings[t as usize].len())
@@ -525,6 +541,20 @@ mod tests {
     use super::*;
     use crate::text::words;
     use rand::{seq::SliceRandom, Rng, SeedableRng};
+
+    #[test]
+    fn prepared_matches_agree_with_individual_lookups() {
+        let mut b = Bm25::default();
+        for (i, body) in ["painted a landscape", "painting", "a bicycle"].iter().enumerate() {
+            b.add_with_stems(i as u32, &words(body), true);
+        }
+        for word in ["painting", "paints", "bicycle", "absent", "a"] {
+            for row in 0..4 {
+                assert_eq!(b.matcher(word, false)(&row), b.contains(word, row));
+                assert_eq!(b.matcher(word, true)(&row), b.contains_or_stem(word, row));
+            }
+        }
+    }
 
     #[test]
     fn ranks_rare_terms_higher() {
