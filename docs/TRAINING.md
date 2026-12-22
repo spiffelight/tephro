@@ -3105,3 +3105,49 @@ names and figures when the search and answer runs change separately.
 The original 32-turn reader scores remain historical. The newer table
 uses the conversation reader where available. Saved prompts and judgments
 were checked for all 900 advanced-edition cases to avoid rerunning inference.
+
+### Synapse history test
+
+We compared 205ef6d with ordered timelines for each subject and each
+subject–relation pair. Appending chronological messages usually extends
+a list. Older messages require insertion and edits remove previous
+entries. The query locates both inclusive bounds by binary search.
+For `latest_day=True` it walks backward until the newest visible matching
+day is complete. Multiple same-day reports remain separate.
+
+The reference filtered and sorted a subject's reports and then selected
+the newest matching day. We checked 1,134 combinations of visibility,
+dates and relations on 5,882 LoCoMo messages, plus 54 combinations on
+10,000 synthetic reports. The extracted LoCoMo fact count remained 110.
+The checks compare the complete ordered records against the previous
+implementation. Additional tests cover replacements, deletions, undated
+reports, curly apostrophes and same-day disagreements.
+
+| Lookup | Reports returned | Before median / p95 | After median / p95 |
+|---|---:|---:|---:|
+| LoCoMo, full history | 24 | 14.25 / 26.40 µs | 5.45 / 12.00 µs |
+| LoCoMo, through median date | 15 | 10.70 / 15.30 µs | 4.00 / 6.30 µs |
+| LoCoMo, latest day through that date | 3 | 12.60 / 40.30 µs | 2.40 / 10.70 µs |
+| Synthetic, ownership history | 5,000 | 8.627 / 23.929 ms | 1.404 / 2.212 ms |
+| Synthetic, ownership through cutoff | 732 | 2.795 / 3.562 ms | 0.171 / 0.232 ms |
+| Synthetic, latest matching day through cutoff | 2 | 2.820 / 3.555 ms | 0.011 / 0.014 ms |
+
+Each row used 100 warm calls per version with alternating order and
+all sources visible. The real case selected the subject with the most
+source messages, Deborah, and used 26 August 2023 as the median report
+date. An initial example had no reports before its cutoff. The harness
+now derives the subject and date from the data and rejects empty timing
+samples. The synthetic stress test used four reports per day for one
+subject and a 1 January 2011 cutoff. It favors the date index and does
+not represent a general search or answer speedup.
+
+| Index build | Previous | Updated |
+|---|---:|---:|
+| LoCoMo time / retained Python allocations | 406 ms / 9.55 MB | 397 ms / 9.57 MB |
+| Synthetic time / retained Python allocations | 288 ms / 11.46 MB | 321 ms / 12.22 MB |
+
+Build times are medians of three runs. Allocation figures use Python
+tracemalloc and exclude previously loaded input records. We measured
+the cost of extra indexing separately from lookups. Compression stayed
+off. The synthetic archive trades extra write time and memory for much
+faster reads over long histories.

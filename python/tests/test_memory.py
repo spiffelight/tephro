@@ -1462,3 +1462,48 @@ def test_conversation_retry_only_after_abstention():
     assert reader.retry(q, [0], "Sam") is None
     assert reader.retry(q, [0, 1], "Not enough information") is None
     assert reader.retry(q, [0], "Not enough information.")[0] == [0, 1]
+
+
+def test_synapse_time_windows_keep_visible_conflicts_after_edits():
+    from datetime import date
+    from tephro import Synapse
+
+    idx = Synapse()
+    first, second = date(2024, 2, 28), date(2024, 2, 29)
+    for key, pos, city, day in [
+            ("new", 5, "Lund", date.max), ("u", 4, "Paris", None),
+            ("b", 3, "Oslo", second), ("a", 2, "Milan", second),
+            ("old", 1, "Rome", first)]:
+        idx.ingest(key, DialogueTurn("t", pos, "Sam", f"I moved to {city}.", day))
+
+    def cities(visible=idx, **kwargs):
+        return [f.value for f in idx.history("SAM", visible=visible, relation="Residence", **kwargs)]
+
+    assert cities() == ["Rome", "Milan", "Oslo", "Lund", "Paris"]
+    assert cities(since=second, as_of=second) == ["Milan", "Oslo"]
+    assert cities(latest_day=True) == ["Lund"]
+    assert cities(latest_day=True, value="rome") == ["Rome"]
+    assert cities(iter(["old", "a", "b", "u"]), latest_day=True) == ["Milan", "Oslo"]
+    assert cities({"u"}, latest_day=True) == []
+    assert cities({"old", "b"}, as_of=first, latest_day=True) == ["Rome"]
+    assert cities(since=date.max) == ["Lund"]
+    with pytest.raises(ValueError):
+        cities(since=second, as_of=first)
+    idx.ingest("b", DialogueTurn("t", 3, "Pat", "I moved to Bern.", first))
+    idx.discard("a")
+    assert cities(as_of=second, latest_day=True) == ["Rome"]
+    assert idx.history("Pat", visible=idx, latest_day=True)[0].value == "Bern"
+
+
+def test_synapse_timeline_preserves_multiple_clauses_and_curly_apostrophes():
+    from datetime import date
+    from tephro import Synapse
+
+    idx = Synapse()
+    idx.ingest("a", DialogueTurn("t", 0, "Lee", "Ana’s sister is Joy. I bought a car. I sold my car.", date.min))
+    assert [f.value for f in idx.history("Ana", visible=idx)] == ["Joy"]
+    assert [f.change for f in idx.history("Lee", visible=idx, latest_day=True)] == ["started", "ended"]
+    idx.discard("a")
+    assert not idx.history("Ana", visible={"a"})
+    assert not idx.history("Lee", visible={"a"}, relation="owns")
+    assert not idx._timelines

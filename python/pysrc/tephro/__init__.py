@@ -713,7 +713,7 @@ def _mentions(key, turn, sentence):
 # Cheap rejection before running the collection of full clause parsers.
 # Derive the cue set from the grammar so a new predicate cannot be missed.
 _FACT_CUES = tuple(" " + word + " " for word in _PREDICATE) + (
-    "my ", "My ", "'s ", "â€™s ", " got ", " have ", " adopted ")
+    "my ", "My ", "'s ", "’s ", " got ", " have ", " adopted ")
 _ISO_END = re.compile(r" on (\d{4}-\d{2}-\d{2})$")
 
 
@@ -781,6 +781,16 @@ def _facts(key, turn):
                          *(stamp or (None, None)))
 
 
+def _timeline_entries(key, turn, facts):
+    # Undated reports sort after date.max and never enter a dated window.
+    stamp = turn.day.toordinal() if turn.day else date.max.toordinal() + 1
+    for n, fact in enumerate(facts):
+        subject = fact.subject.casefold()
+        item = (stamp, turn.thread, turn.position, key, n)
+        yield (subject, None), item
+        yield (subject, fact.relation), item
+
+
 class Synapse(Mapping[str, DialogueTurn]):
     """Optional in-memory index over one caller-owned dialogue archive.
 
@@ -796,7 +806,7 @@ class Synapse(Mapping[str, DialogueTurn]):
         self._anchors = {}
         self._postings = {}
         self._facts = {}
-        self._subjects = {}
+        self._timelines = {}
         self._features = {}
         self._clauses = {}
 
@@ -836,8 +846,13 @@ class Synapse(Mapping[str, DialogueTurn]):
             self._clauses[key] = tuple((neg, tuple(words)) for neg, words in _clause_terms(text))
         if facts:
             self._facts[key] = facts
-            for fact in facts:
-                self._subjects.setdefault(fact.subject.casefold(), set()).add(key)
+            from bisect import insort
+            for field, item in _timeline_entries(key, turn, facts):
+                timeline = self._timelines.setdefault(field, [])
+                if not timeline or timeline[-1] < item:
+                    timeline.append(item)
+                else:
+                    insort(timeline, item)
         if rendered != turn.text:
             self._dates[key] = rendered
             self._anchors[key] = tuple(anchors)
@@ -849,10 +864,14 @@ class Synapse(Mapping[str, DialogueTurn]):
 
     def discard(self, key: str) -> None:
         """Remove the source, calendar hints and every posting for the ID."""
-        for subject in {f.subject.casefold() for f in self._facts.pop(key, ())}:
-            self._subjects[subject].remove(key)
-            if not self._subjects[subject]:
-                del self._subjects[subject]
+        facts = self._facts.pop(key, ())
+        if facts:
+            from bisect import bisect_left
+            for field, item in _timeline_entries(key, self._turns[key], facts):
+                timeline = self._timelines[field]
+                timeline.pop(bisect_left(timeline, item))
+                if not timeline:
+                    del self._timelines[field]
         for role in self._roles.pop(key, ()):
             for field in self._keys(role):
                 entries = self._postings.get(field)
@@ -868,25 +887,47 @@ class Synapse(Mapping[str, DialogueTurn]):
 
     def history(self, subject: str, *, visible: Iterable[str],
                 relation: Optional[str] = None, value: Optional[str] = None,
-                as_of: Optional[date] = None) -> tuple:
-        """Visible reports, oldest first by message date. Undated reports
-        sort last and are excluded by as_of. Do not infer a current state
-        from the last report alone. Dates within a clause may differ.
+                as_of: Optional[date] = None, since: Optional[date] = None,
+                latest_day: bool = False) -> tuple:
+        """Visible reports, oldest first by message date. Date bounds are inclusive.
+
+        Undated reports sort last and are excluded by either bound or latest_day.
+        latest_day returns every matching report on the newest visible date,
+        including disagreements. Reports alone do not establish current truth.
         """
+        from bisect import bisect_left
+        if since and as_of and since > as_of:
+            raise ValueError("since must not be later than as_of")
+        field = subject.casefold(), relation.casefold() if relation is not None else None
+        timeline = self._timelines.get(field)
+        if not timeline:
+            return ()
+        lo = bisect_left(timeline, (since.toordinal(),)) if since else 0
+        hi = len(timeline)
+        if since or as_of or latest_day:
+            hi = bisect_left(timeline, ((as_of or date.max).toordinal() + 1,), lo)
+        if lo == hi:
+            return ()
         allowed = visible if isinstance(visible, (AbstractSet, Mapping)) else set(visible)
+        target = value.casefold() if value is not None else None
         rows = []
-        for key in self._subjects.get(subject.casefold(), ()):
+        newest = None
+        indexes = range(hi - 1, lo - 1, -1) if latest_day else range(lo, hi)
+        for i in indexes:
+            stamp, _, _, key, n = timeline[i]
+            if newest is not None and stamp != newest:
+                break
             if key not in allowed:
                 continue
-            t = self._turns[key]
-            if as_of is not None and (not t.day or t.day > as_of):
+            fact = self._facts[key][n]
+            if target is not None and target != fact.value.casefold():
                 continue
-            for n, fact in enumerate(self._facts[key]):
-                if (fact.subject.casefold() == subject.casefold()
-                        and (relation is None or fact.relation == relation.casefold())
-                        and (value is None or fact.value.casefold() == value.casefold())):
-                    rows.append(((t.day is None, t.day, t.thread, t.position, key, n), fact))
-        return tuple(f for _, f in sorted(rows))
+            rows.append(fact)
+            if latest_day:
+                newest = stamp
+        if latest_day:
+            rows.reverse()
+        return tuple(rows)
 
     def lookup(self, *, visible: Iterable[str], actor: Optional[str] = None,
                action: Optional[str] = None, recipient: Optional[str] = None,

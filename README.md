@@ -16,6 +16,8 @@ and their dates. The app controls who can see the original messages.
 
 On a million passages, [Reflex](https://github.com/spiffelight/tephro/blob/codex/tephro-reflex/docs/TRAINING.md#passage-focus) took **0.503 ms** per warm search (median). Turning on `passage_focus` raised top-ten hits from 149 to 154 of 472 at **0.537 ms**, but reduced graded hits from 19 to 18 of 35. In the [earlier comparison](https://github.com/spiffelight/tephro/blob/codex/tephro-reflex/docs/TRAINING.md#18-real-web-passages), Tephro took 24.359 ms and Reflex took 0.508 ms.
 
+**Recent edition tests** · [Cortex](https://github.com/spiffelight/tephro/blob/codex/tephro-cortex/docs/TRAINING.md#cortex-advice-and-calendar-test) prepared date questions in **31 µs** median, down from 296 µs. [Synapse](https://github.com/spiffelight/tephro/blob/codex/tephro-synapse/docs/TRAINING.md#synapse-history-test) found the latest matching reports in **2.4 µs** median on a 24-report LoCoMo history, down from 12.6 µs. These timings cover individual steps.
+
 ## Memory search compared
 
 **Tephro Cortex · More evidence in under 1 ms.** It found evidence for 98.11% of LoCoMo questions at 0.918 ms median search time.
@@ -47,7 +49,7 @@ Tephro versions are ordered by evidence found. The [ten other systems](https://g
 
 **Search** shows median/p95 before answer generation. Times above 100 ms are rounded to the nearest millisecond. ᴸ Our local rerun on the Tephro PC. ᴾ Published test. Hindsight’s top 10 counts memories across 200 questions. Service RAM excludes the model host. **NR** means no verified figure.
 
-¹ **Answers** are local model judgments on 300 LoCoMo development questions. Tephro used one read (232 correct). Reflex used 9 extra reads (252 correct), Cortex and Synapse 4 each (260 correct, identical prompts). Tokens include retries. The optional selector and compression were off. Competitors used different readers and tests.
+¹ **Answers** in this four-edition comparison are earlier local model judgments on 300 LoCoMo development questions. Tephro used one read (232 correct). Reflex used 9 extra reads (252 correct), Cortex and Synapse 4 each (260 correct, identical prompts). Tokens include retries. The optional selector and compression were off. Competitors used different readers and tests.
 
 **Search** covers 1,536 questions. It excludes generation and the optional reader preparation step (0.023–0.024 ms median on saved results). † Model file. ‡ Deployment guidance. [Search methods](https://github.com/spiffelight/tephro/blob/codex/tephro-cortex/docs/TRAINING.md#39-comparing-search-results) · [Reader methods](https://github.com/spiffelight/tephro/blob/codex/tephro-cortex/docs/TRAINING.md#conversation-reader)
 
@@ -56,8 +58,7 @@ Tephro versions are ordered by evidence found. The [ten other systems](https://g
 The optional [ConversationReader](docs/TRAINING.md#conversation-reader) scored
 **259/300 (86.33%)** with one local read. Retrying 4 explicit
 abstentions raised that to **260/300 (86.67%)** on the same LoCoMo
-development sample. These scores use a local model judge. The comparison
-table above retains the original matched prompt.
+development sample. These scores use a local model judge. The table above includes these retries.
 
 #### Formatting excerpts without a conversation index
 
@@ -178,6 +179,9 @@ index.ingest("b", DialogueTurn("trip", 2, "Sam", "I sold my bike.", date(2024, 4
 reports = index.history("Sam", visible={"a", "b"}, relation="owns", value="bike")
 assert [r.change for r in reports] == ["started", "ended"]
 assert reports[0].effective == date(2024, 2, 29)
+latest = index.history("Sam", visible={"a", "b"}, relation="owns",
+                       since=date(2024, 3, 1), as_of=date(2024, 4, 1), latest_day=True)
+assert [r.source for r in latest] == ["b"]
 ```
 
 Filter by relation such as `sister`, `partner`, `marriage`, `employer`,
@@ -187,8 +191,12 @@ relationship remains in history. The caller decides how to reconcile
 conflicting reports. No automatic inference about current ownership,
 identity or relationships is made.
 
-The optional `as_of` date filters by **report date** and excludes undated
-turns. Without a cutoff, undated turns come last. The separate `effective`
+Use `since` and `as_of` for inclusive **report dates**. Set `latest_day=True`
+to keep every matching report from the newest visible day, even if they
+disagree. These filters exclude undated turns. Otherwise undated turns
+come last. See [lookup speed and indexing costs](docs/TRAINING.md#synapse-history-test).
+
+The separate `effective`
 field can hold a relative date or an explicit date written as
 `on YYYY-MM-DD`. Check `precision` before using it as a particular day.
 
