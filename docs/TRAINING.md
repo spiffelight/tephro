@@ -759,3 +759,12 @@ contexts. We reused answers only
 for identical questions and contexts, and judge votes only for identical
 questions, references and predictions. This kept the rerun local and
 avoided repeating identical model calls.
+
+### Edition comparison maintenance
+
+Generate the four edition guides and the chart from the same comparison
+and check row counts and equality before publishing. This catches stale
+names and figures when the search and answer runs change separately.
+The original 32-turn reader scores remain historical. The newer table
+uses the conversation reader where available. Saved prompts and judgments
+were checked for all 900 advanced-edition cases to avoid rerunning inference.
