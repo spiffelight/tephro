@@ -15,6 +15,8 @@ You decide which results, if any, go to a language model.
 
 On a million passages, [Reflex](https://github.com/spiffelight/tephro/blob/codex/tephro-reflex/docs/TRAINING.md#passage-focus) took **0.503 ms** per warm search (median). Turning on `passage_focus` raised top-ten hits from 149 to 154 of 472 at **0.537 ms**, but reduced graded hits from 19 to 18 of 35. In the [earlier comparison](https://github.com/spiffelight/tephro/blob/codex/tephro-reflex/docs/TRAINING.md#18-real-web-passages), Tephro took 24.359 ms and Reflex took 0.508 ms.
 
+**Recent edition tests** · [Cortex](https://github.com/spiffelight/tephro/blob/codex/tephro-cortex/docs/TRAINING.md#cortex-advice-and-calendar-test) prepared date questions in **31 µs** median, down from 296 µs. [Synapse](https://github.com/spiffelight/tephro/blob/codex/tephro-synapse/docs/TRAINING.md#synapse-history-test) found the latest matching reports in **2.4 µs** median on a 24-report LoCoMo history, down from 12.6 µs. These timings cover individual steps.
+
 ## Memory search compared
 
 **Tephro Cortex · More evidence in under 1 ms.** It found evidence for 98.11% of LoCoMo questions at 0.918 ms median search time.
@@ -46,7 +48,7 @@ Tephro versions are ordered by evidence found. The [ten other systems](https://g
 
 **Search** shows median/p95 before answer generation. Times above 100 ms are rounded to the nearest millisecond. ᴸ Our local rerun on the Tephro PC. ᴾ Published test. Hindsight’s top 10 counts memories across 200 questions. Service RAM excludes the model host. **NR** means no verified figure.
 
-¹ **Answers** are local model judgments on 300 LoCoMo development questions. Tephro used one read (232 correct). Reflex used 9 extra reads (252 correct), Cortex and Synapse 4 each (260 correct, identical prompts). Tokens include retries. The optional selector and compression were off. Competitors used different readers and tests.
+¹ **Answers** in this four-edition comparison are earlier local model judgments on 300 LoCoMo development questions. Tephro used one read (232 correct). Reflex used 9 extra reads (252 correct), Cortex and Synapse 4 each (260 correct, identical prompts). Tokens include retries. The optional selector and compression were off. Competitors used different readers and tests.
 
 **Search** covers 1,536 questions. It excludes generation and the optional reader preparation step (0.023–0.024 ms median on saved results). † Model file. ‡ Deployment guidance. [Search methods](https://github.com/spiffelight/tephro/blob/codex/tephro-cortex/docs/TRAINING.md#39-comparing-search-results) · [Reader methods](https://github.com/spiffelight/tephro/blob/codex/tephro-cortex/docs/TRAINING.md#conversation-reader)
 
