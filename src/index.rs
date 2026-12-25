@@ -664,7 +664,7 @@ impl VecIndex {
                     let merge = |a: (TopK, f64, f64, usize), b: (TopK, f64, f64, usize)| {
                         (a.0.merge(b.0), a.1 + b.1, a.2 + b.2, a.3 + b.3)
                     };
-                    let (top, sum, sq, live) = if self.rows >= 40_000 && buckets.len() >= 8 {
+                    let (top, sum, sq, live) = if self.rows >= 16_384 && buckets.len() >= 8 && rayon::current_num_threads() > 1 {
                         buckets.par_iter().map(probe_one).reduce(|| (TopK::new(k), 0.0, 0.0, 0), merge)
                     } else {
                         buckets.iter().map(probe_one).fold((TopK::new(k), 0.0, 0.0, 0), merge)
