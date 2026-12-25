@@ -4,6 +4,18 @@ All notable changes to Tephro. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-25
+
+### Added
+- Native Rust [`reader`](src/reader.rs) (`QueryPlan`, `plan_question`, `DialogueRow`, `ConversationReader`) and [`prism`](src/prism.rs) (`Prism` bounded-byte snapshot with JSON round-trip), re-exported from the `tephro` crate root.
+- Query-centered excerpt capping (`MAX_EXCERPT_BODY = 750 B`, UTF-8-safe, zero-alloc pass-through for short turns) in `evidence_block`, preventing verbose multi-KB assistant essays from starving multi-session evidence.
+- Automatic temporal/recency timestamp emission (`_TEMPORAL_CUE` + optional `source_dates` override) in `cortex_context`, boosting LongMemEval-S 4B QA by **`+17.0 pp`** (`43% → 60%` on `ember-v4-q8 + Cross v2`) and all-500 completeness by **`+5.2 pp`** (`81.2% → 86.4%`).
+
+### Changed
+- **Shared `Arc<QuantizedVocab>`** between `StaticEmbedder` and `EmberCross`: cuts `EmberCross` RAM overhead another **2.2×** (`+12.2 MiB → +5.5 MiB`, `12.5×` below v0.3.0).
+- Deepened codebase modules: extracted `src/memory/evidence.rs` from `src/memory/mod.rs` and split Python `tephro/__init__.py` cleanly into acyclic `reader.py`, `synapse.py`, and `__init__.py`.
+- Scoped GitHub Actions `ci.yml` push trigger to `main` with concurrency cancellation to avoid duplicate macOS runner queues on tag releases.
+
 ## [0.3.2] - 2026-12-25
 
 ### Added

@@ -1,6 +1,6 @@
 [package]
 name = "tephro"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 rust-version = "1.80"
 description = "Fast, local long-term memory for AI assistants, agents, and apps"
