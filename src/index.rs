@@ -57,6 +57,11 @@ impl Bits {
     pub fn count_ones(&self) -> usize {
         self.words.iter().map(|w| w.count_ones() as usize).sum()
     }
+
+    #[inline]
+    pub fn any_set(&self) -> bool {
+        self.words.iter().any(|&w| w != 0)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -161,7 +166,13 @@ struct IvfQ8 {
 
 impl IvfQ8 {
     fn build(q: &Quant8, dim: usize, n_rows: usize) -> Self {
-        let k = if n_rows >= 64_000 { 128 } else { 64 };
+        let k = if n_rows >= 300_000 {
+            512
+        } else if n_rows >= 64_000 {
+            256
+        } else {
+            64
+        };
         let k = k.min(n_rows.max(1));
         let mut centroids = vec![0.0f32; k * dim];
         for c in 0..k {
@@ -312,10 +323,125 @@ pub(crate) struct QueryQ8 {
     w: Vec<i8>,
 }
 
-/// Reusable per-query row scorer avoiding repeated quantization across candidates.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn dot_i8_avx2_inline(a: &[i8], b: &[i8]) -> i32 {
+    use std::arch::x86_64::*;
+    let len = a.len().min(b.len());
+    let mut acc0 = _mm256_setzero_si256();
+    let mut acc1 = _mm256_setzero_si256();
+    let mut offset = 0usize;
+    let ap = a.as_ptr();
+    let bp = b.as_ptr();
+    while offset + 32 <= len {
+        let a0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(ap.add(offset).cast()));
+        let b0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(bp.add(offset).cast()));
+        acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(a0, b0));
+        let a1 = _mm256_cvtepi8_epi16(_mm_loadu_si128(ap.add(offset + 16).cast()));
+        let b1 = _mm256_cvtepi8_epi16(_mm_loadu_si128(bp.add(offset + 16).cast()));
+        acc1 = _mm256_add_epi32(acc1, _mm256_madd_epi16(a1, b1));
+        offset += 32;
+    }
+    let mut acc = _mm256_add_epi32(acc0, acc1);
+    while offset + 16 <= len {
+        let a0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(ap.add(offset).cast()));
+        let b0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(bp.add(offset).cast()));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(a0, b0));
+        offset += 16;
+    }
+    let hi = _mm256_extracti128_si256(acc, 1);
+    let lo = _mm256_castsi256_si128(acc);
+    let s1 = _mm_add_epi32(lo, hi);
+    let s2 = _mm_add_epi32(s1, _mm_srli_si128(s1, 8));
+    let s3 = _mm_add_epi32(s2, _mm_srli_si128(s2, 4));
+    let mut total = _mm_cvtsi128_si32(s3);
+    while offset < len {
+        total += (*ap.add(offset) as i32) * (*bp.add(offset) as i32);
+        offset += 1;
+    }
+    total
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_ivf_bucket_avx2(
+    ivf: &IvfQ8,
+    qz: &Quant8,
+    p: &QueryQ8,
+    c: usize,
+    dim: usize,
+    k: usize,
+    mask: &Bits,
+    any_masked: bool,
+) -> (TopK, f64, f64, usize) {
+    let mut top = TopK::new(k);
+    let (mut sum, mut sq, mut live) = (0.0f64, 0.0f64, 0usize);
+    let start = ivf.offsets[c];
+    let end = ivf.offsets[c + 1];
+    let pw = &p.w;
+    let base = p.base;
+    let factor = p.factor;
+    if !any_masked {
+        for pos in start..end {
+            let r = *ivf.rows.get_unchecked(pos);
+            let code = ivf.codes.get_unchecked(pos * dim..(pos + 1) * dim);
+            let s = base + factor * dot_i8_avx2_inline(pw, code) as f32;
+            sum += s as f64;
+            sq += (s as f64) * (s as f64);
+            live += 1;
+            top.push(s, r);
+        }
+        for &r in &ivf.overflow_buckets[c] {
+            let s = base + factor * dot_i8_avx2_inline(pw, qz.row(r as usize, dim)) as f32;
+            sum += s as f64;
+            sq += (s as f64) * (s as f64);
+            live += 1;
+            top.push(s, r);
+        }
+    } else {
+        for pos in start..end {
+            let r = *ivf.rows.get_unchecked(pos);
+            if mask.get(r as usize) {
+                continue;
+            }
+            let code = ivf.codes.get_unchecked(pos * dim..(pos + 1) * dim);
+            let s = base + factor * dot_i8_avx2_inline(pw, code) as f32;
+            sum += s as f64;
+            sq += (s as f64) * (s as f64);
+            live += 1;
+            top.push(s, r);
+        }
+        for &r in &ivf.overflow_buckets[c] {
+            if mask.get(r as usize) {
+                continue;
+            }
+            let s = base + factor * dot_i8_avx2_inline(pw, qz.row(r as usize, dim)) as f32;
+            sum += s as f64;
+            sq += (s as f64) * (s as f64);
+            live += 1;
+            top.push(s, r);
+        }
+    }
+    (top, sum, sq, live)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn best_of_q8_avx2(p: &QueryQ8, qz: &Quant8, dim: usize, rows: &[u32]) -> (u32, f32) {
+    let mut best = (rows[0], f32::NEG_INFINITY);
+    for &r in rows {
+        let s = p.base + p.factor * dot_i8_avx2_inline(&p.w, qz.row(r as usize, dim)) as f32;
+        if s > best.1 {
+            best = (r, s);
+        }
+    }
+    best
+}
+
+/// Reusable per-query row scorer avoiding repeated quantization and CPUID checks across candidates.
 pub(crate) enum RowScorer<'a> {
     F32 { q: &'a [f32], data: &'a [f32], dim: usize },
-    Q8 { p: QueryQ8, qz: &'a Quant8, dim: usize },
+    Q8 { p: QueryQ8, qz: &'a Quant8, dim: usize, avx2: bool },
 }
 
 impl<'a> RowScorer<'a> {
@@ -332,7 +458,12 @@ impl<'a> RowScorer<'a> {
                 }
                 best
             }
-            RowScorer::Q8 { p, qz, dim } => {
+            RowScorer::Q8 { p, qz, dim, avx2 } => {
+                #[cfg(target_arch = "x86_64")]
+                if *avx2 {
+                    return unsafe { best_of_q8_avx2(p, qz, *dim, rows) };
+                }
+                let _ = avx2;
                 let mut best = (rows[0], f32::NEG_INFINITY);
                 for &r in rows {
                     let s = p.base + p.factor * dot_i8_fast(&p.w, qz.row(r as usize, *dim)) as f32;
@@ -605,15 +736,27 @@ impl VecIndex {
 
     /// Precompute a reusable query scorer once per query to score many rows with zero per-row allocs.
     pub(crate) fn prep_scorer<'a>(&'a self, q: &'a [f32]) -> RowScorer<'a> {
+        #[cfg(target_arch = "x86_64")]
+        let avx2 = is_x86_feature_detected!("avx2");
+        #[cfg(not(target_arch = "x86_64"))]
+        let avx2 = false;
         match &self.store {
             Store::F32(d) => RowScorer::F32 { q, data: d, dim: self.dim },
-            Store::Q8(qz) => RowScorer::Q8 { p: qz.prep(q), qz, dim: self.dim },
+            Store::Q8(qz) => RowScorer::Q8 { p: qz.prep(q), qz, dim: self.dim, avx2 },
         }
     }
 
     /// Exact scan over all rows not set in `mask` (uses cache-contiguous IVF for Q8 >= 16k rows).
     pub fn scan(&self, q: &[f32], k: usize, mask: &Bits) -> Scan {
-        self.scan_probe(q, k, mask, 22)
+        let nprobe = match &self.store {
+            Store::Q8(qz) => match qz.ivf.as_ref().map(|i| i.k) {
+                Some(c) if c >= 512 => 32,
+                Some(c) if c >= 256 => 26,
+                _ => 22,
+            },
+            _ => 22,
+        };
+        self.scan_probe(q, k, mask, nprobe)
     }
 
     /// Fast coarse-probed scan for near-duplicate checks during `remember()`.
@@ -632,14 +775,24 @@ impl VecIndex {
                 let dim = self.dim;
                 if let Some(ivf) = &qz.ivf {
                     let buckets = ivf.top_buckets(q, dim, nprobe);
+                    let any_masked = mask.any_set();
+                    #[cfg(target_arch = "x86_64")]
+                    let has_avx2 = is_x86_feature_detected!("avx2");
+                    #[cfg(not(target_arch = "x86_64"))]
+                    let has_avx2 = false;
+
                     let probe_one = |&(c, _): &(usize, f32)| {
+                        #[cfg(target_arch = "x86_64")]
+                        if has_avx2 {
+                            return unsafe { scan_ivf_bucket_avx2(ivf, qz, &p, c, dim, k, mask, any_masked) };
+                        }
                         let mut top = TopK::new(k);
                         let (mut sum, mut sq, mut live) = (0.0f64, 0.0f64, 0usize);
                         let start = ivf.offsets[c];
                         let end = ivf.offsets[c + 1];
                         for pos in start..end {
                             let r = ivf.rows[pos];
-                            if mask.get(r as usize) {
+                            if any_masked && mask.get(r as usize) {
                                 continue;
                             }
                             let code = &ivf.codes[pos * dim..(pos + 1) * dim];
@@ -650,7 +803,7 @@ impl VecIndex {
                             top.push(s, r);
                         }
                         for &r in &ivf.overflow_buckets[c] {
-                            if mask.get(r as usize) {
+                            if any_masked && mask.get(r as usize) {
                                 continue;
                             }
                             let s = p.base + p.factor * dot_i8_fast(&p.w, qz.row(r as usize, dim)) as f32;

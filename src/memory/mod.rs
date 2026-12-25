@@ -803,7 +803,13 @@ impl Tephro {
         let mut spk_texts: Vec<(String, String)> = Vec::new();
         if n.source == Source::Transcript {
             for para in n.body.split("\n\n") {
-                let para = para.trim();
+                let mut para = para.trim();
+                // Strip leading date/header line (e.g. "[2023-05-08]\nSpeaker: ...") so turn 1 is attributed!
+                if let Some((first, rest)) = para.split_once('\n') {
+                    if !first.contains(": ") {
+                        para = rest.trim_start();
+                    }
+                }
                 let Some((prefix, utter)) = para.split_once(": ") else { continue };
                 if prefix.len() > 32 {
                     continue;
@@ -957,7 +963,7 @@ impl Tephro {
                 && want_tx.is_none_or(|tx| (n.note.source == Source::Transcript) == tx)
         };
         let mask = self.mask(&hidden, want_type, want_tx);
-        let depth = plan.depth.unwrap_or_else(|| self.cfg.scan_k.max((self.vecs.len() / 50).min(1000)));
+        let depth = plan.depth.unwrap_or_else(|| self.cfg.scan_k.max((self.vecs.len() / 50).min(512)));
         prof.mark("mask");
 
         // Guarded OOV typo resolution: only fires on `>= 6`-letter ASCII alphabetic words
@@ -1037,31 +1043,50 @@ impl Tephro {
             && (lexical.as_ref().is_some_and(|rows| rows.len() >= opts.k.max(8))
                 || coverage.as_ref().and_then(|rows| rows.first())
                     .is_some_and(|(_, matches)| *matches as usize == qwords.len()));
-        let scan = if semantic && !narrow {
-            #[cfg(feature = "ivf-pq")]
-            // Without a strong visible lexical match use the original full scan.
-            if let Some(seeds) = coverage.as_deref().filter(|rows| prepared
-                && rows.first().is_some_and(|r| r.1 as usize + 1 >= qwords.len())) {
-                self.vecs.scan_seeded(eff_qvec, depth, &mask, seeds)
-            } else {
+        let run_scan = || {
+            if semantic && !narrow {
+                #[cfg(feature = "ivf-pq")]
+                if let Some(seeds) = coverage.as_deref().filter(|rows| prepared
+                    && rows.first().is_some_and(|r| r.1 as usize + 1 >= qwords.len())) {
+                    self.vecs.scan_seeded(eff_qvec, depth, &mask, seeds)
+                } else {
+                    self.vecs.scan(eff_qvec, depth, &mask)
+                }
+                #[cfg(not(feature = "ivf-pq"))]
                 self.vecs.scan(eff_qvec, depth, &mask)
+            } else {
+                Default::default()
             }
-            #[cfg(not(feature = "ivf-pq"))]
-            self.vecs.scan(eff_qvec, depth, &mask)
-        } else { Default::default() };
-        prof.mark("vector scan");
-        let bm = if let Some(rows) = lexical.or(coverage) {
-            rows
-        } else if keywords {
+        };
+        let precomputed_bm = lexical.or(coverage);
+        let (scan, bm) = if precomputed_bm.is_none() && keywords && semantic && !narrow && self.vecs.len() >= 16_384 && rayon::current_num_threads() > 1 {
             let mut bm_q = self.weighted_bm25_query(alias_text, qwords);
             for (_, corr) in &typos {
                 bm_q.push((corr.clone(), 0.65));
             }
-            let refs: Vec<_> = bm_q.iter().map(|(w, wt)| (w.as_str(), *wt)).collect();
-            self.bm25.search_weighted(&refs, depth, &mask, self.cfg.stem_bm25)
-        } else { Vec::new() };
-        prof.mark("bm25");
-        let mut agg: HashMap<u32, Agg> = HashMap::new();
+            let bm_refs: Vec<(&str, f32)> = bm_q.iter().map(|(w, wt)| (w.as_str(), *wt)).collect();
+            rayon::join(
+                run_scan,
+                || self.bm25.search_weighted(&bm_refs, depth, &mask, self.cfg.stem_bm25),
+            )
+        } else {
+            let scan = run_scan();
+            let bm = if let Some(rows) = precomputed_bm {
+                rows
+            } else if keywords {
+                let mut bm_q = self.weighted_bm25_query(alias_text, qwords);
+                for (_, corr) in &typos {
+                    bm_q.push((corr.clone(), 0.65));
+                }
+                let bm_refs: Vec<(&str, f32)> = bm_q.iter().map(|(w, wt)| (w.as_str(), *wt)).collect();
+                self.bm25.search_weighted(&bm_refs, depth, &mask, self.cfg.stem_bm25)
+            } else {
+                Vec::new()
+            };
+            (scan, bm)
+        };
+        prof.mark("vec+bm25");
+        let mut agg: HashMap<u32, Agg> = HashMap::with_capacity(scan.top.len() + bm.len() + 32);
 
         let mut rank = 0;
         for (row, s) in &scan.top {
@@ -1336,7 +1361,23 @@ impl Tephro {
                             .copied()
                             .filter(|spk| eff_qwords.iter().any(|qw| qw == spk))
                             .collect();
-                        (matched.len() == 1).then(|| matched[0])
+                        if matched.len() == 1 {
+                            Some(matched[0])
+                        } else if matched.is_empty() && all_spks.contains("user") && all_spks.contains("assistant") {
+                            let norm_q = text::normalize(&eff_alias_text);
+                            let q_toks: Vec<&str> = norm_q.split(|c: char| !c.is_alphanumeric() && c != '\'').collect();
+                            let asks_self = q_toks.iter().any(|w| matches!(*w, "i" | "my" | "me" | "myself" | "i'm" | "i've" | "i'd"));
+                            let asks_asst = q_toks.iter().any(|w| matches!(*w, "you" | "your" | "yourself" | "you've"));
+                            if asks_self && !asks_asst {
+                                Some("user")
+                            } else if asks_asst && !asks_self {
+                                Some("assistant")
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
                     } else {
                         None
                     }

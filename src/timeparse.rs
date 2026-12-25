@@ -96,20 +96,63 @@ pub fn parse(text_in: &str, now: DateTime<Utc>) -> Option<TimeSpan> {
             }
             _ => {}
         }
-        // "3 days ago", "a few weeks ago", "two months ago"
-        let (n_word, unit, ago) = if a == "a" && b == "few" { (b, c, at(i + 3)) } else { (a, b, c) };
-        if ago == "ago" {
+        // "past month", "past three months", "past two weeks", "past few months", "last 3 weeks"
+        if (a == "past" || a == "last") && matches!(b.trim_end_matches('s'), "day" | "week" | "month" | "year") {
+            let days = match b.trim_end_matches('s') {
+                "day" => 2,
+                "week" => 8,
+                "month" => 32,
+                "year" => 366,
+                _ => 0,
+            };
+            if a == "past" && days > 0 {
+                return Some(range(today - Duration::days(days), today));
+            }
+        }
+        if a == "past" || a == "last" {
+            let (n_word, unit) = if b == "few" {
+                ("few", c)
+            } else if b == "couple" && c == "of" {
+                ("couple", at(i + 3))
+            } else {
+                (b, c)
+            };
             if let Some(n) = number(n_word) {
                 let days = match unit.trim_end_matches('s') {
                     "day" => 1,
                     "week" => 7,
-                    "month" => 30,
+                    "month" => 31,
                     "year" => 365,
                     _ => 0,
                 };
                 if days > 0 {
+                    let slack = (days / 4).max(1);
+                    return Some(range(today - Duration::days(n * days + slack), today));
+                }
+            }
+        }
+        // "3 days ago", "a few weeks ago", "a couple of weeks ago", "two months ago"
+        let (n_word, unit, ago) = if a == "a" && b == "few" {
+            (b, c, at(i + 3))
+        } else if a == "a" && b == "couple" && c == "of" {
+            (b, at(i + 3), at(i + 4))
+        } else if a == "couple" && b == "of" {
+            (a, c, at(i + 3))
+        } else {
+            (a, b, c)
+        };
+        if ago == "ago" {
+            if let Some(n) = number(n_word) {
+                let (days, slack_days) = match unit.trim_end_matches('s') {
+                    "day" => (1, 2),
+                    "week" => (7, 4),
+                    "month" => (30, 15),
+                    "year" => (365, 180),
+                    _ => (0, 0),
+                };
+                if days > 0 {
                     let center = today - Duration::days(n * days);
-                    let slack = Duration::days((days / 2).max(1));
+                    let slack = Duration::days(slack_days);
                     return Some(range(center - slack, center + slack));
                 }
             }
@@ -247,5 +290,12 @@ mod tests {
         let s = parse("two weeks ago", now()).unwrap();
         assert!(s.lo.date_naive() < NaiveDate::from_ymd_opt(2026, 10, 10).unwrap());
         assert_eq!(parse("in 2019 we moved", now()).unwrap().lo.year(), 2019);
+        let pm = parse("during the past month", now()).unwrap();
+        assert_eq!(pm.hi.date_naive(), NaiveDate::from_ymd_opt(2026, 10, 24).unwrap());
+        assert!(pm.lo.date_naive() <= NaiveDate::from_ymd_opt(2026, 9, 24).unwrap());
+        let p3 = parse("in the past three months", now()).unwrap();
+        assert!(p3.lo.date_naive() <= NaiveDate::from_ymd_opt(2026, 7, 25).unwrap());
+        let p2w = parse("in the past two weeks", now()).unwrap();
+        assert!(p2w.lo.date_naive() <= NaiveDate::from_ymd_opt(2026, 10, 10).unwrap());
     }
 }
