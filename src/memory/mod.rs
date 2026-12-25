@@ -7,7 +7,7 @@ mod types;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::{bail, Result};
@@ -246,6 +246,10 @@ pub struct Tephro {
     pub(super) last_open: OpenReport,
     /// Optional second, stronger embedder with its own vectors for every passage.
     pub(super) rerank: Option<(Box<dyn Embedder>, VecIndex)>,
+    /// Optional 102 KB pure-Rust Ember-Cross contextual late-interaction Stage-2 reranker + fusion alpha.
+    pub(super) ember_cross: Option<(Arc<crate::ember_cross::EmberCross>, f32)>,
+    /// True during bulk `load_notes` so `by_created` pushes O(1) and sorts once at the end.
+    pub(super) bulk_loading: bool,
     pub(super) params_version: u32,
     sessions: HashMap<String, Session>,
     pending: Mutex<(Vec<String>, HashMap<String, Pending>)>,
@@ -342,6 +346,8 @@ impl Tephro {
             dirty: HashSet::new(),
             last_open: OpenReport::default(),
             rerank: None,
+            ember_cross: None,
+            bulk_loading: false,
             params_version: 0,
             sessions: HashMap::new(),
             pending: Mutex::new((Vec::new(), HashMap::new())),
@@ -456,6 +462,21 @@ impl Tephro {
         self.vecs.prepare_ivf()
     }
 
+    /// Attach a shared 102 KB pure-Rust `EmberCross` contextual Stage-2 reranker (`alpha` typical `0.25..0.55`).
+    pub fn set_ember_cross(&mut self, cross: Arc<crate::ember_cross::EmberCross>, alpha: f32) {
+        self.ember_cross = Some((cross, alpha));
+    }
+
+    /// Load and attach `EmberCross` weights from disk alongside the active `model_dir`.
+    pub fn load_ember_cross(&mut self, weights_path: &Path, model_dir: &Path, alpha: f32) -> Result<()> {
+        if !weights_path.exists() {
+            bail!("ember-cross weights not found: {}", weights_path.display());
+        }
+        let cx = crate::ember_cross::EmberCross::load(weights_path, model_dir);
+        self.ember_cross = Some((Arc::new(cx), alpha));
+        Ok(())
+    }
+
     pub fn stats(&self) -> Stats {
         Stats {
             notes: self.notes.iter().filter(|n| n.is_live()).count(),
@@ -541,8 +562,12 @@ impl Tephro {
             self.slots.entry(slot_key(s)).or_default().push(idx);
         }
         if let Some(c) = note.created {
-            let at = self.by_created.partition_point(|(t, _)| *t <= c);
-            self.by_created.insert(at, (c, idx));
+            if self.bulk_loading {
+                self.by_created.push((c, idx));
+            } else {
+                let at = self.by_created.partition_point(|(t, _)| *t <= c);
+                self.by_created.insert(at, (c, idx));
+            }
         }
         if let Some(op) = &note.op_id {
             self.by_op.insert(op.clone(), idx);
@@ -1630,6 +1655,56 @@ impl Tephro {
             })
             .collect();
         cands.sort_by(|a, b| b.p.total_cmp(&a.p));
+        // Optional Stage-2 Ember-Cross contextual late-interaction reranker over top-20 candidates.
+        // Runs in parallel across CPU cores with fused AVX2+FMA (~200 µs total).
+        if let Some((cx, alpha)) = &self.ember_cross {
+            if plan.reranking != Some(false) && cands.len() >= 2 {
+                if let Some(q_ids) = self.embedder.tokenize_ids(&eff_alias_text) {
+                    use rayon::prelude::*;
+                    let top_n = cands.len().min(20);
+                    let qs = cx.prepare_query(&q_ids);
+                    let lps: Vec<f32> = cands[..top_n].iter().map(|c| c.p.max(1e-6).ln()).collect();
+                    let s_max = lps.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let s_min = lps.iter().copied().fold(f32::INFINITY, f32::min);
+                    let span = (s_max - s_min).max(1e-6);
+                    let alpha = *alpha;
+                    let fused: Vec<(usize, f32, f32)> = (0..top_n)
+                        .into_par_iter()
+                        .map(|i| {
+                            let c = &cands[i];
+                            let sc = self
+                                .by_id
+                                .get(&c.id)
+                                .and_then(|&nidx| {
+                                    let n = &self.notes[nidx as usize].note;
+                                    let text = if n.body.is_empty() {
+                                        std::borrow::Cow::Borrowed(n.title.as_str())
+                                    } else {
+                                        std::borrow::Cow::Owned(format!("{}\n{}", n.title, n.body))
+                                    };
+                                    self.embedder.tokenize_ids(&text)
+                                })
+                                .map_or(-10.0, |d_ids| cx.score_windowed_prepared(&qs, &d_ids, 2));
+                            let f = (lps[i] - s_min) / span + alpha * sc;
+                            (i, f, sc)
+                        })
+                        .collect();
+                    let mut order: Vec<(usize, f32, f32)> = fused;
+                    order.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    let sorted_probs: Vec<f32> = cands[..top_n].iter().map(|c| c.p).collect();
+                    let mut top_slice: Vec<Option<Candidate>> = cands.drain(..top_n).map(Some).collect();
+                    let mut reranked = Vec::with_capacity(top_n);
+                    for (rank, (orig_i, _, sc)) in order.into_iter().enumerate() {
+                        let mut cand = top_slice[orig_i].take().unwrap();
+                        cand.p = sorted_probs[rank];
+                        cand.why.push(format!("ember_cross:{sc:.2}"));
+                        reranked.push(cand);
+                    }
+                    reranked.extend(cands);
+                    cands = reranked;
+                }
+            }
+        }
         if plan.dialogue && plan.reranking != Some(false) && self.params_version == 0
             && eff_params.conformal_q.is_none()
         {

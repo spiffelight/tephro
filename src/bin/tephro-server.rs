@@ -38,6 +38,12 @@ struct Args {
     /// Embedding model directory (defaults to $TEPHRO_MODEL, ./models/potion-base-8M, or OS cache).
     #[arg(long)]
     model: Option<PathBuf>,
+    /// Optional 102 KB pure-Rust Ember-Cross contextual reranker weights (or $TEPHRO_EMBER_CROSS).
+    #[arg(long)]
+    ember_cross: Option<PathBuf>,
+    /// Fusion weight for Ember-Cross reranker logits.
+    #[arg(long, default_value_t = 0.25)]
+    ember_cross_alpha: f32,
     /// Bind address (defaults to 127.0.0.1 for safety).
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
@@ -65,9 +71,17 @@ struct VaultSlot {
 }
 
 impl VaultSlot {
-    fn open(dir: &Path, embedder: Arc<dyn Embedder>, watch: bool) -> Result<Self> {
+    fn open(
+        dir: &Path,
+        embedder: Arc<dyn Embedder>,
+        cross: Option<(Arc<tephro::ember_cross::EmberCross>, f32)>,
+        watch: bool,
+    ) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
         let mut tephro = Tephro::open(dir, Box::new(embedder), Config::default())?;
+        if let Some((cx, alpha)) = cross {
+            tephro.set_ember_cross(cx, alpha);
+        }
         if watch {
             if let Err(e) = tephro.watch() {
                 eprintln!("tephro-server: file watching unavailable on {} ({e:#})", dir.display());
@@ -90,6 +104,7 @@ impl VaultSlot {
 struct TenantPool {
     root: PathBuf,
     embedder: Arc<dyn Embedder>,
+    cross: Option<(Arc<tephro::ember_cross::EmberCross>, f32)>,
     max_open: usize,
     watch: bool,
     inner: Mutex<(HashMap<String, Arc<Mutex<VaultSlot>>>, VecDeque<String>)>,
@@ -129,7 +144,7 @@ impl TenantPool {
             }
         }
         let dir = self.root.join(tenant);
-        let slot = Arc::new(Mutex::new(VaultSlot::open(&dir, Arc::clone(&self.embedder), self.watch)?));
+        let slot = Arc::new(Mutex::new(VaultSlot::open(&dir, Arc::clone(&self.embedder), self.cross.clone(), self.watch)?));
         guard.0.insert(tenant.to_string(), Arc::clone(&slot));
         guard.1.push_back(tenant.to_string());
         Ok(slot)
@@ -326,9 +341,21 @@ fn main() -> Result<()> {
     }
     let model_dir = api::resolve_model_dir(args.model.as_deref());
     let embedder = api::embedder_arc(&model_dir);
+    let cross_path = args
+        .ember_cross
+        .clone()
+        .or_else(|| std::env::var_os("TEPHRO_EMBER_CROSS").map(PathBuf::from));
+    let cross = cross_path
+        .map(|wp| {
+            if !wp.exists() {
+                bail!("ember-cross weights not found: {}", wp.display());
+            }
+            Ok((Arc::new(tephro::ember_cross::EmberCross::load(&wp, &model_dir)), args.ember_cross_alpha))
+        })
+        .transpose()?;
 
     let backend = if let Some(vault) = &args.vault {
-        let slot = VaultSlot::open(vault, embedder, args.watch)?;
+        let slot = VaultSlot::open(vault, embedder, cross, args.watch)?;
         eprintln!("tephro-server: single-vault {:?} on http://{}:{}/v1/", slot.tephro.stats(), args.host, args.port);
         Backend::Single(Arc::new(Mutex::new(slot)))
     } else {
@@ -344,6 +371,7 @@ fn main() -> Result<()> {
         Backend::Multi(TenantPool {
             root,
             embedder,
+            cross,
             max_open: args.max_open.max(1),
             watch: args.watch,
             inner: Mutex::new((HashMap::new(), VecDeque::new())),

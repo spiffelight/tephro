@@ -151,6 +151,7 @@ pub(crate) struct Quant8 {
     scale: Vec<f32>,
     codes: Vec<i8>,
     ivf: Option<IvfQ8>,
+    defer_ivf: bool,
 }
 
 /// Cache-contiguous coarse-to-fine IVF index over int8 codes (`K` spherical centroids).
@@ -305,6 +306,7 @@ pub struct VecIndex {
     rows: usize,
     store: Store,
     int8_threshold: usize,
+    defer_ivf: bool,
     /// Running sum and count of live rows, for `mean` and anisotropic query centering.
     sum: Vec<f64>,
     live: usize,
@@ -499,15 +501,12 @@ impl Quant8 {
             let (_, v, _) = col.select_nth_unstable_by(idx, |a, b| a.total_cmp(b));
             scale[j] = v.max(1e-6);
         }
-        let mut q = Quant8 { mean, scale, codes: Vec::with_capacity(data.len()), ivf: None };
+        let mut q = Quant8 { mean, scale, codes: Vec::with_capacity(data.len()), ivf: None, defer_ivf: false };
         for r in data.chunks_exact(dim) {
             for j in 0..dim {
                 let c = ((r[j] - q.mean[j]) / q.scale[j]).clamp(-1.0, 1.0) * 127.0;
                 q.codes.push(c.round() as i8);
             }
-        }
-        if rows >= 16_384 {
-            q.ivf = Some(IvfQ8::build(&q, dim, rows));
         }
         q
     }
@@ -517,6 +516,9 @@ impl Quant8 {
         for j in 0..v.len() {
             let c = ((v[j] - self.mean[j]) / self.scale[j]).clamp(-1.0, 1.0) * 127.0;
             self.codes.push(c.round() as i8);
+        }
+        if self.defer_ivf {
+            return;
         }
         if let Some(ivf) = &mut self.ivf {
             ivf.push_overflow(row, v, v.len());
@@ -590,7 +592,26 @@ impl VecIndex {
         Self {
             #[cfg(feature = "ivf-pq")]
             ivf: std::sync::OnceLock::new(),
-            dim, rows: 0, store: Store::F32(Vec::new()), int8_threshold, sum: vec![0.0; dim], live: 0 }
+            dim, rows: 0, store: Store::F32(Vec::new()), int8_threshold, defer_ivf: false, sum: vec![0.0; dim], live: 0 }
+    }
+
+    /// Defer IVF construction during bulk loads (`load_notes` / `open`), then call `finalize_ivf` once.
+    pub(crate) fn set_defer_ivf(&mut self, defer: bool) {
+        self.defer_ivf = defer;
+        if let Store::Q8(q) = &mut self.store {
+            q.defer_ivf = defer;
+        }
+    }
+
+    /// Build the cache-contiguous IVF index once after bulk loading completes.
+    pub(crate) fn finalize_ivf(&mut self) {
+        self.defer_ivf = false;
+        if let Store::Q8(q) = &mut self.store {
+            q.defer_ivf = false;
+            if self.rows >= 16_384 {
+                q.ivf = Some(IvfQ8::build(q, self.dim, self.rows));
+            }
+        }
     }
 
     /// Mean of the live rows (zero rows removed by `zero_row` excluded), and how many there are.
@@ -671,7 +692,11 @@ impl VecIndex {
     /// Switch to int8 now (normally automatic at the threshold).
     pub fn quantize(&mut self) {
         if let Store::F32(d) = &self.store {
-            let q = Quant8::build(d, self.dim);
+            let mut q = Quant8::build(d, self.dim);
+            q.defer_ivf = self.defer_ivf;
+            if !self.defer_ivf && self.rows >= 16_384 {
+                q.ivf = Some(IvfQ8::build(&q, self.dim, self.rows));
+            }
             self.store = Store::Q8(q);
         }
     }

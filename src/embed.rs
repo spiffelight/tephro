@@ -42,6 +42,10 @@ pub trait Embedder: Send + Sync {
     fn query_word_vecs(&self, _text: &str, _max_words: usize) -> Option<Vec<(String, Vec<f32>)>> {
         None
     }
+    /// Optional ordered token IDs for neural contextual reranking (`EmberCross`).
+    fn tokenize_ids(&self, _text: &str) -> Option<Vec<u32>> {
+        None
+    }
     /// Sorted, deduplicated content token ids for a note/passage, cached lazily for
     /// microsecond `maxsim_batch` scoring.
     fn passage_tokens(&self, _text: &str) -> Option<Box<[u32]>> {
@@ -94,6 +98,9 @@ impl<T: Embedder + ?Sized> Embedder for Arc<T> {
     }
     fn query_word_vecs(&self, text: &str, max_words: usize) -> Option<Vec<(String, Vec<f32>)>> {
         (**self).query_word_vecs(text, max_words)
+    }
+    fn tokenize_ids(&self, text: &str) -> Option<Vec<u32>> {
+        (**self).tokenize_ids(text)
     }
     fn passage_tokens(&self, text: &str) -> Option<Box<[u32]>> {
         (**self).passage_tokens(text)
@@ -637,6 +644,10 @@ impl Embedder for StaticEmbedder {
             }
         }
         Some(out)
+    }
+
+    fn tokenize_ids(&self, t: &str) -> Option<Vec<u32>> {
+        Some(self.tokenize(t))
     }
 
     fn passage_tokens(&self, t: &str) -> Option<Box<[u32]>> {
