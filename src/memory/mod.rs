@@ -1706,41 +1706,103 @@ impl Tephro {
             })
             .collect();
         cands.sort_by(|a, b| b.p.total_cmp(&a.p));
-        // Optional Stage-2 Ember-Cross contextual late-interaction reranker over top-20 candidates.
-        // Runs in parallel across CPU cores with fused AVX2+FMA (~200 µs total).
+        // Optional Stage-2 Ember-Cross contextual late-interaction reranker.
+        // Reuses cached note_toks (zero heap alloc / zero re-tokenization) and runs in parallel with AVX2+FMA.
         if let Some((cx, alpha)) = &self.ember_cross {
             if plan.reranking != Some(false) && cands.len() >= 2 {
                 if let Some(q_ids) = self.embedder.tokenize_ids(&eff_alias_text) {
                     use rayon::prelude::*;
-                    let top_n = cands.len().min(20);
-                    let qs = cx.prepare_query(&q_ids);
+                    let top_n = cands.len().min(cx.default_top_n());
+                    // Ensure all top_n candidates have cached token IDs (parallel cold-fill if needed).
+                    let missing: Vec<usize> = {
+                        let mut cache = self.note_toks.lock().unwrap();
+                        if cache.len() < self.notes.len() {
+                            cache.resize_with(self.notes.len(), || None);
+                        }
+                        cands[..top_n]
+                            .iter()
+                            .map(|c| c.idx as usize)
+                            .filter(|&ni| cache[ni].is_none())
+                            .collect()
+                    };
+                    if missing.len() >= 8 && rayon::current_num_threads() > 1 {
+                        let built: Vec<(usize, NoteTokens)> = missing
+                            .into_par_iter()
+                            .map(|ni| (ni, self.build_note_tokens(&self.notes[ni].note)))
+                            .collect();
+                        let mut cache = self.note_toks.lock().unwrap();
+                        for (ni, nt) in built {
+                            cache[ni] = Some(nt);
+                        }
+                    } else if !missing.is_empty() {
+                        let mut cache = self.note_toks.lock().unwrap();
+                        for ni in missing {
+                            if cache[ni].is_none() {
+                                cache[ni] = Some(self.build_note_tokens(&self.notes[ni].note));
+                            }
+                        }
+                    }
+
+                    let cache = self.note_toks.lock().unwrap();
+                    let doc_slices: Vec<&[u32]> = cands[..top_n]
+                        .iter()
+                        .map(|c| cache[c.idx as usize].as_ref().map_or(&[][..], |nt| nt.all.as_ref()))
+                        .collect();
+
+                    // Vault-adaptive per-query-token IDF across the top_n shortlist (suppresses stopwords & repeated speakers).
+                    let q_idf_opt = if cx.is_v2() {
+                        let lq = q_ids.len().min(crate::ember_cross::MAX_Q);
+                        let denom = ((top_n as f32) + 2.0).ln();
+                        let mut idfs = Vec::with_capacity(lq);
+                        for &tid in &q_ids[..lq] {
+                            let df = doc_slices.iter().filter(|d| d.contains(&tid)).count() as f32;
+                            let v = (((top_n as f32) + 1.5) / (df + 0.5)).ln() / denom;
+                            idfs.push(v.clamp(0.0, 1.0));
+                        }
+                        Some(idfs)
+                    } else {
+                        None
+                    };
+
+                    let qs = cx.prepare_query_with_idf(&q_ids, q_idf_opt.as_deref());
+                    let raw_scores: Vec<f32> = doc_slices
+                        .par_iter()
+                        .map(|d_ids| cx.score_windowed_prepared(&qs, d_ids, 2))
+                        .collect();
+                    drop(cache);
+
                     let lps: Vec<f32> = cands[..top_n].iter().map(|c| c.p.max(1e-6).ln()).collect();
                     let s_max = lps.iter().copied().fold(f32::NEG_INFINITY, f32::max);
                     let s_min = lps.iter().copied().fold(f32::INFINITY, f32::min);
                     let span = (s_max - s_min).max(1e-6);
                     let alpha = *alpha;
-                    let fused: Vec<(usize, f32, f32)> = (0..top_n)
-                        .into_par_iter()
-                        .map(|i| {
-                            let c = &cands[i];
-                            let sc = self
-                                .by_id
-                                .get(&c.id)
-                                .and_then(|&nidx| {
-                                    let n = &self.notes[nidx as usize].note;
-                                    let text = if n.body.is_empty() {
-                                        std::borrow::Cow::Borrowed(n.title.as_str())
-                                    } else {
-                                        std::borrow::Cow::Owned(format!("{}\n{}", n.title, n.body))
-                                    };
-                                    self.embedder.tokenize_ids(&text)
-                                })
-                                .map_or(-10.0, |d_ids| cx.score_windowed_prepared(&qs, &d_ids, 2));
-                            let f = (lps[i] - s_min) / span + alpha * sc;
-                            (i, f, sc)
-                        })
-                        .collect();
-                    let mut order: Vec<(usize, f32, f32)> = fused;
+
+                    let mut order: Vec<(usize, f32, f32)> = if cx.is_v2() {
+                        // Scale-invariant z-score fusion for top-96 depth!
+                        let n_f = top_n as f32;
+                        let lp_mean = lps.iter().sum::<f32>() / n_f;
+                        let lp_std = (lps.iter().map(|x| (x - lp_mean).powi(2)).sum::<f32>() / n_f)
+                            .sqrt()
+                            .max(1e-6);
+                        let sc_mean = raw_scores.iter().sum::<f32>() / n_f;
+                        let sc_std = (raw_scores.iter().map(|x| (x - sc_mean).powi(2)).sum::<f32>() / n_f)
+                            .sqrt()
+                            .max(1e-6);
+                        (0..top_n)
+                            .map(|i| {
+                                let z_lp = (lps[i] - lp_mean) / lp_std;
+                                let z_sc = (raw_scores[i] - sc_mean) / sc_std;
+                                (i, z_lp + alpha * z_sc, raw_scores[i])
+                            })
+                            .collect()
+                    } else {
+                        (0..top_n)
+                            .map(|i| {
+                                let sc = raw_scores[i];
+                                (i, (lps[i] - s_min) / span + alpha * sc, sc)
+                            })
+                            .collect()
+                    };
                     order.sort_by(|a, b| b.1.total_cmp(&a.1));
                     let sorted_probs: Vec<f32> = cands[..top_n].iter().map(|c| c.p).collect();
                     let mut top_slice: Vec<Option<Candidate>> = cands.drain(..top_n).map(Some).collect();

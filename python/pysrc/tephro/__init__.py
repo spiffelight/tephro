@@ -1921,6 +1921,8 @@ class Memory:
         config: Optional[dict[str, Any]] = None,
         profile: Optional[str] = None,
         features: Optional[dict] = None,
+        ember_cross: Optional[Union[str, Path]] = None,
+        ember_cross_alpha: float = 0.25,
     ):
         if profile is not None or features is not None:
             config = dict(config or {})
@@ -1938,6 +1940,8 @@ class Memory:
             obsidian,
             tephro_folder,
             json.dumps(config) if config is not None else None,
+            str(ember_cross) if ember_cross is not None else None,
+            float(ember_cross_alpha),
         )
         self.vault: Optional[Path] = None if is_mem else Path(vault)
         self.user_name, self.assistant_name = user_name, assistant_name
