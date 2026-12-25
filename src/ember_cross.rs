@@ -2,10 +2,11 @@
 
 use std::cell::RefCell;
 use std::path::Path;
+use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use crate::embed::read_safetensors_q8;
+use crate::embed::{read_safetensors_q8, QuantizedVocab};
 
 pub const D_IN: usize = 256;
 pub const D_HID: usize = 64;
@@ -67,12 +68,8 @@ pub struct EmberCross {
     version: CrossVersion,
     n_feats: usize,
     mlp_hid: usize,
-    /// Streaming INT8 quantized vocab table (vocab * 256 = 7.56 MiB, 4x smaller than f32).
-    emb_q8: Vec<i8>,
-    /// Per-row raw scale: emb_q8[r] * raw_sc[r] ≈ raw embedding.
-    raw_sc: Vec<f32>,
-    /// Per-row unit scale: emb_q8[r] * unit_sc[r] ≈ L2-normalized embedding.
-    unit_sc: Vec<f32>,
+    /// Shared INT8 quantized vocab table (zero RAM duplication when shared with StaticEmbedder!).
+    qvocab: Arc<QuantizedVocab>,
     /// Pre-projected INT8 table (vocab * 64 = 1.89 MiB, L2-cache friendly).
     proj_q8: Vec<i8>,
     proj_sc: Vec<f32>,
@@ -437,10 +434,22 @@ impl EmberCross {
     }
 
     pub fn load(weights_path: &Path, model_dir: &Path) -> Self {
-        // Streaming INT8 read: zero 30 MiB f32 read spike, 7x less RAM than f32 table + unit_table + proj_table!
-        let (emb_q8, raw_sc, unit_sc, vocab, dim) =
-            read_safetensors_q8(&model_dir.join("model.safetensors"), "embeddings").unwrap();
-        assert_eq!(dim, D_IN);
+        Self::load_with_vocab(weights_path, model_dir, None)
+    }
+
+    pub fn load_with_vocab(
+        weights_path: &Path,
+        model_dir: &Path,
+        shared_vocab: Option<Arc<QuantizedVocab>>,
+    ) -> Self {
+        // Reuse StaticEmbedder's INT8 vocab table when available (adds only ~2.1 MiB RAM total!).
+        let qvocab = shared_vocab.unwrap_or_else(|| {
+            let (emb_q8, raw_sc, unit_sc, rows, dim) =
+                read_safetensors_q8(&model_dir.join("model.safetensors"), "embeddings").unwrap();
+            Arc::new(QuantizedVocab { emb_q8, raw_sc, unit_sc, rows, dim })
+        });
+        let vocab = qvocab.rows;
+        assert_eq!(qvocab.dim, D_IN);
 
         let raw = std::fs::read(weights_path).unwrap();
         assert!(raw.len() >= 24, "ember-cross weights file too short");
@@ -519,8 +528,8 @@ impl EmberCross {
             .zip(proj_sc.par_iter_mut())
             .enumerate()
             .for_each(|(i, (pq, psc))| {
-                let rq = &emb_q8[i * D_IN..(i + 1) * D_IN];
-                let rs = raw_sc[i];
+                let rq = &qvocab.emb_q8[i * D_IN..(i + 1) * D_IN];
+                let rs = qvocab.raw_sc[i];
                 let mut rf = [0.0f32; D_IN];
                 for k in 0..D_IN {
                     rf[k] = rq[k] as f32 * rs;
@@ -552,9 +561,7 @@ impl EmberCross {
             version,
             n_feats,
             mlp_hid,
-            emb_q8,
-            raw_sc,
-            unit_sc,
+            qvocab,
             proj_q8,
             proj_sc,
             vocab,
@@ -759,9 +766,9 @@ impl EmberCross {
 
         for (i, &id) in q_ids.iter().enumerate() {
             let r = (id as usize).min(vmax);
-            let rq = &self.emb_q8[r * D_IN..(r + 1) * D_IN];
-            let rs = self.raw_sc[r];
-            let us = self.unit_sc[r];
+            let rq = &self.qvocab.emb_q8[r * D_IN..(r + 1) * D_IN];
+            let rs = self.qvocab.raw_sc[r];
+            let us = self.qvocab.unit_sc[r];
             let mut u = [0.0f32; D_IN];
             let mut max_abs = 0.0f32;
             for k in 0..D_IN {
@@ -827,8 +834,8 @@ impl EmberCross {
         let mut d_sum = [0.0f32; D_IN];
         for &id in d_ids {
             let r = (id as usize).min(vmax);
-            let rq = &self.emb_q8[r * D_IN..(r + 1) * D_IN];
-            let rs = self.raw_sc[r];
+            let rq = &self.qvocab.emb_q8[r * D_IN..(r + 1) * D_IN];
+            let rs = self.qvocab.raw_sc[r];
             for k in 0..D_IN {
                 d_sum[k] += rq[k] as f32 * rs;
             }
@@ -842,8 +849,8 @@ impl EmberCross {
             let mut best = f32::NEG_INFINITY;
             for &id in d_ids {
                 let r = (id as usize).min(vmax);
-                let rq = &self.emb_q8[r * D_IN..(r + 1) * D_IN];
-                let us = self.unit_sc[r];
+                let rq = &self.qvocab.emb_q8[r * D_IN..(r + 1) * D_IN];
+                let us = self.qvocab.unit_sc[r];
                 let mut dot = 0.0f32;
                 for k in 0..D_IN {
                     dot += qu[k] * (rq[k] as f32);
@@ -883,9 +890,9 @@ impl EmberCross {
             let raw_cos = if self.has_avx2_fma {
                 unsafe {
                     raw_scores_q8_avx2(
-                        &self.emb_q8,
-                        &self.raw_sc,
-                        &self.unit_sc,
+                        &self.qvocab.emb_q8,
+                        &self.qvocab.raw_sc,
+                        &self.qvocab.unit_sc,
                         self.vocab,
                         &qs.q_pool_u,
                         &qs.q_raw_q16,
@@ -1280,9 +1287,7 @@ mod tests {
             version,
             n_feats,
             mlp_hid,
-            emb_q8,
-            raw_sc,
-            unit_sc,
+            qvocab: Arc::new(QuantizedVocab { emb_q8, raw_sc, unit_sc, rows: vocab, dim: D_IN }),
             proj_q8,
             proj_sc,
             vocab,

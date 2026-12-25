@@ -16,6 +16,8 @@ pub mod index;
 pub mod memory;
 pub mod note;
 pub mod obsidian;
+pub mod prism;
+pub mod reader;
 pub mod reclog;
 pub mod search;
 pub mod store;
@@ -29,6 +31,8 @@ pub use memory::{
     QueryOpts, Recall, RecallItem, RefitReport, Relation, Remembered, Role, Similar, Stats, Status, SyncReport, Turn,
 };
 pub use note::{Note, NoteLifecycle, NoteType, Slot, Source, TimeSpan};
+pub use prism::{Prism, PrismSession, PrismTurn};
+pub use reader::{plan_question, ConversationReader, DialogueRow, PreparedContext, QueryPlan};
 
 #[cfg(test)]
 mod send_sync_check {

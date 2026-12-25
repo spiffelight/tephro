@@ -350,7 +350,10 @@ fn main() -> Result<()> {
             if !wp.exists() {
                 bail!("ember-cross weights not found: {}", wp.display());
             }
-            Ok((Arc::new(tephro::ember_cross::EmberCross::load(&wp, &model_dir)), args.ember_cross_alpha))
+            Ok((
+                Arc::new(tephro::ember_cross::EmberCross::load_with_vocab(&wp, &model_dir, embedder.quantized_vocab())),
+                args.ember_cross_alpha,
+            ))
         })
         .transpose()?;
 

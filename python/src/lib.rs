@@ -20,7 +20,11 @@ fn shared_embedder(model: &PathBuf) -> Box<dyn Embedder> {
     Box::new(arc)
 }
 
-fn shared_ember_cross(weights: &PathBuf, model: &PathBuf) -> Result<Arc<tephro::ember_cross::EmberCross>, String> {
+fn shared_ember_cross(
+    weights: &PathBuf,
+    model: &PathBuf,
+    vocab: Option<Arc<tephro::embed::QuantizedVocab>>,
+) -> Result<Arc<tephro::ember_cross::EmberCross>, String> {
     if !weights.exists() {
         return Err(format!("ember-cross weights not found: {}", weights.display()));
     }
@@ -31,7 +35,7 @@ fn shared_ember_cross(weights: &PathBuf, model: &PathBuf) -> Result<Arc<tephro::
     let mut guard = map.lock().unwrap();
     let arc = guard
         .entry((wk, mk))
-        .or_insert_with(|| Arc::new(tephro::ember_cross::EmberCross::load(weights, model)))
+        .or_insert_with(|| Arc::new(tephro::ember_cross::EmberCross::load_with_vocab(weights, model, vocab)))
         .clone();
     Ok(arc)
 }
@@ -81,6 +85,7 @@ impl Core {
                     cfg.apply_json(&val).map_err(|e| format!("{e:#}"))?;
                 }
                 let emb = shared_embedder(&model);
+                let qvocab = emb.quantized_vocab();
                 let mut mem = match vault {
                     Some(v) if v.as_os_str() != ":memory:" => {
                         std::fs::create_dir_all(&v).map_err(|e| e.to_string())?;
@@ -94,7 +99,7 @@ impl Core {
                 };
                 let cross_path = ember_cross.or_else(|| std::env::var_os("TEPHRO_EMBER_CROSS").map(PathBuf::from));
                 if let Some(wp) = cross_path {
-                    let cx = shared_ember_cross(&wp, &model)?;
+                    let cx = shared_ember_cross(&wp, &model, qvocab)?;
                     mem.set_ember_cross(cx, ember_cross_alpha);
                 }
                 Ok(mem)

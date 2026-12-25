@@ -6,6 +6,16 @@ use anyhow::{bail, Context, Result};
 
 use crate::text;
 
+/// Shared INT8 quantized static embedding vocabulary (`7.56 MiB` for 30k×256)
+/// so `StaticEmbedder` and `EmberCross` share one table in RAM with zero duplication.
+pub struct QuantizedVocab {
+    pub emb_q8: Vec<i8>,
+    pub raw_sc: Vec<f32>,
+    pub unit_sc: Vec<f32>,
+    pub rows: usize,
+    pub dim: usize,
+}
+
 /// Turns text into an L2-normalized vector. Implementations must be cheap enough to call
 /// on every turn: no neural network runs at query time on the default path.
 pub trait Embedder: Send + Sync {
@@ -45,6 +55,10 @@ pub trait Embedder: Send + Sync {
     /// Optional per-word L2-normalized vectors for fine-grained token-level MaxSim
     /// reranking ("Static ColBERT") over the shortlist, at microsecond cost.
     fn query_word_vecs(&self, _text: &str, _max_words: usize) -> Option<Vec<(String, Vec<f32>)>> {
+        None
+    }
+    /// Optional shared INT8 quantized vocabulary table (reused by `EmberCross` for zero RAM duplication).
+    fn quantized_vocab(&self) -> Option<Arc<QuantizedVocab>> {
         None
     }
     /// Optional ordered token IDs for neural contextual reranking (`EmberCross`).
@@ -106,6 +120,9 @@ impl<T: Embedder + ?Sized> Embedder for Arc<T> {
     }
     fn query_word_vecs(&self, text: &str, max_words: usize) -> Option<Vec<(String, Vec<f32>)>> {
         (**self).query_word_vecs(text, max_words)
+    }
+    fn quantized_vocab(&self) -> Option<Arc<QuantizedVocab>> {
+        (**self).quantized_vocab()
     }
     fn tokenize_ids(&self, text: &str) -> Option<Vec<u32>> {
         (**self).tokenize_ids(text)
@@ -460,9 +477,7 @@ struct MaxSimScratch {
 /// peak RAM by >30 MiB), then L2 normalize.
 pub struct StaticEmbedder {
     tok: StaticTokenizer,
-    emb_q8: Vec<i8>,
-    row_raw_scale: Vec<f32>,
-    row_qscale: Vec<f32>,
+    vocab: Arc<QuantizedVocab>,
     rows: usize,
     dim: usize,
     max_tokens: usize,
@@ -484,9 +499,13 @@ impl StaticEmbedder {
             .unwrap_or_else(|| "model2vec".into());
         Ok(Self {
             tok,
-            emb_q8,
-            row_raw_scale,
-            row_qscale,
+            vocab: Arc::new(QuantizedVocab {
+                emb_q8,
+                raw_sc: row_raw_scale,
+                unit_sc: row_qscale,
+                rows,
+                dim,
+            }),
             rows,
             dim,
             max_tokens: 512,
@@ -502,11 +521,11 @@ impl StaticEmbedder {
     #[inline]
     fn add_row_scaled(&self, id: u32, weight: f32, dst: &mut [f32]) {
         let r = id as usize;
-        let scale = self.row_raw_scale[r] * weight;
+        let scale = self.vocab.raw_sc[r] * weight;
         if scale == 0.0 {
             return;
         }
-        let row = &self.emb_q8[r * self.dim..(r + 1) * self.dim];
+        let row = &self.vocab.emb_q8[r * self.dim..(r + 1) * self.dim];
         for (a, &q) in dst.iter_mut().zip(row) {
             *a += (q as f32) * scale;
         }
@@ -782,6 +801,10 @@ impl Embedder for StaticEmbedder {
         Some(out)
     }
 
+    fn quantized_vocab(&self) -> Option<Arc<QuantizedVocab>> {
+        Some(Arc::clone(&self.vocab))
+    }
+
     fn tokenize_ids(&self, t: &str) -> Option<Vec<u32>> {
         Some(self.tokenize(t))
     }
@@ -883,9 +906,9 @@ impl Embedder for StaticEmbedder {
                     let base = slot * MAXSIM_Q;
                     if sc.seen_gen[slot] != gen {
                         sc.seen_gen[slot] = gen;
-                        let r_scale = self.row_qscale[slot];
+                        let r_scale = self.vocab.unit_sc[slot];
                         if r_scale > 0.0 {
-                            let row = &self.emb_q8[slot * dim..(slot + 1) * dim];
+                            let row = &self.vocab.emb_q8[slot * dim..(slot + 1) * dim];
                             #[cfg(target_arch = "x86_64")]
                             if has_avx2 {
                                 let mut qi = 0usize;

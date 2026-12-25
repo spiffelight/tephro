@@ -27,7 +27,7 @@ Measured on a local desktop CPU with zero-config `7.32 MiB` native `INT8` `ember
 | Scale / Operation | Hybrid | Hybrid + Core `EmberCross` | Notes |
 |---|---:|---:|---|
 | **LoCoMo-10 (1,536 Qs, default 12 KB)** | **0.574 ms** p50 / **0.726 ms** p95 | — | Faster than old v0.2 Stock (`0.630 ms`), **`~22 MiB` peak RAM** |
-| **LongMemEval-S (all 500 histories)** | **2.045 ms** p50 / **2.830 ms** p95 | — | **8.5× faster** than v0.2 (`17.37 ms`) |
+| **LongMemEval-S (all 500 histories)** | **2.465 ms** p50 / **3.760 ms** p95 | — | **`95.6%` Any / `86.4%` All** (`+5.2 pp` complete via query-centered excerpt capping), **7× faster** than v0.2 |
 | **10,000 notes** (p50 search) | **0.472 ms** (`965 ms` build) | **0.696 ms** (`75%` top-1) | `7.32 MiB` `ember-v4-q8` stays hot in L3 cache |
 | **100,000 notes** (p50 search) | **0.94 ms** | **1.22 ms** (`37%` top-1) | Sub-millisecond at 100k, `52 µs` slot write |
 | **1,000,000 notes** (p50 / p95) | **2.77 ms** / 3.19 ms | **2.97 ms** / 3.39 ms | `256 MB` int8 vectors, `85 µs` slot write |
@@ -52,7 +52,8 @@ Measured on a local desktop CPU with zero-config `7.32 MiB` native `INT8` `ember
 | LoCoMo-10 (120 balanced, 30/cat) | `ember-v4-q8` (7.32 MiB, 12 KB) | `2,186` | `0.630 ms` | **`58.33%`** (70/120, `+1.66 pp`) |
 | LoCoMo-10 (120 balanced, 30/cat) | `ember-v4-q8 + Cross v2` (opt-in, 12 KB) | `2,204` | `1.164 ms` | **`60.00%`** (72/120, `+3.33 pp`) |
 | LongMemEval-S (100 stratified) | `potion-base-8M` (30.2 MiB) | `2,807` | `2.253 ms` | `45.0%` (45/100) |
-| LongMemEval-S (100 stratified) | `ember-v4-q8` (7.32 MiB) | `2,802` | **`2.244 ms`** | **`49.0%`** (49/100, `+4.00 pp`) |
+| LongMemEval-S (100 stratified) | `ember-v4-q8` (7.32 MiB, dated + capped) | `2,908` | `2.785 ms` | **`58.0%`** (58/100, `+13.0 pp`) |
+| LongMemEval-S (100 stratified) | `ember-v4-q8 + Cross v2` (opt-in, `+5.5 MiB` RAM) | `2,911` | `4.720 ms` | **`60.0%`** (60/100, `+15.0 pp`) |
 
 ## Memory search compared
 
@@ -116,7 +117,7 @@ print(store.context("Where did I live?", as_of="2025-02-01"))
 
 On first run (unless `--model`, `$TEPHRO_MODEL`, or `TEPHRO_OFFLINE=1` is set), Tephro automatically downloads the **`7.32 MiB` native `INT8` `ember-v4-q8`** model (~22 MiB peak RAM, with automatic fallback to `minishlab/potion-base-8M`).
 
-For optional Stage-2 contextual reranking (`104 KB` pure-Rust AVX2+FMA, `+12.2 MiB` RAM via INT8 streaming), download `ember-cross-v2.bin` (or `ember-cross.bin`) from GitHub Releases and pass it to any entry point:
+For optional Stage-2 contextual reranking (`104 KB` pure-Rust AVX2+FMA, only `+5.5 MiB` RAM via shared INT8 vocab), download `ember-cross-v2.bin` (or `ember-cross.bin`) from GitHub Releases and pass it to any entry point:
 
 ```bash
 # CLI
