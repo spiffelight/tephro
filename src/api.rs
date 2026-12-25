@@ -599,6 +599,12 @@ fn context(m: &mut Tephro, a: &Value, plan: &Plan) -> Result<Value> {
             anyhow::ensure!(a[key].is_null(), "unsupported evidence context filter {key}");
         }
         let mut opts = resolve_opts(a, plan.retrieval);
+        opts.retrieval.skip_why = !a["trace"].as_bool().unwrap_or(false) && !plan.learned_rank;
+        let max_bytes = a["max_bytes"].as_u64().map(|v| (v as usize).clamp(1_024, 128_000));
+        if let Some(mb) = max_bytes.filter(|&b| b > 12_000) {
+            let deep_cands = (mb / 120).clamp(128, 256);
+            opts.retrieval.candidates = Some(opts.retrieval.candidates.map_or(deep_cands, |c| c.max(deep_cands)));
+        }
         opts.conv = Some(conv.to_owned());
         opts.exclude = strs(&a["exclude"]);
         let temporal = plan.retrieval.temporal_reasoning != Some(false);
@@ -623,11 +629,15 @@ fn context(m: &mut Tephro, a: &Value, plan: &Plan) -> Result<Value> {
         }) { 36 } else { 20 };
         let mut ex = m.explain_resolve(&input, &opts);
         let mut top = ex.candidates.iter().filter(|c| !c.in_context);
-        let close = matches!((top.next(), top.next()), (Some(a), Some(b)) if b.p >= a.p * 0.65);
-        let expanded = (plan.expand_evidence || (plan.expand_uncertain && close))
+        let close = matches!((top.next(), top.next()), (Some(a), Some(b)) if b.p >= a.p * 0.45 || a.p < 0.35);
+        let expanded = (plan.expand_evidence || (plan.expand_uncertain && close) || max_bytes.is_some_and(|b| b > 12_000))
             && plan.evidence && !plan.learned_rank
             && plan.retrieval.reranking != Some(false);
-        let ceiling = if expanded { 96 } else { 50 };
+        let ceiling: u64 = if expanded {
+            max_bytes.map_or(96, |b| ((b as u64) / 120).clamp(96, 256))
+        } else {
+            50
+        };
         let limit = a["chunks"].as_u64().unwrap_or(if expanded { ceiling } else { default_size }).min(ceiling) as usize;
         let scores = if plan.learned_rank {
             Some(m.learned_context(&mut ex.candidates, input.last().map_or("", |t| t.text.as_str()), plan.sufficiency)?)
@@ -657,7 +667,7 @@ fn context(m: &mut Tephro, a: &Value, plan: &Plan) -> Result<Value> {
             discourse: plan.discourse && speaker.is_some(),
             associative: plan.associative,
             limit, breadth: if plan.evidence { breadth } else { limit },
-            speaker, compact: plan.compact_evidence, window,
+            speaker, compact: plan.compact_evidence, max_bytes, window,
             source_dates: temporal && a["source_dates"] == true,
         };
         let (block, ids, bridges, semantic_added) = m.evidence_block(&ex.candidates, &opts, selection);

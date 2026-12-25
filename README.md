@@ -20,17 +20,28 @@ as git tags (`v0.2.0-baseline`, `archive/cortex-v6.1`,
 | **History & event index** | `Synapse`, `EvidenceSelector`, `DialogueTurn` | Structured subject/relation timeline tracking across changing facts (formerly *Synapse*). |
 | **Bounded memory** | `Prism` | Fixed-byte compressed, self-contained conversation snapshot with date/count grounding (formerly *Prism*). |
 
-## Performance (Turbo v6.1, CPU-only)
+## Performance (v0.3.1 — Turbo v6.2, CPU-only)
 
-Measured on a local desktop CPU with Ember v4 (`StaticEmbedder`, 256-dim int8) and optional full top-20 `EmberCross`:
+Measured on a local desktop CPU with streaming `INT8` `StaticEmbedder` (`7.32 MiB` native `I8` model or streamed `F32`/`F16`), 4-way AVX2 MaxSim, and optional core `EmberCross`:
 
-| Scale / Operation | Hybrid (Ember v4) | Hybrid + Core `EmberCross` | Notes |
+| Scale / Operation | Hybrid | Hybrid + Core `EmberCross` | Notes |
 |---|---:|---:|---|
-| **10,000 notes** (p50 search) | **0.50 ms** | **0.72 ms** (`78%` top-1) | Parallel `rayon::join(vec, bm25)` |
-| **100,000 notes** (p50 search) | **0.94 ms** | **1.20 ms** | Sub-millisecond at 100k |
+| **LoCoMo-10 (1,536 Qs, default 12 KB)** | **0.574 ms** p50 / **0.726 ms** p95 | — | Faster than old v0.2 Stock (`0.630 ms`), **`~22 MiB` peak RAM** |
+| **LongMemEval-S (all 500 histories)** | **2.045 ms** p50 / **2.830 ms** p95 | — | **8.5× faster** than v0.2 (`17.37 ms`) |
+| **10,000 notes** (p50 search) | **0.472 ms** (`965 ms` build) | **0.696 ms** (`75%` top-1) | `7.32 MiB` `ember-v4-q8` stays hot in L3 cache |
+| **100,000 notes** (p50 search) | **0.94 ms** | **1.22 ms** (`37%` top-1) | Sub-millisecond at 100k, `52 µs` slot write |
 | **1,000,000 notes** (p50 / p95) | **2.77 ms** / 3.19 ms | **2.97 ms** / 3.39 ms | `256 MB` int8 vectors, `85 µs` slot write |
 | **25,000-note vault cold open** | **7.24 s** (down from 80.6 s) | — | **11.1× faster** via parallel reads + batched `RecordLog` |
-| **25,000-note warm open** | **0.80 s** | — | Checkpoint `297 ms`, single-note forget `3.8 ms` |
+
+### Budget Pareto Frontier on LoCoMo-10 (1,536 Qs, CPU-only, 0 LLM at ingest)
+
+| Tephro v0.3.1 Mode | Tokens | Search p50 / p95 | Evidence Any / All ↑ | Matched Competitor #1 |
+|---|---:|---:|---:|---|
+| `ConversationReader.prepare_compact()` | **1,499** | **0.574 / 0.726 ms** | **92.64% / 81.25%** | Beats **Maasv** (`1,551` tok, `91.47% / 79.56%`, `237 ms`) |
+| `cortex_context` (default `12 KB`) | ~2,814 *(reader: 1,851–2,001)* | **0.574 / 0.726 ms** | **97.85% / 89.45%** | `~22 MiB` peak RAM, `0.93 MiB` vault, `7.32 MiB` I8 model |
+| `cortex_context(max_bytes=16000)` | ~3,991 | **0.634 / 0.819 ms** | **98.31% / 91.60%** | Beats **Counterparts** (`3,868` tok, `98.11% / 91.47%ˢ`, `211 ms`) |
+| `cortex_context(max_bytes=32000)` | **~7,987** | **0.858 / 1.037 ms** | **99.61% / 95.70%** | Beats **AI-Memory-Book** (`11,060` tok, `98.24% / 94.14%`, `103 ms`, `43.7 MiB` RAM) |
+| `cortex_context(max_bytes=44000)` | ~10,525 | **0.924 / 1.122 ms** | **99.74% / 96.68%** | `1,532 / 1,536` any · `1,485 / 1,536` complete |
 
 ## Memory search compared
 

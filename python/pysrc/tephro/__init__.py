@@ -479,6 +479,37 @@ class ConversationReader:
         prompt = _reasoning_prompt(question, "\n".join(lines), True, allow_guess and bool(ids))
         return ids, system, prompt
 
+    def prepare_compact(self, question, ranked, *, max_tokens=1450):
+        """Pack top-ranked verbatim messages chronologically within a tight token budget.
+
+        Targets low-token deployments (below 1,500 tokens) while keeping every
+        included message verbatim and chronologically ordered.
+        """
+        if type(max_tokens) is not int or max_tokens < 128:
+            raise ValueError("max_tokens must be an integer >= 128")
+        char_budget = max(256, max_tokens * 4 - len(question) - 420)
+        selected = []
+        seen = set()
+        used = 0
+        for key in ranked:
+            if key not in self._rows or key in seen:
+                continue
+            _, stamp, speaker, text = self._rows[key]
+            line_len = len(stamp) + len(speaker) + len(text) + 6
+            if selected and used + line_len > char_budget:
+                continue
+            seen.add(key)
+            selected.append(key)
+            used += line_len
+            if len(selected) >= 32:
+                break
+        ids = sorted(selected, key=lambda k: self._rows[k][0])
+        excerpts = "\n".join(
+            f"[{self._rows[k][1]}] {self._rows[k][2]}: {self._rows[k][3]}" for k in ids
+        )
+        system, user = reader_prompt(question, excerpts, wide=False)
+        return ids, system, user
+
     def prepare_adaptive(self, question, ranked):
         """Route a single fact to an attribution check, otherwise use prepare.
 
@@ -1935,6 +1966,7 @@ class Memory:
     def cortex_context(
         self, conv: str, messages: Iterable[Any], *, as_of: Optional[str] = None,
         context_since: Optional[str] = None, chunks: Optional[int] = None,
+        max_bytes: Optional[int] = None,
         trace: bool = False, features: Optional[dict] = None,
     ) -> Context:
         """Plan and search a marked dialogue archive. Supply original UTC creation times on import."""
@@ -1959,7 +1991,7 @@ class Memory:
                         **(features or {})}
         ctx = self.context(
             conv, turns, profile=plan.profile, context_since=context_since,
-            as_of=as_of, chunks=chunks, trace=trace, features=features,
+            as_of=as_of, chunks=chunks, max_bytes=max_bytes, trace=trace, features=features,
             date_window=plan.date_window,
             source_dates=plan.date_window is not None or plan.answer_type in ("date", "duration"),
         )
@@ -1986,6 +2018,7 @@ class Memory:
         *,
         date_window: Optional[tuple[str, str]] = None,
         source_dates: bool = False,
+        max_bytes: Optional[int] = None,
     ) -> Context:
         """Search memory for the latest user message (with the turns before it as context).
         Returns a `Context` whose `.block` goes in the system prompt for this turn.
@@ -2006,6 +2039,7 @@ class Memory:
             context_since=context_since,
             facts=facts,
             chunks=chunks,
+            max_bytes=max_bytes,
             date_window=date_window,
             source_dates=source_dates,
             neighbours=neighbours,

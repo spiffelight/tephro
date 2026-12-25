@@ -365,6 +365,8 @@ pub struct Retrieval {
     pub temporal_reasoning: Option<bool>,
     pub depth: Option<usize>,
     pub candidates: Option<usize>,
+    /// Skip formatting diagnostic `Candidate.why` strings when callers do not inspect them.
+    pub skip_why: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -397,6 +399,8 @@ pub struct Candidate {
     pub best_row: u32,
     pub why: Vec<String>,
     pub in_context: bool,
+    #[serde(skip)]
+    pub(crate) idx: u32,
 }
 
 #[derive(Clone, Debug, Serialize)]

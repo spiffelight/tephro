@@ -360,6 +360,18 @@ impl Bm25 {
         if short == u16::MAX { self.doc_len[row] as f32 } else { short as f32 }
     }
 
+    /// Resolve a term's internal posting ID once to avoid repeated HashMap lookups.
+    #[inline]
+    pub fn term_id(&self, term: &str) -> Option<usize> {
+        self.terms.get(term).map(|&t| t as usize)
+    }
+
+    /// Whether `row` contains pre-resolved posting ID `tid`.
+    #[inline]
+    pub fn contains_tid(&self, tid: usize, row: u32) -> bool {
+        self.postings[tid].binary_search_by_key(&row, |p| p.0).is_ok()
+    }
+
     /// Whether `row` contains exact `term` (postings are sorted by row, so this is a binary search).
     pub fn contains(&self, term: &str, row: u32) -> bool {
         self.terms.get(term).is_some_and(|&t| self.postings[t as usize].binary_search_by_key(&row, |p| p.0).is_ok())

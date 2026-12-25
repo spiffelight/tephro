@@ -1636,3 +1636,27 @@ def test_reasoning_reader_bounded_complete_messages():
             reader.prepare_reasoning("Who?", [], limit=bad)
     with pytest.raises(TypeError):
         reader.prepare_reasoning("Who?", [], allow_guess="false")
+
+
+def test_prepare_compact_and_max_bytes(mem):
+    from datetime import date, timedelta
+    from tephro import ConversationReader
+    base = date(2024, 1, 1)
+    rows = [(f"m{i}", (base + timedelta(days=i)).isoformat(), "Pat", f"Message {i}: " + ("detail " * 35)) for i in range(40)]
+    reader = ConversationReader(rows)
+    ids, sys_p, usr_p = reader.prepare_compact("What did Pat mention?", [r[0] for r in rows], max_tokens=1400)
+    assert 1 <= len(ids) < 32
+    assert (len(sys_p) + len(usr_p)) // 4 <= 1500
+    assert ids == sorted(ids, key=lambda k: int(k[1:]))
+    with pytest.raises(ValueError):
+        reader.prepare_compact("Who?", [], max_tokens=64)
+
+    for i in range(80):
+        mem.remember("Sam", f"Note {i} about hiking and camping in trail {i} " + ("details " * 25),
+                     about_turn=f"dialogue/s{i}/1", slot=dict(subject="t", attribute=str(i), value="v"))
+    default_ctx = mem.cortex_context("c1", [("user", "Where did Sam go hiking?")], features=dict(dialogue_usage=0))
+    deep_ctx = mem.cortex_context("c2", [("user", "Where did Sam go hiking?")], max_bytes=24000, features=dict(dialogue_usage=0))
+    assert len(default_ctx.block.encode()) <= 12000
+    assert len(deep_ctx.block.encode()) <= 24000
+    assert len(deep_ctx.excerpts) > len(default_ctx.excerpts)
+

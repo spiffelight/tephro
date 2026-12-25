@@ -6,6 +6,7 @@ mod types;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -54,6 +55,7 @@ pub(crate) struct EvidenceSelection<'a> {
     pub breadth: usize,
     pub speaker: Option<&'a str>,
     pub compact: bool,
+    pub max_bytes: Option<usize>,
     pub window: Option<(chrono::NaiveDate, chrono::NaiveDate)>,
     pub source_dates: bool,
 }
@@ -158,8 +160,8 @@ struct Agg {
 }
 
 pub(super) struct NoteTokens {
-    pub all: Box<[u32]>,
-    pub by_speaker: Box<[(Box<str>, Box<[u32]>)]>,
+    pub all: Arc<[u32]>,
+    pub by_speaker: Box<[(Box<str>, Arc<[u32]>)]>,
 }
 
 const MAXSIM_STOP: &[&str] = &[
@@ -824,7 +826,7 @@ impl Tephro {
 
     fn build_note_tokens(&self, n: &Note) -> NoteTokens {
         let full = format!("{}\n{}", n.title, n.body);
-        let all = self.embedder.passage_tokens(&full).unwrap_or_default();
+        let all: Arc<[u32]> = Arc::from(self.embedder.passage_tokens(&full).unwrap_or_default());
         let mut spk_texts: Vec<(String, String)> = Vec::new();
         if n.source == Source::Transcript {
             for para in n.body.split("\n\n") {
@@ -853,11 +855,26 @@ impl Tephro {
                 }
             }
         }
-        let by_speaker = spk_texts
-            .into_iter()
-            .map(|(k, txt)| (k.into_boxed_str(), self.embedder.passage_tokens(&txt).unwrap_or_default()))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
+        let by_speaker = if spk_texts.is_empty() && Self::dialogue_position(n).is_some() {
+            let sw = text::words(&n.title);
+            if (1..=3).contains(&sw.len()) {
+                // Single-turn dialogue note: share `Arc<[u32]>` directly (zero alloc & single-pass MaxSim!).
+                vec![(sw[0].clone().into_boxed_str(), Arc::clone(&all))].into_boxed_slice()
+            } else {
+                Box::new([])
+            }
+        } else {
+            spk_texts
+                .into_iter()
+                .map(|(k, txt)| {
+                    (
+                        k.into_boxed_str(),
+                        Arc::from(self.embedder.passage_tokens(&txt).unwrap_or_default()),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        };
         NoteTokens { all, by_speaker }
     }
 
@@ -1351,32 +1368,58 @@ impl Tephro {
 
         // Static ColBERT token-level MaxSim reranking (+ optional speaker-scoped utterance
         // attribution when a single speaker is named) over the candidate shortlist.
-        if let Some(q_full) = &q_maxsim {
-            let qw: Vec<(f32, Vec<f32>)> = q_full.iter().map(|(_, w, v)| (*w, v.clone())).collect();
+        if let Some(q_full) = q_maxsim {
+            let mut q_words_str: Vec<String> = Vec::with_capacity(q_full.len());
+            let mut qw: Vec<(f32, Vec<f32>)> = Vec::with_capacity(q_full.len());
+            for (word, w, v) in q_full {
+                q_words_str.push(word);
+                qw.push((w, v));
+            }
             let mut ms_scores = vec![0.0f32; rows.len()];
             let mut spk_scores: Option<Vec<f32>> = None;
             {
-                let mut cache = self.note_toks.lock().unwrap();
-                if cache.len() < self.notes.len() {
-                    cache.resize_with(self.notes.len(), || None);
-                }
-                for &(idx, _) in &rows {
-                    let i = idx as usize;
-                    if cache[i].is_none() {
-                        cache[i] = Some(self.build_note_tokens(&self.notes[i].note));
+                let missing: Vec<usize> = {
+                    let mut cache = self.note_toks.lock().unwrap();
+                    if cache.len() < self.notes.len() {
+                        cache.resize_with(self.notes.len(), || None);
+                    }
+                    rows.iter()
+                        .map(|&(idx, _)| idx as usize)
+                        .filter(|&i| cache[i].is_none())
+                        .collect()
+                };
+                if missing.len() >= 12 && rayon::current_num_threads() > 1 {
+                    let built: Vec<(usize, NoteTokens)> = missing
+                        .into_par_iter()
+                        .map(|i| (i, self.build_note_tokens(&self.notes[i].note)))
+                        .collect();
+                    let mut cache = self.note_toks.lock().unwrap();
+                    for (i, nt) in built {
+                        cache[i] = Some(nt);
+                    }
+                } else if !missing.is_empty() {
+                    let mut cache = self.note_toks.lock().unwrap();
+                    for i in missing {
+                        if cache[i].is_none() {
+                            cache[i] = Some(self.build_note_tokens(&self.notes[i].note));
+                        }
                     }
                 }
+                let cache = self.note_toks.lock().unwrap();
                 let slices: Vec<&[u32]> = rows
                     .iter()
-                    .map(|&(idx, _)| cache[idx as usize].as_ref().map_or(&[][..], |nt| &nt.all))
+                    .map(|&(idx, _)| cache[idx as usize].as_ref().map_or(&[][..], |nt| nt.all.as_ref()))
                     .collect();
 
                 let target_spk = if w_spk > 0.0 {
-                    let mut all_spks: HashSet<&str> = HashSet::new();
+                    let mut all_spks: Vec<&str> = Vec::with_capacity(4);
                     for &(idx, _) in &rows {
                         if let Some(nt) = &cache[idx as usize] {
                             for (spk, _) in nt.by_speaker.iter() {
-                                all_spks.insert(spk.as_ref());
+                                let s = spk.as_ref();
+                                if !all_spks.contains(&s) {
+                                    all_spks.push(s);
+                                }
                             }
                         }
                     }
@@ -1388,7 +1431,10 @@ impl Tephro {
                             .collect();
                         if matched.len() == 1 {
                             Some(matched[0])
-                        } else if matched.is_empty() && all_spks.contains("user") && all_spks.contains("assistant") {
+                        } else if matched.is_empty()
+                            && all_spks.contains(&"user")
+                            && all_spks.contains(&"assistant")
+                        {
                             let norm_q = text::normalize(&eff_alias_text);
                             let q_toks: Vec<&str> = norm_q.split(|c: char| !c.is_alphanumeric() && c != '\'').collect();
                             let asks_self = q_toks.iter().any(|w| matches!(*w, "i" | "my" | "me" | "myself" | "i'm" | "i've" | "i'd"));
@@ -1411,8 +1457,8 @@ impl Tephro {
                 };
 
                 if let Some(spk) = target_spk {
-                    let excl_qi = q_full.iter().position(|(w, _, _)| w == spk);
-                    let has_other_q = q_full.iter().enumerate().any(|(qi, _)| Some(qi) != excl_qi);
+                    let excl_qi = q_words_str.iter().position(|w| w == spk);
+                    let has_other_q = q_words_str.iter().enumerate().any(|(qi, _)| Some(qi) != excl_qi);
                     if has_other_q {
                         let spk_slices: Vec<&[u32]> = rows
                             .iter()
@@ -1528,9 +1574,12 @@ impl Tephro {
         }
         let idx_pc = self.cfg.effective_index_passage_chars();
         let base_pc = self.cfg.passage_chars.max(1);
-        let mut uniq_q: Vec<&String> = qwords.iter().collect();
-        uniq_q.sort();
-        uniq_q.dedup();
+        let skip_why = opts.retrieval.skip_why;
+        let mut uniq_q: Vec<&String> = if skip_why { Vec::new() } else { qwords.iter().collect() };
+        if !skip_why {
+            uniq_q.sort();
+            uniq_q.dedup();
+        }
         let mut feats = Vec::with_capacity(rows.len());
         let mut whys = Vec::with_capacity(rows.len());
         let mut in_ctx = Vec::with_capacity(rows.len());
@@ -1566,6 +1615,7 @@ impl Tephro {
                 a.spk_rel,
             ]);
             let mut why = Vec::new();
+            if !skip_why {
             if let Some(al) = &a.alias {
                 why.push(match al.strip_prefix("mentions ") {
                     Some(e) => format!("mentions:{e}"),
@@ -1633,6 +1683,7 @@ impl Tephro {
                 NoteLifecycle::Contradicted => why.push("contradicted".into()),
                 NoteLifecycle::Active | NoteLifecycle::Deleted => {}
             }
+            }
             whys.push(why);
             in_ctx.push(touched.is_some() || matches!((opts.context_since, n.created), (Some(s), Some(c)) if c >= s));
         }
@@ -1651,7 +1702,7 @@ impl Tephro {
             .zip(whys.into_iter().zip(in_ctx))
             .map(|((((idx, a), f), p), (why, in_context))| {
                 let n = &self.notes[*idx as usize].note;
-                Candidate { id: n.id.clone(), title: n.title.clone(), p, feats: f, best_row: a.best_row, why, in_context }
+                Candidate { id: n.id.clone(), title: n.title.clone(), p, feats: f, best_row: a.best_row, why, in_context, idx: *idx }
             })
             .collect();
         cands.sort_by(|a, b| b.p.total_cmp(&a.p));
@@ -1991,21 +2042,27 @@ impl Tephro {
                 | "likely" | "that" | "their" | "his" | "her" | "about" | "some")
         }).take(16).collect();
         if terms.is_empty() { return Vec::new(); }
-        let q = self.embedder.embed_query(&terms.join(" "));
-        let mut scores = Vec::new();
+        let joined = terms.join(" ");
+        let q = self.embedder.embed_query(&joined);
+        let scorer = self.vecs.prep_scorer(&q);
+        let mut best_by_note: HashMap<u32, f32> = HashMap::with_capacity(64);
         let mut consider = |row: u32| {
             let idx = self.row_note[row as usize];
             let rec = &self.notes[idx as usize];
-            if rec.rows.first() != Some(&row) || !rec.note.title.eq_ignore_ascii_case(speaker)
+            if !rec.note.title.eq_ignore_ascii_case(speaker)
                 || Self::dialogue_position(&rec.note).is_none() || !visible(idx) { return; }
-            let sim = self.vecs.score_row(&q, row as usize);
-            if sim >= 0.25 { scores.push((idx, sim)); }
+            let (_, sim) = scorer.best_of(&[row]);
+            if sim >= 0.25 {
+                let e = best_by_note.entry(idx).or_insert(0.0);
+                if sim > *e { *e = sim; }
+            }
         };
-        if self.row_note.len() <= 1024 {
+        if self.row_note.len() <= 2560 {
             for row in 0..self.row_note.len() { consider(row as u32); }
         } else {
             for c in pool.iter().filter(|c| !c.in_context).take(128) { consider(c.best_row); }
         }
+        let mut scores: Vec<(u32, f32)> = best_by_note.into_iter().collect();
         scores.sort_unstable_by(|a,b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         scores.into_iter().take(32).map(|p| p.0).collect()
     }
@@ -2194,16 +2251,17 @@ impl Tephro {
             return;
         }
         let end = plan.topic.char_indices().nth(512).map_or(plan.topic.len(), |p| p.0);
-        let mut terms = Vec::new();
+        let mut terms: Vec<(usize, f32)> = Vec::new();
         for word in text::words(&plan.topic[..end]) {
             if (word.len() < 3 && !word.starts_with(char::is_numeric))
                 || STOPWORDS.contains(&word.as_str())
-                || matches!(word.as_str(), "man" | "woman" | "which" | "who" | "why" | "conversation")
-                || terms.iter().any(|(s, _)| s == &word) { continue; }
+                || matches!(word.as_str(), "man" | "woman" | "which" | "who" | "why" | "conversation") { continue; }
+            let Some(tid) = self.bm25.term_id(&word) else { continue };
+            if terms.iter().any(|&(t, _)| t == tid) { continue; }
             let df = self.bm25.df(&word);
             if df == 0 { continue; }
             let idf = ((self.bm25.len() + 1) as f32 / df as f32).ln().min(7.0);
-            terms.push((word, idf));
+            terms.push((tid, idf));
             if terms.len() == 24 { break; }
         }
         if terms.is_empty() { return; }
@@ -2226,9 +2284,9 @@ impl Tephro {
             let group = groups.entry(thread).or_insert_with(|| Support { lead: rank, ..Support::default() });
             group.count += 1;
             let Some(&row) = rec.rows.first() else { continue };
-            for (i, (term, weight)) in terms.iter().enumerate() {
+            for (i, &(tid, weight)) in terms.iter().enumerate() {
                 let bit = 1u32 << i;
-                if group.repeated & bit != 0 || !self.bm25.contains(term, row) { continue; }
+                if group.repeated & bit != 0 || !self.bm25.contains_tid(tid, row) { continue; }
                 if group.covered & bit == 0 {
                     group.coverage += weight;
                     group.covered |= bit;
@@ -2270,7 +2328,7 @@ impl Tephro {
 
     /// Positional expansion uses only direct retrieval anchors.
     pub(crate) fn evidence_block(&self, pool: &[Candidate], opts: &QueryOpts, selection: EvidenceSelection<'_>) -> (String, Vec<String>, usize, usize) {
-        let EvidenceSelection { limit, breadth, speaker, compact, window, source_dates, bridge_query,
+        let EvidenceSelection { limit, breadth, speaker, compact, max_bytes, window, source_dates, bridge_query,
             evidence_rerank, discourse, associative, topic, directed, semantic_inference, fact_join,
             evidence_diversity, .. } = selection;
         let session = opts.conv.as_ref().and_then(|c| self.sessions.get(c));
@@ -2281,7 +2339,7 @@ impl Tephro {
         let mut seen = HashSet::new();
         let mut anchors = Vec::new();
         let mut statements = HashSet::new();
-        let byte_limit = if compact { 8_500 } else { 12_000 };
+        let byte_limit = max_bytes.unwrap_or(if compact { 8_500 } else { 12_000 });
         let visible = |idx: u32| {
             let rec = &self.notes[idx as usize];
             rec.is_live_current() && !hidden.contains(&idx)
@@ -2337,7 +2395,7 @@ impl Tephro {
         // An event may be discussed after the fact. Keep the original ranking
         // signal and add support from nearby dates without a hard time filter.
         let focus = window.filter(|(lo, hi)| pool.iter().any(|c| {
-            let idx = self.by_id[&c.id];
+            let idx = c.idx;
             let n = &self.notes[idx as usize].note;
             !c.in_context && visible(idx) && Self::dialogue_position(n).is_some()
                 && n.when().is_some_and(|t| t.lo.date_naive() <= *hi && t.hi.date_naive() >= *lo)
@@ -2353,7 +2411,7 @@ impl Tephro {
             let time = fact_join && opts.retrieval.temporal_reasoning != Some(false) && question.eq_ignore_ascii_case("when");
             let mut rank = 0;
             for c in pool.iter().filter(|c| !c.in_context) {
-                let idx = self.by_id[&c.id];
+                let idx = c.idx;
                 let Some((thread, position)) = Self::dialogue_position(&self.notes[idx as usize].note) else { continue };
                 if !visible(idx) { continue; }
                 let base = 1.0 / (6.0 + rank as f32);
@@ -2438,6 +2496,29 @@ impl Tephro {
                 (idx, score, lead, bonus)
             }).collect();
             order.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            // Byte-based submodular session diversity: only damp turns after a single
+            // session has already consumed >1,800 bytes in top-ranked slots, preserving
+            // full multi-turn exchanges on short chats while preventing one verbose session
+            // from starving multi-session archives inside the 12 KB budget.
+            if evidence_diversity && order.len() > 6 {
+                let mut sess_bytes: HashMap<&str, usize> = HashMap::with_capacity(32);
+                let mut any_damped = false;
+                for row in &mut order {
+                    let n = &self.notes[row.0 as usize].note;
+                    if let Some((thread, _)) = Self::dialogue_position(n) {
+                        let spent = sess_bytes.entry(thread).or_insert(0);
+                        if *spent > 1_800 {
+                            let excess = ((*spent - 1_800) as f32 / 1_800.0).min(3.0);
+                            row.1 /= 1.0 + 0.55 * excess;
+                            any_damped = true;
+                        }
+                        *spent += n.title.len() + n.body.len() + 16;
+                    }
+                }
+                if any_damped {
+                    order.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                }
+            }
             let eligible = order.len().min(10);
             if let Some((best, _)) = order[..eligible].iter().enumerate()
                 .max_by(|a, b| a.1.2.total_cmp(&b.1.2).then(b.0.cmp(&a.0)))
@@ -2563,7 +2644,7 @@ impl Tephro {
         let mut candidates = pool.iter().filter(|c| !c.in_context);
         while ranked < limit.min(breadth) {
             let Some(c) = candidates.next() else { break };
-            let idx = self.by_id[&c.id];
+            let idx = c.idx;
             let Some(pos) = Self::dialogue_position(&self.notes[idx as usize].note) else { continue };
             if append(idx) {
                 ranked += 1;
@@ -2587,7 +2668,7 @@ impl Tephro {
         // Fill remaining slots with independent matches after deduplicating replies.
         for c in candidates {
             if ranked >= limit { break; }
-            let idx = self.by_id[&c.id];
+            let idx = c.idx;
             if Self::dialogue_position(&self.notes[idx as usize].note).is_some() {
                 if append(idx) { ranked += 1; }
             }
@@ -2600,7 +2681,7 @@ impl Tephro {
     fn rerank_dialogue(&self, pool: &mut [Candidate], words: &[String], semantic: bool, keywords: bool) {
         let mut positions = HashMap::with_capacity(pool.len());
         let notes: Vec<_> = pool.iter().enumerate().map(|(i, c)| {
-            let n = &self.notes[self.by_id[&c.id] as usize].note;
+            let n = &self.notes[c.idx as usize].note;
             if let Some(key) = Self::dialogue_position(n) {
                 positions.entry(key).and_modify(|v| *v = usize::MAX).or_insert(i);
             }

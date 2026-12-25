@@ -37,6 +37,11 @@ pub trait Embedder: Send + Sync {
     fn is_known_word(&self, _word: &str) -> bool {
         false
     }
+    /// Optional vault-adaptive weighted query embedding (e.g. Smooth Inverse Frequency
+    /// using live vault DF so ubiquitous boilerplate/speaker names don't hijack static norms).
+    fn embed_query_weighted(&self, _text: &str, _weight: &dyn Fn(&str) -> f32) -> Option<Vec<f32>> {
+        None
+    }
     /// Optional per-word L2-normalized vectors for fine-grained token-level MaxSim
     /// reranking ("Static ColBERT") over the shortlist, at microsecond cost.
     fn query_word_vecs(&self, _text: &str, _max_words: usize) -> Option<Vec<(String, Vec<f32>)>> {
@@ -95,6 +100,9 @@ impl<T: Embedder + ?Sized> Embedder for Arc<T> {
     }
     fn is_known_word(&self, word: &str) -> bool {
         (**self).is_known_word(word)
+    }
+    fn embed_query_weighted(&self, text: &str, weight: &dyn Fn(&str) -> f32) -> Option<Vec<f32>> {
+        (**self).embed_query_weighted(text, weight)
     }
     fn query_word_vecs(&self, text: &str, max_words: usize) -> Option<Vec<(String, Vec<f32>)>> {
         (**self).query_word_vecs(text, max_words)
@@ -447,12 +455,13 @@ struct MaxSimScratch {
 
 /// Model2Vec static embeddings (e.g. `potion-base-8M` WordPiece or
 /// `potion-multilingual-128M` Unigram): subword tokens, then the mean of their rows,
-/// then L2 normalization. Also precomputes a full-range `int8` unit-normalized table
-/// (`emb_q8`, 4x smaller than `f32`) so Static ColBERT MaxSim runs in ~0.2 ms in L2/L3 cache.
+/// Model2Vec / Potion-style static embedder: tokenize, lookup, mean-pool in `int8`
+/// (`emb_q8`, 4x smaller than `f32` so the entire table fits in L3 cache and cuts
+/// peak RAM by >30 MiB), then L2 normalize.
 pub struct StaticEmbedder {
     tok: StaticTokenizer,
-    emb: Vec<f32>,
     emb_q8: Vec<i8>,
+    row_raw_scale: Vec<f32>,
     row_qscale: Vec<f32>,
     rows: usize,
     dim: usize,
@@ -463,23 +472,10 @@ pub struct StaticEmbedder {
 impl StaticEmbedder {
     pub fn load(dir: &Path) -> Result<Self> {
         let tok = StaticTokenizer::load(&dir.join("tokenizer.json"))?;
-        let (emb, rows, dim) = read_safetensors_f32(&dir.join("model.safetensors"), "embeddings")?;
+        let (emb_q8, row_raw_scale, row_qscale, rows, dim) =
+            read_safetensors_q8(&dir.join("model.safetensors"), "embeddings")?;
         if tok.max_id() as usize >= rows {
             bail!("vocab id {} exceeds embedding rows {rows}", tok.max_id());
-        }
-        let mut emb_q8 = vec![0i8; rows * dim];
-        let mut row_qscale = vec![0.0f32; rows];
-        for (r_idx, r) in emb.chunks_exact(dim).enumerate() {
-            let norm = r.iter().map(|x| x * x).sum::<f32>().sqrt();
-            let max_abs = r.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
-            if norm > 1e-12 && max_abs > 1e-12 {
-                let inv_max = 127.0 / max_abs;
-                let dst = &mut emb_q8[r_idx * dim..(r_idx + 1) * dim];
-                for (d, &val) in dst.iter_mut().zip(r) {
-                    *d = (val * inv_max).round().clamp(-127.0, 127.0) as i8;
-                }
-                row_qscale[r_idx] = max_abs / (norm * 127.0);
-            }
         }
         let base = dir
             .file_name()
@@ -488,14 +484,32 @@ impl StaticEmbedder {
             .unwrap_or_else(|| "model2vec".into());
         Ok(Self {
             tok,
-            emb,
             emb_q8,
+            row_raw_scale,
             row_qscale,
             rows,
             dim,
             max_tokens: 512,
             label: format!("static-{base}-{dim}"),
         })
+    }
+
+    #[inline]
+    fn add_row(&self, id: u32, dst: &mut [f32]) {
+        self.add_row_scaled(id, 1.0, dst);
+    }
+
+    #[inline]
+    fn add_row_scaled(&self, id: u32, weight: f32, dst: &mut [f32]) {
+        let r = id as usize;
+        let scale = self.row_raw_scale[r] * weight;
+        if scale == 0.0 {
+            return;
+        }
+        let row = &self.emb_q8[r * self.dim..(r + 1) * self.dim];
+        for (a, &q) in dst.iter_mut().zip(row) {
+            *a += (q as f32) * scale;
+        }
     }
 
     pub fn tokenize(&self, t: &str) -> Vec<u32> {
@@ -519,6 +533,97 @@ impl StaticEmbedder {
 
 thread_local! {
     static TLS_MAXSIM: std::cell::RefCell<MaxSimScratch> = std::cell::RefCell::new(MaxSimScratch::default());
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn dot1_i8_i16_avx2(row: &[i8], q: &[i16]) -> i32 {
+    use std::arch::x86_64::*;
+    let mut acc0 = _mm256_setzero_si256();
+    let mut acc1 = _mm256_setzero_si256();
+    let len = row.len().min(q.len());
+    let mut i = 0usize;
+    let rp = row.as_ptr();
+    let qp = q.as_ptr();
+    while i + 32 <= len {
+        let r0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(rp.add(i) as *const __m128i));
+        let r1 = _mm256_cvtepi8_epi16(_mm_loadu_si128(rp.add(i + 16) as *const __m128i));
+        let q0 = _mm256_loadu_si256(qp.add(i) as *const __m256i);
+        let q1 = _mm256_loadu_si256(qp.add(i + 16) as *const __m256i);
+        acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(r0, q0));
+        acc1 = _mm256_add_epi32(acc1, _mm256_madd_epi16(r1, q1));
+        i += 32;
+    }
+    let sum256 = _mm256_add_epi32(acc0, acc1);
+    let hi = _mm256_extracti128_si256(sum256, 1);
+    let lo = _mm256_castsi256_si128(sum256);
+    let s128 = _mm_add_epi32(lo, hi);
+    let shuf = _mm_shuffle_epi32(s128, 0b_01_00_11_10);
+    let s64 = _mm_add_epi32(s128, shuf);
+    let shuf2 = _mm_shuffle_epi32(s64, 0b_00_00_00_01);
+    let mut total = _mm_cvtsi128_si32(_mm_add_epi32(s64, shuf2));
+    while i < len {
+        total += *rp.add(i) as i32 * *qp.add(i) as i32;
+        i += 1;
+    }
+    total
+}
+
+/// Fused 4-way AVX2 dot product: loads & sign-extends `row` (`i8 -> i16`) ONCE and
+/// multiplies against 4 pre-widened `i16` query vectors simultaneously (~3x faster MaxSim).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn dot4_i8_i16_avx2(row: &[i8], q0: &[i16], q1: &[i16], q2: &[i16], q3: &[i16]) -> [i32; 4] {
+    use std::arch::x86_64::*;
+    let mut a0 = _mm256_setzero_si256();
+    let mut a1 = _mm256_setzero_si256();
+    let mut a2 = _mm256_setzero_si256();
+    let mut a3 = _mm256_setzero_si256();
+    let len = row.len();
+    let mut i = 0usize;
+    let rp = row.as_ptr();
+    let p0 = q0.as_ptr();
+    let p1 = q1.as_ptr();
+    let p2 = q2.as_ptr();
+    let p3 = q3.as_ptr();
+    while i + 32 <= len {
+        let r0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(rp.add(i) as *const __m128i));
+        let r1 = _mm256_cvtepi8_epi16(_mm_loadu_si128(rp.add(i + 16) as *const __m128i));
+        a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(r0, _mm256_loadu_si256(p0.add(i) as *const __m256i)));
+        a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(r0, _mm256_loadu_si256(p1.add(i) as *const __m256i)));
+        a2 = _mm256_add_epi32(a2, _mm256_madd_epi16(r0, _mm256_loadu_si256(p2.add(i) as *const __m256i)));
+        a3 = _mm256_add_epi32(a3, _mm256_madd_epi16(r0, _mm256_loadu_si256(p3.add(i) as *const __m256i)));
+        a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(r1, _mm256_loadu_si256(p0.add(i + 16) as *const __m256i)));
+        a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(r1, _mm256_loadu_si256(p1.add(i + 16) as *const __m256i)));
+        a2 = _mm256_add_epi32(a2, _mm256_madd_epi16(r1, _mm256_loadu_si256(p2.add(i + 16) as *const __m256i)));
+        a3 = _mm256_add_epi32(a3, _mm256_madd_epi16(r1, _mm256_loadu_si256(p3.add(i + 16) as *const __m256i)));
+        i += 32;
+    }
+    while i + 16 <= len {
+        let r = _mm256_cvtepi8_epi16(_mm_loadu_si128(rp.add(i) as *const __m128i));
+        a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(r, _mm256_loadu_si256(p0.add(i) as *const __m256i)));
+        a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(r, _mm256_loadu_si256(p1.add(i) as *const __m256i)));
+        a2 = _mm256_add_epi32(a2, _mm256_madd_epi16(r, _mm256_loadu_si256(p2.add(i) as *const __m256i)));
+        a3 = _mm256_add_epi32(a3, _mm256_madd_epi16(r, _mm256_loadu_si256(p3.add(i) as *const __m256i)));
+        i += 16;
+    }
+    let hsum = |v: __m256i| -> i32 {
+        let hi = _mm256_extracti128_si256(v, 1);
+        let lo = _mm256_castsi256_si128(v);
+        let s128 = _mm_add_epi32(lo, hi);
+        let s64 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, 0b_01_00_11_10));
+        _mm_cvtsi128_si32(_mm_add_epi32(s64, _mm_shuffle_epi32(s64, 0b_00_00_00_01)))
+    };
+    let mut out = [hsum(a0), hsum(a1), hsum(a2), hsum(a3)];
+    while i < len {
+        let rv = *rp.add(i) as i32;
+        out[0] += rv * *p0.add(i) as i32;
+        out[1] += rv * *p1.add(i) as i32;
+        out[2] += rv * *p2.add(i) as i32;
+        out[3] += rv * *p3.add(i) as i32;
+        i += 1;
+    }
+    out
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -593,8 +698,7 @@ impl Embedder for StaticEmbedder {
     fn embed(&self, t: &str) -> Vec<f32> {
         let mut v = vec![0.0; self.dim];
         for id in self.tokenize(t) {
-            let row = &self.emb[id as usize * self.dim..(id as usize + 1) * self.dim];
-            v.iter_mut().zip(row).for_each(|(a, b)| *a += b);
+            self.add_row(id, &mut v);
         }
         l2_normalize(&mut v);
         v
@@ -617,6 +721,39 @@ impl Embedder for StaticEmbedder {
         }
     }
 
+    fn embed_query_weighted(&self, t: &str, weight: &dyn Fn(&str) -> f32) -> Option<Vec<f32>> {
+        let mut v = vec![0.0f32; self.dim];
+        let mut ids = Vec::with_capacity(8);
+        let mut count = 0usize;
+        let lowered = text::normalize(t);
+        bert_pretokenize_each(&lowered, |tok| {
+            if count >= self.max_tokens {
+                return;
+            }
+            let wt = if tok.chars().any(|c| c.is_alphanumeric()) {
+                weight(tok)
+            } else {
+                0.15
+            };
+            if wt <= 0.0 {
+                return;
+            }
+            self.word_ids(tok, &mut ids);
+            for &id in &ids {
+                if count >= self.max_tokens {
+                    break;
+                }
+                self.add_row_scaled(id, wt, &mut v);
+                count += 1;
+            }
+        });
+        if count == 0 {
+            return None;
+        }
+        l2_normalize(&mut v);
+        Some(v)
+    }
+
     fn query_word_vecs(&self, t: &str, max_words: usize) -> Option<Vec<(String, Vec<f32>)>> {
         let mut out = Vec::new();
         let mut ids = Vec::with_capacity(8);
@@ -632,8 +769,7 @@ impl Embedder for StaticEmbedder {
             }
             let mut vec = vec![0.0f32; self.dim];
             for &id in &ids {
-                let row = &self.emb[id as usize * self.dim..(id as usize + 1) * self.dim];
-                vec.iter_mut().zip(row).for_each(|(a, b)| *a += b);
+                self.add_row(id, &mut vec);
             }
             l2_normalize(&mut vec);
             if vec.iter().any(|x| *x != 0.0) {
@@ -687,7 +823,16 @@ impl Embedder for StaticEmbedder {
             return;
         }
         let dim = self.dim;
-        // Stack-allocated quantized query codes for 256d (zero heap allocs on hot path!).
+        // Stack-allocated pre-widened `i16` query codes for 256d (8 KB, stays in L1 cache)
+        // plus `i8` fallback for non-AVX2 platforms.
+        let mut q_i16_stack = [0i16; MAXSIM_Q * 256];
+        let mut q_i16_heap: Vec<i16> = Vec::new();
+        let q_i16: &mut [i16] = if nq * dim <= q_i16_stack.len() {
+            &mut q_i16_stack[..nq * dim]
+        } else {
+            q_i16_heap.resize(nq * dim, 0);
+            &mut q_i16_heap
+        };
         let mut q_stack = [0i8; MAXSIM_Q * 256];
         let mut q_heap: Vec<i8> = Vec::new();
         let q_codes: &mut [i8] = if nq * dim <= q_stack.len() {
@@ -702,8 +847,11 @@ impl Embedder for StaticEmbedder {
             if max_abs > 1e-12 {
                 let inv_max = 127.0 / max_abs;
                 let dst = &mut q_codes[qi * dim..(qi + 1) * dim];
-                for (d, &val) in dst.iter_mut().zip(qv) {
-                    *d = (val * inv_max).round().clamp(-127.0, 127.0) as i8;
+                let dst16 = &mut q_i16[qi * dim..(qi + 1) * dim];
+                for ((d, d16), &val) in dst.iter_mut().zip(dst16.iter_mut()).zip(qv) {
+                    let qv_i8 = (val * inv_max).round().clamp(-127.0, 127.0) as i8;
+                    *d = qv_i8;
+                    *d16 = qv_i8 as i16;
                 }
                 q_scales[qi] = max_abs / 127.0;
             }
@@ -728,6 +876,8 @@ impl Embedder for StaticEmbedder {
             let has_avx2 = false;
 
             let mut score_slice = |toks: &[u32], best: &mut [u8; MAXSIM_Q]| {
+                #[cfg(target_arch = "x86_64")]
+                let mut best_v = unsafe { std::arch::x86_64::_mm_setzero_si128() };
                 for &id in toks {
                     let slot = id as usize;
                     let base = slot * MAXSIM_Q;
@@ -738,11 +888,28 @@ impl Embedder for StaticEmbedder {
                             let row = &self.emb_q8[slot * dim..(slot + 1) * dim];
                             #[cfg(target_arch = "x86_64")]
                             if has_avx2 {
-                                for qi in 0..nq {
-                                    let q_row = &q_codes[qi * dim..(qi + 1) * dim];
-                                    let dot = unsafe { dot_i8_avx2(q_row, row) };
+                                let mut qi = 0usize;
+                                while qi + 4 <= nq {
+                                    let dots = unsafe {
+                                        dot4_i8_i16_avx2(
+                                            row,
+                                            &q_i16[qi * dim..(qi + 1) * dim],
+                                            &q_i16[(qi + 1) * dim..(qi + 2) * dim],
+                                            &q_i16[(qi + 2) * dim..(qi + 3) * dim],
+                                            &q_i16[(qi + 3) * dim..(qi + 4) * dim],
+                                        )
+                                    };
+                                    for lane in 0..4 {
+                                        let cos = (dots[lane] as f32) * (r_scale * q_scales[qi + lane]);
+                                        sc.sims[base + qi + lane] = (cos.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                                    }
+                                    qi += 4;
+                                }
+                                while qi < nq {
+                                    let dot = unsafe { dot1_i8_i16_avx2(row, &q_i16[qi * dim..(qi + 1) * dim]) };
                                     let cos = (dot as f32) * (r_scale * q_scales[qi]);
-                                    sc.sims[base + qi] = (cos.clamp(0.0, 1.0) * 255.0).round() as u8;
+                                    sc.sims[base + qi] = (cos.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                                    qi += 1;
                                 }
                             } else {
                                 for qi in 0..nq {
@@ -758,58 +925,95 @@ impl Embedder for StaticEmbedder {
                                 sc.sims[base + qi] = (cos.clamp(0.0, 1.0) * 255.0).round() as u8;
                             }
                         } else {
-                            sc.sims[base..base + nq].fill(0);
+                            sc.sims[base..base + MAXSIM_Q].fill(0);
                         }
                     }
-                    let cached = &sc.sims[base..base + nq];
-                    for qi in 0..nq {
-                        if cached[qi] > best[qi] {
-                            best[qi] = cached[qi];
+                    #[cfg(target_arch = "x86_64")]
+                    unsafe {
+                        let cv = std::arch::x86_64::_mm_loadu_si128(sc.sims.as_ptr().add(base) as *const std::arch::x86_64::__m128i);
+                        best_v = std::arch::x86_64::_mm_max_epu8(best_v, cv);
+                    }
+                    #[cfg(not(target_arch = "x86_64"))]
+                    {
+                        let cached = &sc.sims[base..base + nq];
+                        for qi in 0..nq {
+                            if cached[qi] > best[qi] {
+                                best[qi] = cached[qi];
+                            }
                         }
                     }
+                }
+                #[cfg(target_arch = "x86_64")]
+                unsafe {
+                    std::arch::x86_64::_mm_storeu_si128(best.as_mut_ptr() as *mut std::arch::x86_64::__m128i, best_v);
                 }
             };
 
-            for (pi, &toks) in passages.iter().enumerate() {
-                if toks.is_empty() {
-                    out[pi] = 0.0;
-                    continue;
-                }
-                let mut best = [0u8; MAXSIM_Q];
-                score_slice(toks, &mut best);
-                out[pi] = q_words[..nq]
-                    .iter()
-                    .enumerate()
-                    .map(|(qi, (w, _))| w * (best[qi] as f32 * (1.0 / 255.0)))
-                    .sum();
-            }
-
-            if let Some((excl_qi, spk_passages, s_out)) = spk {
+            let spk_meta = spk.map(|(excl_qi, spk_passages, s_out)| {
                 let rem_w: f32 = q_words[..nq]
                     .iter()
                     .enumerate()
                     .filter(|&(qi, _)| Some(qi) != excl_qi)
                     .map(|(_, (w, _))| *w)
                     .sum();
-                if rem_w <= 1e-6 {
-                    s_out.fill(0.0);
-                    return;
-                }
-                let inv_rem = 1.0 / (rem_w * 255.0);
-                for (pi, &toks) in spk_passages.iter().enumerate() {
+                (excl_qi, spk_passages, s_out, rem_w)
+            });
+
+            if let Some((excl_qi, spk_passages, s_out, rem_w)) = spk_meta {
+                let inv_rem = if rem_w > 1e-6 { 1.0 / (rem_w * 255.0) } else { 0.0 };
+                for (pi, &toks) in passages.iter().enumerate() {
+                    let mut best = [0u8; MAXSIM_Q];
                     if toks.is_empty() {
+                        out[pi] = 0.0;
+                    } else {
+                        score_slice(toks, &mut best);
+                        out[pi] = q_words[..nq]
+                            .iter()
+                            .enumerate()
+                            .map(|(qi, (w, _))| w * (best[qi] as f32 * (1.0 / 255.0)))
+                            .sum();
+                    }
+                    if inv_rem == 0.0 {
                         s_out[pi] = 0.0;
+                        continue;
+                    }
+                    let stoks = spk_passages[pi];
+                    if stoks.is_empty() {
+                        s_out[pi] = 0.0;
+                    } else if stoks.as_ptr() == toks.as_ptr() && stoks.len() == toks.len() {
+                        // Zero-cost single-pass reuse for single-speaker dialogue notes!
+                        s_out[pi] = q_words[..nq]
+                            .iter()
+                            .enumerate()
+                            .filter(|&(qi, _)| Some(qi) != excl_qi)
+                            .map(|(qi, (w, _))| w * (best[qi] as f32))
+                            .sum::<f32>()
+                            * inv_rem;
+                    } else {
+                        let mut sbest = [0u8; MAXSIM_Q];
+                        score_slice(stoks, &mut sbest);
+                        s_out[pi] = q_words[..nq]
+                            .iter()
+                            .enumerate()
+                            .filter(|&(qi, _)| Some(qi) != excl_qi)
+                            .map(|(qi, (w, _))| w * (sbest[qi] as f32))
+                            .sum::<f32>()
+                            * inv_rem;
+                    }
+                }
+            } else {
+                for (pi, &toks) in passages.iter().enumerate() {
+                    if toks.is_empty() {
+                        out[pi] = 0.0;
                         continue;
                     }
                     let mut best = [0u8; MAXSIM_Q];
                     score_slice(toks, &mut best);
-                    s_out[pi] = q_words[..nq]
+                    out[pi] = q_words[..nq]
                         .iter()
                         .enumerate()
-                        .filter(|&(qi, _)| Some(qi) != excl_qi)
-                        .map(|(qi, (w, _))| w * (best[qi] as f32))
-                        .sum::<f32>()
-                        * inv_rem;
+                        .map(|(qi, (w, _))| w * (best[qi] as f32 * (1.0 / 255.0)))
+                        .sum();
                 }
             }
         });
@@ -853,6 +1057,147 @@ pub(crate) fn bert_pretokenize(s: &str) -> Vec<String> {
     out
 }
 
+/// Stream-read a 2-D embedding tensor from safetensors directly into per-row quantized `i8`
+/// without holding a full `f32` table or raw file buffer in RAM. Supports `F32`, `F16`, and
+/// pre-quantized `I8` (with optional `row_scales` 1-D `F32`/`F16` tensor) on disk.
+pub fn read_safetensors_q8(
+    path: &Path,
+    name: &str,
+) -> Result<(Vec<i8>, Vec<f32>, Vec<f32>, usize, usize)> {
+    use std::io::{BufReader, Read, Seek, SeekFrom};
+    let file = std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut r = BufReader::with_capacity(64 * 1024, file);
+    let mut len_buf = [0u8; 8];
+    r.read_exact(&mut len_buf).with_context(|| format!("{} is too short", path.display()))?;
+    let header_len = u64::from_le_bytes(len_buf) as usize;
+    let mut header_bytes = vec![0u8; header_len];
+    r.read_exact(&mut header_bytes)?;
+    let header: serde_json::Value = serde_json::from_slice(&header_bytes)?;
+    let entry = header.get(name).with_context(|| format!("tensor {name} not found"))?;
+    let shape: Vec<usize> = entry["shape"]
+        .as_array()
+        .context("shape")?
+        .iter()
+        .filter_map(|v| v.as_u64().map(|x| x as usize))
+        .collect();
+    if shape.len() != 2 {
+        bail!("tensor {name} has shape {shape:?}, expected 2-D");
+    }
+    let (rows, dim) = (shape[0], shape[1]);
+    let offsets: Vec<u64> = entry["data_offsets"]
+        .as_array()
+        .context("data_offsets")?
+        .iter()
+        .filter_map(|v| v.as_u64())
+        .collect();
+    if offsets.len() != 2 {
+        bail!("tensor {name}: invalid data_offsets");
+    }
+    let data_base = 8u64 + header_len as u64;
+    let dtype = entry["dtype"].as_str();
+    let mut emb_q8 = vec![0i8; rows * dim];
+    let mut row_raw_scale = vec![0.0f32; rows];
+    let mut row_unit_scale = vec![0.0f32; rows];
+
+    match dtype {
+        Some("I8") => {
+            let expected = (rows * dim) as u64;
+            if offsets[1] - offsets[0] != expected {
+                bail!("tensor {name}: byte len mismatch for I8 shape {shape:?}");
+            }
+            r.seek(SeekFrom::Start(data_base + offsets[0]))?;
+            let raw_bytes = unsafe {
+                std::slice::from_raw_parts_mut(emb_q8.as_mut_ptr() as *mut u8, emb_q8.len())
+            };
+            r.read_exact(raw_bytes)?;
+            // Optional per-row scales tensor ("row_scales"); defaults to 1/127 when absent.
+            if let Some(sc) = header.get("row_scales") {
+                let sc_off: Vec<u64> = sc["data_offsets"]
+                    .as_array()
+                    .context("row_scales offsets")?
+                    .iter()
+                    .filter_map(|v| v.as_u64())
+                    .collect();
+                r.seek(SeekFrom::Start(data_base + sc_off[0]))?;
+                let mut sc_buf = vec![0u8; (sc_off[1] - sc_off[0]) as usize];
+                r.read_exact(&mut sc_buf)?;
+                match sc["dtype"].as_str() {
+                    Some("F32") => {
+                        for (dst, c) in row_raw_scale.iter_mut().zip(sc_buf.chunks_exact(4)) {
+                            *dst = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                        }
+                    }
+                    Some("F16") => {
+                        for (dst, c) in row_raw_scale.iter_mut().zip(sc_buf.chunks_exact(2)) {
+                            *dst = f16_to_f32(u16::from_le_bytes([c[0], c[1]]));
+                        }
+                    }
+                    other => bail!("unsupported row_scales dtype {other:?}"),
+                }
+            } else {
+                row_raw_scale.fill(1.0 / 127.0);
+            }
+            for r_idx in 0..rows {
+                let qrow = &emb_q8[r_idx * dim..(r_idx + 1) * dim];
+                let sq: i64 = qrow.iter().map(|&x| (x as i64) * (x as i64)).sum();
+                if sq > 0 {
+                    row_unit_scale[r_idx] = 1.0 / (sq as f32).sqrt();
+                }
+            }
+        }
+        Some("F32") | Some("F16") => {
+            let bpe = if dtype == Some("F32") { 4usize } else { 2usize };
+            if offsets[1] - offsets[0] != (rows * dim * bpe) as u64 {
+                bail!("tensor {name}: byte len mismatch for {dtype:?} shape {shape:?}");
+            }
+            r.seek(SeekFrom::Start(data_base + offsets[0]))?;
+            let chunk_rows = 128usize.min(rows.max(1));
+            let mut buf = vec![0u8; chunk_rows * dim * bpe];
+            let mut row_f32 = vec![0.0f32; dim];
+            let mut row_idx = 0usize;
+            while row_idx < rows {
+                let take = chunk_rows.min(rows - row_idx);
+                let slice = &mut buf[..take * dim * bpe];
+                r.read_exact(slice)?;
+                for local in 0..take {
+                    let raw = &slice[local * dim * bpe..(local + 1) * dim * bpe];
+                    let mut norm_sq = 0.0f32;
+                    let mut max_abs = 0.0f32;
+                    if bpe == 4 {
+                        for (dst, c) in row_f32.iter_mut().zip(raw.chunks_exact(4)) {
+                            let v = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                            *dst = v;
+                            norm_sq += v * v;
+                            max_abs = max_abs.max(v.abs());
+                        }
+                    } else {
+                        for (dst, c) in row_f32.iter_mut().zip(raw.chunks_exact(2)) {
+                            let v = f16_to_f32(u16::from_le_bytes([c[0], c[1]]));
+                            *dst = v;
+                            norm_sq += v * v;
+                            max_abs = max_abs.max(v.abs());
+                        }
+                    }
+                    let norm = norm_sq.sqrt();
+                    let g = row_idx + local;
+                    if norm > 1e-12 && max_abs > 1e-12 {
+                        let inv_max = 127.0 / max_abs;
+                        let dst = &mut emb_q8[g * dim..(g + 1) * dim];
+                        for (d, &val) in dst.iter_mut().zip(&row_f32) {
+                            *d = (val * inv_max).round().clamp(-127.0, 127.0) as i8;
+                        }
+                        row_raw_scale[g] = max_abs / 127.0;
+                        row_unit_scale[g] = max_abs / (norm * 127.0);
+                    }
+                }
+                row_idx += take;
+            }
+        }
+        other => bail!("unsupported dtype {other:?}"),
+    }
+    Ok((emb_q8, row_raw_scale, row_unit_scale, rows, dim))
+}
+
 /// Read one 2-D tensor from a safetensors file as f32 (F32 or F16 on disk).
 pub fn read_safetensors_f32(path: &Path, name: &str) -> Result<(Vec<f32>, usize, usize)> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
@@ -881,6 +1226,40 @@ pub fn read_safetensors_f32(path: &Path, name: &str) -> Result<(Vec<f32>, usize,
     let values: Vec<f32> = match entry["dtype"].as_str() {
         Some("F32") => data.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
         Some("F16") => data.chunks_exact(2).map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect(),
+        Some("I8") => {
+            let (rows, dim) = (shape[0], shape[1]);
+            let mut scales = vec![1.0f32 / 127.0; rows];
+            if let Some(sc) = header.get("row_scales") {
+                let sc_off: Vec<usize> = sc["data_offsets"]
+                    .as_array()
+                    .context("row_scales offsets")?
+                    .iter()
+                    .filter_map(|v| v.as_u64().map(|x| x as usize))
+                    .collect();
+                let sc_data = &bytes[8 + header_len + sc_off[0]..8 + header_len + sc_off[1]];
+                match sc["dtype"].as_str() {
+                    Some("F32") => {
+                        for (dst, c) in scales.iter_mut().zip(sc_data.chunks_exact(4)) {
+                            *dst = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                        }
+                    }
+                    Some("F16") => {
+                        for (dst, c) in scales.iter_mut().zip(sc_data.chunks_exact(2)) {
+                            *dst = f16_to_f32(u16::from_le_bytes([c[0], c[1]]));
+                        }
+                    }
+                    other => bail!("unsupported row_scales dtype {other:?}"),
+                }
+            }
+            let mut out = Vec::with_capacity(rows * dim);
+            for (r_idx, chunk) in data.chunks_exact(dim).enumerate() {
+                let s = scales[r_idx];
+                for &b in chunk {
+                    out.push((b as i8) as f32 * s);
+                }
+            }
+            out
+        }
         other => bail!("unsupported dtype {other:?}"),
     };
     if values.len() != shape[0] * shape[1] {
@@ -960,5 +1339,82 @@ mod tests {
         assert_eq!(f16_to_f32(0x3c00), 1.0);
         assert_eq!(f16_to_f32(0xc000), -2.0);
         assert_eq!(f16_to_f32(0), 0.0);
+    }
+
+    #[test]
+    fn read_safetensors_q8_roundtrips_i8_and_f32() {
+        let dir = tempfile::tempdir().unwrap();
+        let dim = 32usize;
+        let rows = 4usize;
+        let mut f32_vals = Vec::with_capacity(rows * dim);
+        for r in 0..rows {
+            for d in 0..dim {
+                f32_vals.push(((r as f32 + 1.0) * 0.37 + (d as f32 - 15.0) * 0.19).sin() * 10.0);
+            }
+        }
+        // Write F32 safetensors
+        let f32_bytes: Vec<u8> = f32_vals.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let hdr = serde_json::json!({
+            "embeddings": {"dtype": "F32", "shape": [rows, dim], "data_offsets": [0, f32_bytes.len()]}
+        }).to_string();
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&(hdr.len() as u64).to_le_bytes());
+        blob.extend_from_slice(hdr.as_bytes());
+        blob.extend_from_slice(&f32_bytes);
+        let p_f32 = dir.path().join("f32.safetensors");
+        std::fs::write(&p_f32, &blob).unwrap();
+
+        let (q8, raw_sc, unit_sc, r0, d0) = read_safetensors_q8(&p_f32, "embeddings").unwrap();
+        assert_eq!((r0, d0), (rows, dim));
+
+        // Write native I8 + row_scales safetensors
+        let q_bytes: Vec<u8> = q8.iter().map(|&x| x as u8).collect();
+        let s_bytes: Vec<u8> = raw_sc.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let hdr_i8 = serde_json::json!({
+            "embeddings": {"dtype": "I8", "shape": [rows, dim], "data_offsets": [0, q_bytes.len()]},
+            "row_scales": {"dtype": "F32", "shape": [rows], "data_offsets": [q_bytes.len(), q_bytes.len() + s_bytes.len()]}
+        }).to_string();
+        let mut blob_i8 = Vec::new();
+        blob_i8.extend_from_slice(&(hdr_i8.len() as u64).to_le_bytes());
+        blob_i8.extend_from_slice(hdr_i8.as_bytes());
+        blob_i8.extend_from_slice(&q_bytes);
+        blob_i8.extend_from_slice(&s_bytes);
+        let p_i8 = dir.path().join("i8.safetensors");
+        std::fs::write(&p_i8, &blob_i8).unwrap();
+
+        let (q8_2, raw_sc_2, unit_sc_2, r1, d1) = read_safetensors_q8(&p_i8, "embeddings").unwrap();
+        assert_eq!((r1, d1), (rows, dim));
+        assert_eq!(q8, q8_2);
+        assert_eq!(raw_sc, raw_sc_2);
+        for r in 0..rows {
+            // Reconstructed cosine against original f32 row must exceed 0.999
+            let orig = &f32_vals[r * dim..(r + 1) * dim];
+            let rec: Vec<f32> = q8_2[r * dim..(r + 1) * dim].iter().map(|&q| q as f32 * raw_sc_2[r]).collect();
+            let dot: f32 = orig.iter().zip(&rec).map(|(a, b)| a * b).sum();
+            let na = orig.iter().map(|x| x * x).sum::<f32>().sqrt();
+            let nb = rec.iter().map(|x| x * x).sum::<f32>().sqrt();
+            assert!(dot / (na * nb) > 0.999);
+            assert!((unit_sc[r] - unit_sc_2[r]).abs() < 1e-3);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn dot4_avx2_matches_scalar_reference() {
+        if !is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let dim = 256usize;
+        let row: Vec<i8> = (0..dim).map(|i| ((i * 37 + 13) % 251) as i32 - 125).map(|x| x as i8).collect();
+        let qs: Vec<Vec<i8>> = (0..4)
+            .map(|k| (0..dim).map(|i| (((i * (19 + k * 7) + k * 41) % 251) as i32 - 125) as i8).collect())
+            .collect();
+        let qs16: Vec<Vec<i16>> = qs.iter().map(|q| q.iter().map(|&x| x as i16).collect()).collect();
+        let got = unsafe { dot4_i8_i16_avx2(&row, &qs16[0], &qs16[1], &qs16[2], &qs16[3]) };
+        for k in 0..4 {
+            let expected = dot_i8_16(&row, &qs[k]);
+            assert_eq!(got[k], expected, "lane {k}");
+            assert_eq!(unsafe { dot1_i8_i16_avx2(&row, &qs16[k]) }, expected);
+        }
     }
 }

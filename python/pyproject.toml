@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "tephro"
-version = "0.3.0"
+version = "0.3.1"
 description = "Local, fast long-term memory for AI companions and chat apps"
 readme = "README.md"
 license = { text = "Apache-2.0" }
