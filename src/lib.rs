@@ -10,6 +10,7 @@ pub mod bm25;
 mod compute;
 pub mod decision;
 pub mod embed;
+pub mod ember_cross;
 pub mod import;
 pub mod index;
 pub mod memory;
