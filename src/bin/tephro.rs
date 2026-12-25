@@ -73,6 +73,16 @@ enum Cmd {
         #[arg(short, default_value_t = 8)]
         k: usize,
     },
+    /// Explain how a query ranked top memories (14-feature breakdown, matched terms, optional `--compare`).
+    Explain {
+        vault: PathBuf,
+        query: String,
+        #[arg(short, default_value_t = 8)]
+        k: usize,
+        /// Optional memory ID to compare head-to-head against rank #1.
+        #[arg(long)]
+        compare: Option<String>,
+    },
     /// Build the system-prompt memory block for a user message (`context` path).
     Context {
         vault: PathBuf,
@@ -112,8 +122,30 @@ enum Cmd {
         #[arg(long)]
         no_gitignore: bool,
     },
+    /// Incrementally ingest recent git commit messages and file stats from a repository.
+    IngestGit {
+        vault: PathBuf,
+        repo: PathBuf,
+        #[arg(long, default_value_t = 100)]
+        max_commits: usize,
+    },
+    /// Print ready-to-paste MCP client configuration for Claude Code, Cursor, Windsurf, or Antigravity.
+    InitMcp {
+        vault: PathBuf,
+        /// Optional shared global user-memory vault for federated project + global search.
+        #[arg(long)]
+        global: Option<PathBuf>,
+        /// Target client snippet format (`claude`, `cursor`, `generic`).
+        #[arg(long, default_value = "generic")]
+        client: String,
+    },
     /// Verify vault health, marks/journal consistency, stale `.tmp` artifacts, and model SHA-256 sums.
-    Doctor { vault: PathBuf },
+    Doctor {
+        vault: PathBuf,
+        /// Clean stale `.tmp`/`.part`/`.compact` artifacts, unreferenced slabs, and orphaned marks.
+        #[arg(long)]
+        repair: bool,
+    },
     /// Import chat exports (ChatGPT/Claude `conversations.json`, OpenAI/ShareGPT JSON/JSONL)
     /// or `.txt` / `.md` files and folders into a vault (idempotent on re-runs).
     Import {
@@ -560,6 +592,11 @@ fn main() -> Result<()> {
             let v = api::call(&mut m, "recall", &json!({"query": query, "k": k}))?;
             println!("{}", serde_json::to_string_pretty(&v)?);
         }
+        Cmd::Explain { vault, query, k, compare } => {
+            let mut m = open_live_vault(&cli, vault)?;
+            let v = api::call(&mut m, "explain", &json!({"query": query, "k": k, "compare": compare}))?;
+            println!("{}", serde_json::to_string_pretty(&v)?);
+        }
         Cmd::Context { vault, message, conv, mode } => {
             let mut m = open_live_vault(&cli, vault)?;
             let v = api::call(&mut m, "context", &json!({"conv": conv, "mode": mode, "turns": [{"role": "user", "text": message}]}))?;
@@ -595,13 +632,55 @@ fn main() -> Result<()> {
             m.checkpoint()?;
             println!("{}", serde_json::to_string_pretty(&rep)?);
         }
-        Cmd::Doctor { vault } => {
-            let model_dir = api::resolve_model_dir(cli.model.as_deref());
-            let m = open_live_vault(&cli, vault)?;
-            let rep = m.doctor(Some(&model_dir));
+        Cmd::IngestGit { vault, repo, max_commits } => {
+            let mut m = open_live_vault(&cli, vault)?;
+            let rep = tephro::import::ingest_git(&mut m, repo, *max_commits)?;
+            m.checkpoint()?;
             println!("{}", serde_json::to_string_pretty(&rep)?);
-            if !rep.ok {
-                std::process::exit(1);
+        }
+        Cmd::InitMcp { vault, global, client } => {
+            let exe = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join(if cfg!(windows) { "tephro-mcp.exe" } else { "tephro-mcp" })))
+                .filter(|p| p.exists())
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "tephro-mcp".to_string());
+            let mut argv = vec![vault.to_string_lossy().into_owned()];
+            if let Some(g) = global {
+                argv.push("--global".into());
+                argv.push(g.to_string_lossy().into_owned());
+            }
+            if let Some(nc) = &cli.neural_cross {
+                argv.push("--neural-cross".into());
+                argv.push(nc.to_string_lossy().into_owned());
+            }
+            let cfg = json!({
+                "mcpServers": {
+                    "tephro": {
+                        "command": exe,
+                        "args": argv
+                    }
+                }
+            });
+            eprintln!("# Paste into your {client} MCP config (e.g. ~/.claude.json, .cursor/mcp.json, or mcp_config.json):");
+            println!("{}", serde_json::to_string_pretty(&cfg)?);
+        }
+        Cmd::Doctor { vault, repair } => {
+            let model_dir = api::resolve_model_dir(cli.model.as_deref());
+            let mut m = open_live_vault(&cli, vault)?;
+            if *repair {
+                let rr = m.doctor_repair()?;
+                let rep = m.doctor(Some(&model_dir));
+                println!("{}", serde_json::to_string_pretty(&json!({"repair": rr, "report": rep}))?);
+                if !rep.ok {
+                    std::process::exit(1);
+                }
+            } else {
+                let rep = m.doctor(Some(&model_dir));
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+                if !rep.ok {
+                    std::process::exit(1);
+                }
             }
         }
         Cmd::Import { vault, source, user, assistant } => {

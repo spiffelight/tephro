@@ -131,7 +131,7 @@ fn write_lines<T: Serialize>(path: &Path, rows: &[T]) -> Result<()> {
         writeln!(f, "{}", serde_json::to_string(r)?)?;
     }
     f.flush()?;
-    drop(f);
+    f.into_inner()?.sync_all()?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -222,7 +222,7 @@ impl Store {
     /// from the vault on this open.
     pub fn load_snapshot(&self) -> Result<HashMap<String, SnapEntry>> {
         let _ = std::fs::remove_file(self.dir.join("snapshot.bin"));
-        let (log, payloads) = RecordLog::open(&self.dir.join("snapshot.log"), SNAP_MAGIC)?;
+        let (log, payloads) = RecordLog::open_or_reset(&self.dir.join("snapshot.log"), SNAP_MAGIC)?;
         *self.snap.lock().unwrap() = Some(log);
         Ok(payloads
             .into_iter()
@@ -268,7 +268,7 @@ impl Store {
 
     /// Open the index log: per note (keyed by relative path), its file hash and indexed data.
     pub fn load_index(&self) -> Result<HashMap<String, Vec<u8>>> {
-        let (log, payloads) = RecordLog::open(&self.dir.join("index.log"), INDEX_MAGIC)?;
+        let (log, payloads) = RecordLog::open_or_reset(&self.dir.join("index.log"), INDEX_MAGIC)?;
         *self.index.lock().unwrap() = Some(log);
         Ok(payloads)
     }

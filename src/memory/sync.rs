@@ -78,12 +78,106 @@ impl IndexRecord {
         }
         Some(Self { hash, model, passage_chars, passages })
     }
+
+    /// Lightweight decode skipping `Vec<f32>` allocations when vectors come from a zero-copy `mmap` slab.
+    fn decode_terms_only(b: &[u8], expected_dim: usize) -> Option<(u64, String, u32, Vec<(u32, Vec<(String, u16)>)>)> {
+        let mut i = 0usize;
+        let mut take = |n: usize| -> Option<&[u8]> {
+            let s = b.get(i..i + n)?;
+            i += n;
+            Some(s)
+        };
+        let u16_ = |s: &[u8]| u16::from_le_bytes([s[0], s[1]]);
+        let u32_ = |s: &[u8]| u32::from_le_bytes(s.try_into().unwrap());
+        let hash = u64::from_le_bytes(take(8)?.try_into().ok()?);
+        let ml = u16_(take(2)?) as usize;
+        let model = String::from_utf8(take(ml)?.to_vec()).ok()?;
+        let passage_chars = u32_(take(4)?);
+        let np = u32_(take(4)?) as usize;
+        let mut passages = Vec::with_capacity(np);
+        for _ in 0..np {
+            let tokens = u32_(take(4)?);
+            let nt = u32_(take(4)?) as usize;
+            let mut terms = Vec::with_capacity(nt);
+            for _ in 0..nt {
+                let tl = u16_(take(2)?) as usize;
+                let t = String::from_utf8(take(tl)?.to_vec()).ok()?;
+                terms.push((t, u16_(take(2)?)));
+            }
+            let d = u32_(take(4)?) as usize;
+            if d != expected_dim {
+                return None;
+            }
+            let _ = take(d * 4)?;
+            passages.push((tokens, terms));
+        }
+        Some((hash, model, passage_chars, passages))
+    }
+}
+
+fn slab_fingerprint(model: &str, passage_chars: u32, dim: usize, ordered_notes: &[(String, u64, usize)]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    mix(b"TPVSLAB1:");
+    mix(model.as_bytes());
+    mix(&passage_chars.to_le_bytes());
+    mix(&(dim as u32).to_le_bytes());
+    mix(&(ordered_notes.len() as u64).to_le_bytes());
+    for (rel, src_hash, n_parts) in ordered_notes {
+        mix(rel.as_bytes());
+        mix(&[0]);
+        mix(&src_hash.to_le_bytes());
+        mix(&(*n_parts as u32).to_le_bytes());
+    }
+    h
+}
+
+fn read_current_slab_path(vault: &Path) -> Option<PathBuf> {
+    let cur = std::fs::read_to_string(vault.join(".tephro").join("vecs.current")).ok()?;
+    let name = cur.trim();
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        return None;
+    }
+    let p = vault.join(".tephro").join(name);
+    p.exists().then_some(p)
+}
+
+fn write_current_slab_pointer(vault: &Path, filename: &str) -> Result<()> {
+    use std::io::Write;
+    let dir = vault.join(".tephro");
+    std::fs::create_dir_all(&dir)?;
+    let tmp = dir.join("vecs.current.tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(filename.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, dir.join("vecs.current"))?;
+    Ok(())
+}
+
+fn cleanup_old_slabs(vault: &Path, keep_name: &str) {
+    let dir = vault.join(".tephro");
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("vecs-") && name.ends_with(".slab") && name != keep_name {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
 }
 
 impl Tephro {
     /// Index notes, reusing cached vectors and term counts when file hash, embedder, and
-    /// passage size match. Returns `(reused, reindexed)`.
-    pub(super) fn load_notes(&mut self, notes: Vec<Note>, hashes: Vec<u64>, cached: HashMap<String, Vec<u8>>) -> (usize, usize) {
+    /// passage size match. When a valid `TPVSLAB1` matches the vault fingerprint, maps the
+    /// quantized vector & IVF slab zero-copy via `mmap` (skipping all f32 vector decoding and
+    /// k-means IVF rebuild). Returns `(reused, reindexed, from_mmap_slab)`.
+    pub(super) fn load_notes(&mut self, notes: Vec<Note>, hashes: Vec<u64>, cached: HashMap<String, Vec<u8>>) -> (usize, usize, bool) {
         for (i, n) in notes.iter().enumerate() {
             if n.note_type == NoteType::Entity {
                 self.alias.add(&n.title, i as u32);
@@ -120,12 +214,62 @@ impl Tephro {
             self.by_created.sort_unstable_by_key(|&(t, _)| t);
             self.vecs.finalize_ivf();
             if self.obsidian { self.resolve_all_obsidian_links(); }
-            return (0, count);
+            return (0, count, false);
         }
         let model = self.index_model();
         let pc = self.cfg.effective_index_passage_chars() as u32;
         let dim = self.embedder.dim();
         let parts: Vec<Vec<String>> = notes.par_iter().map(|n| self.passages_of(n)).collect();
+
+        // Fast zero-copy `mmap` path: when no secondary reranker is configured and `.tephro/vecs.current`
+        // points to a `TPVSLAB1` whose fingerprint and row count match the live vault exactly, map the
+        // quantized vector + IVF slab directly and decode only BM25 term counts (zero f32 decode/IVF build).
+        if self.rerank.is_none() && !notes.is_empty() {
+            if let Some(vault) = self.backend.path().map(Path::to_path_buf) {
+                if let Some(slab_path) = read_current_slab_path(&vault) {
+                    let ordered: Option<Vec<(String, u64, usize)>> = notes
+                        .iter()
+                        .zip(&parts)
+                        .enumerate()
+                        .map(|(k, (n, p))| Some((self.rel_of(n)?, hashes.get(k).copied()?, p.len())))
+                        .collect();
+                    if let Some(ordered) = ordered {
+                        let total_rows: usize = ordered.iter().map(|x| x.2).sum();
+                        let fp = slab_fingerprint(&model, pc, dim, &ordered);
+                        if let Ok(Some(slab)) = VecIndex::load_mmap_slab(&slab_path, fp, self.cfg.int8_threshold) {
+                            if slab.len() == total_rows {
+                                let decoded_terms: Vec<Option<Vec<(Vec<(String, u16)>, u32)>>> = ordered
+                                    .par_iter()
+                                    .map(|(rel, h, np)| {
+                                        let (rh, rm, rpc, ps) = IndexRecord::decode_terms_only(cached.get(rel)?, dim)?;
+                                        (rh == *h && rm == model && rpc == pc && ps.len() == *np)
+                                            .then(|| ps.into_iter().map(|(tok, t)| (t, tok)).collect())
+                                    })
+                                    .collect();
+                                if decoded_terms.iter().all(Option::is_some) {
+                                    let count = notes.len();
+                                    self.vecs = slab;
+                                    self.notes.reserve(count);
+                                    self.bulk_loading = true;
+                                    let mut row_cursor = 0u32;
+                                    for (k, ((n, p), t_opt)) in notes.into_iter().zip(parts).zip(decoded_terms).enumerate() {
+                                        let idx = self.index_note_mapped(n, &p, &mut row_cursor, t_opt);
+                                        self.notes[idx as usize].src_hash = hashes.get(k).copied().unwrap_or(0);
+                                    }
+                                    self.bulk_loading = false;
+                                    self.by_created.sort_unstable_by_key(|&(t, _)| t);
+                                    if self.obsidian {
+                                        self.resolve_all_obsidian_links();
+                                    }
+                                    return (count, 0, true);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let reuse: Vec<Option<IndexRecord>> = notes
             .par_iter()
             .zip(&parts)
@@ -180,7 +324,7 @@ impl Tephro {
         if self.obsidian {
             self.resolve_all_obsidian_links();
         }
-        (reused, reindexed)
+        (reused, reindexed, false)
     }
 
     pub(super) fn rel_of(&self, n: &Note) -> Option<String> {
@@ -234,6 +378,61 @@ impl Tephro {
         report.index_written = encoded.len();
         store.index_put_batch(&encoded)?;
         report.compacted.extend(store.checkpoint()?);
+
+        // Persist a generation-named zero-copy `TPVSLAB1` mmap slab whenever vectors are quantized
+        // (int8) and either unmapped, updated since last checkpoint, or missing `vecs.current`.
+        // Reorders rows into `stat_walk` path order if needed so the very next `open()` hits mmap.
+        let vault_path = vault.to_path_buf();
+        let slab_needed = self.vecs.is_int8()
+            && self.rerank.is_none()
+            && (!self.vecs.is_mapped()
+                || report.index_written > 0
+                || self.vecs.tail_bytes() > 0
+                || read_current_slab_path(&vault_path).is_none());
+        if slab_needed {
+            let mut live_by_path: Vec<(PathBuf, String, u64, Vec<usize>)> = Vec::new();
+            let mut all_valid = true;
+            for rec in &self.notes {
+                if !rec.is_live() {
+                    continue;
+                }
+                let Some(ref p) = rec.note.path else {
+                    all_valid = false;
+                    break;
+                };
+                if rec.src_hash == 0 {
+                    all_valid = false;
+                    break;
+                }
+                let rel = rel_path(&vault_path, p);
+                live_by_path.push((p.clone(), rel, rec.src_hash, rec.rows.iter().map(|&r| r as usize).collect()));
+            }
+            if all_valid && !live_by_path.is_empty() {
+                live_by_path.sort_by(|a, b| a.0.cmp(&b.0));
+                let ordered_meta: Vec<(String, u64, usize)> = live_by_path
+                    .iter()
+                    .map(|(_, rel, h, rows)| (rel.clone(), *h, rows.len()))
+                    .collect();
+                let row_order: Vec<usize> = live_by_path.iter().flat_map(|x| x.3.iter().copied()).collect();
+                let is_identity = self.dead.count_ones() == 0
+                    && row_order.len() == self.vecs.len()
+                    && row_order.iter().enumerate().all(|(i, &r)| i == r);
+                let fp = slab_fingerprint(&model, pc, self.embedder.dim(), &ordered_meta);
+                let slab_name = format!("vecs-{}.slab", ulid::Ulid::new());
+                let slab_path = vault_path.join(".tephro").join(&slab_name);
+                if self.vecs.save_slab_reordered(&slab_path, fp, &row_order)? {
+                    write_current_slab_pointer(&vault_path, &slab_name)?;
+                    if is_identity {
+                        if let Some(mapped) = VecIndex::load_mmap_slab(&slab_path, fp, self.cfg.int8_threshold)? {
+                            // Swap drops the previous Arc<Mmap> handle BEFORE deleting old slabs (Windows-safe!).
+                            self.vecs = mapped;
+                        }
+                    }
+                    cleanup_old_slabs(&vault_path, &slab_name);
+                }
+            }
+        }
+
         report.ms = t.elapsed().as_secs_f64() * 1000.0;
         Ok(report)
     }
@@ -293,9 +492,10 @@ impl Tephro {
         }
         m.backend = VaultBackend::Open { path: vault.to_path_buf(), store, watch: None };
         let t = Instant::now();
-        let (reused, reindexed) = m.load_notes(notes, hashes, cached);
+        let (reused, reindexed, from_mmap_slab) = m.load_notes(notes, hashes, cached);
         report.from_index = reused;
         report.reindexed = reindexed;
+        report.from_mmap_slab = from_mmap_slab;
         report.index_ms = t.elapsed().as_secs_f64() * 1000.0;
         m.last_open = report;
         m.load_learned_aliases()?;

@@ -249,7 +249,17 @@ export class TephroClient {
     return this.call("ingest_dir", { path, ...opts });
   }
 
-  /** Run non-destructive vault, marks/journal, and model SHA-256 diagnostics. */
+  /** Explain how `query` ranked top memories with 14-feature contributions and optional `compare` id. */
+  async explain(query, opts = {}) {
+    return this.call("explain", { query, ...opts });
+  }
+
+  /** Incrementally ingest recent Git commit history (messages + file stats) from a local repo. */
+  async ingestGit(path, opts = {}) {
+    return this.call("ingest_git", { path, ...opts });
+  }
+
+  /** Run vault, marks/journal, mmap slab, and model SHA-256 diagnostics (pass `{ repair: true }` to clean). */
   async doctor(opts = {}) {
     return this.call("doctor", opts);
   }

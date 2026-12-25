@@ -34,7 +34,7 @@ impl RecordKind {
 pub struct RecordLog {
     path: PathBuf,
     magic: &'static [u8],
-    file: std::fs::File,
+    file: Option<std::fs::File>,
     end: u64,
     /// key → (record offset, key length, payload length)
     live: HashMap<String, (u64, u32, u32)>,
@@ -49,28 +49,51 @@ fn rec_len(key_len: u32, payload_len: u32) -> u64 {
 impl RecordLog {
     /// Open (or create) the log, returning it with every live payload by key.
     pub fn open(path: &Path, magic: &'static [u8]) -> Result<(Self, HashMap<String, Vec<u8>>)> {
+        Self::open_inner(path, magic, false)
+    }
+
+    /// Open a derived cache log, resetting cleanly to an empty log if its magic header is
+    /// truncated or corrupted (so a damaged derived cache never prevents opening a vault).
+    pub fn open_or_reset(path: &Path, magic: &'static [u8]) -> Result<(Self, HashMap<String, Vec<u8>>)> {
+        Self::open_inner(path, magic, true)
+    }
+
+    fn open_inner(path: &Path, magic: &'static [u8], reset_on_bad_magic: bool) -> Result<(Self, HashMap<String, Vec<u8>>)> {
         let bytes = std::fs::read(path).unwrap_or_default();
         let mut payloads = HashMap::new();
         let mut live = HashMap::new();
         let mut dead = 0u64;
         let mut i = magic.len();
         if !bytes.starts_with(magic) {
-            if !bytes.is_empty() {
+            if !bytes.is_empty() && !reset_on_bad_magic {
                 bail!("{} is not a {:?} log", path.display(), String::from_utf8_lossy(magic));
             }
-            std::fs::write(path, magic)?;
+            if !bytes.is_empty() {
+                eprintln!(
+                    "tephro: resetting corrupt derived log {} (will rebuild automatically)",
+                    path.display()
+                );
+            }
+            let mut f = std::fs::File::create(path)?;
+            f.write_all(magic)?;
+            f.sync_all()?;
         } else {
-            let u32_at = |i: usize| bytes.get(i..i + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap()));
+            let u32_at = |idx: usize| -> Option<u32> {
+                let end = idx.checked_add(4)?;
+                Some(u32::from_le_bytes(bytes.get(idx..end)?.try_into().ok()?))
+            };
             loop {
                 let start = i;
                 let Some(kind) = bytes.get(i).copied().and_then(RecordKind::from_byte) else { break };
-                let Some(kl) = u32_at(i + 1) else { break };
-                let k0 = i + 5;
-                let Some(key) = bytes.get(k0..k0 + kl as usize) else { break };
-                let Some(pl) = u32_at(k0 + kl as usize) else { break };
-                let p0 = k0 + kl as usize + 4;
-                let Some(payload) = bytes.get(p0..p0 + pl as usize) else { break };
-                i = p0 + pl as usize;
+                let Some(kl) = u32_at(i.saturating_add(1)) else { break };
+                let Some(k0) = i.checked_add(5) else { break };
+                let Some(k1) = k0.checked_add(kl as usize) else { break };
+                let Some(key) = bytes.get(k0..k1) else { break };
+                let Some(pl) = u32_at(k1) else { break };
+                let Some(p0) = k1.checked_add(4) else { break };
+                let Some(p1) = p0.checked_add(pl as usize) else { break };
+                let Some(payload) = bytes.get(p0..p1) else { break };
+                i = p1;
                 match kind {
                     RecordKind::Live => {
                         let key = String::from_utf8_lossy(key).into_owned();
@@ -90,7 +113,7 @@ impl RecordLog {
         if file.metadata()?.len() != end {
             file.set_len(end)?; // drop a torn tail
         }
-        let me = Self { path: path.to_path_buf(), magic, file, end, live, dead, unsynced: false };
+        let me = Self { path: path.to_path_buf(), magic, file: Some(file), end, live, dead, unsynced: false };
         // A key superseded inside the file but not scrubbed (crash between append and
         // scrub) is found by the walk above: scrub it now (skipped when dead == 0).
         if me.dead > 0 {
@@ -99,20 +122,34 @@ impl RecordLog {
         Ok((me, payloads))
     }
 
+    fn file_mut(&mut self) -> Result<&mut std::fs::File> {
+        if self.file.is_none() {
+            self.file = Some(std::fs::OpenOptions::new().read(true).write(true).open(&self.path)?);
+        }
+        Ok(self.file.as_mut().unwrap())
+    }
+
     fn scrub_shadowed(&self, bytes: &[u8]) -> Result<()> {
         let mut i = self.magic.len();
-        let mut f = self.file.try_clone()?;
+        let Some(ref f0) = self.file else { return Ok(()) };
+        let mut f = f0.try_clone()?;
         while (i as u64) < self.end {
-            let kind = RecordKind::from_byte(bytes[i]);
-            let kl = u32::from_le_bytes(bytes[i + 1..i + 5].try_into().unwrap());
-            let pl = u32::from_le_bytes(bytes[i + 5 + kl as usize..i + 9 + kl as usize].try_into().unwrap());
-            if kind == Some(RecordKind::Live) {
-                let key = String::from_utf8_lossy(&bytes[i + 5..i + 5 + kl as usize]);
+            let Some(kind) = bytes.get(i).copied().and_then(RecordKind::from_byte) else { break };
+            let Some(k0) = i.checked_add(5) else { break };
+            let Some(kl_b) = bytes.get(i + 1..k0) else { break };
+            let kl = u32::from_le_bytes(kl_b.try_into().unwrap());
+            let Some(k1) = k0.checked_add(kl as usize) else { break };
+            let Some(p0) = k1.checked_add(4) else { break };
+            let Some(pl_b) = bytes.get(k1..p0) else { break };
+            let pl = u32::from_le_bytes(pl_b.try_into().unwrap());
+            let Some(next) = p0.checked_add(pl as usize) else { break };
+            if kind == RecordKind::Live {
+                let key = String::from_utf8_lossy(&bytes[k0..k1]);
                 if self.live.get(key.as_ref()).is_some_and(|(off, _, _)| *off != i as u64) {
                     scrub_at(&mut f, i as u64, kl, pl)?;
                 }
             }
-            i += rec_len(kl, pl) as usize;
+            i = next;
         }
         Ok(())
     }
@@ -146,12 +183,14 @@ impl RecordLog {
         rec.extend_from_slice(key.as_bytes());
         rec.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         rec.extend_from_slice(payload);
-        self.file.seek(SeekFrom::Start(self.end))?;
-        self.file.write_all(&rec)?;
         let at = self.end;
+        let f = self.file_mut()?;
+        f.seek(SeekFrom::Start(at))?;
+        f.write_all(&rec)?;
         self.end += rec.len() as u64;
         if let Some((off, kl, pl)) = self.live.insert(key.to_string(), (at, key.len() as u32, payload.len() as u32)) {
-            scrub_at(&mut self.file, off, kl, pl)?;
+            let f = self.file_mut()?;
+            scrub_at(f, off, kl, pl)?;
             self.dead += rec_len(kl, pl);
         }
         self.unsynced = true;
@@ -182,12 +221,15 @@ impl RecordLog {
             buf.extend_from_slice(pb);
             cur += rec_len(kb.len() as u32, pb.len() as u32);
         }
-        self.file.seek(SeekFrom::Start(self.end))?;
-        self.file.write_all(&buf)?;
+        let start = self.end;
+        let f = self.file_mut()?;
+        f.seek(SeekFrom::Start(start))?;
+        f.write_all(&buf)?;
         self.end = cur;
         for ((k, _), (at, kl, pl)) in items.iter().zip(offsets) {
             if let Some((off, okl, opl)) = self.live.insert(k.as_ref().to_string(), (at, kl, pl)) {
-                scrub_at(&mut self.file, off, okl, opl)?;
+                let f = self.file_mut()?;
+                scrub_at(f, off, okl, opl)?;
                 self.dead += rec_len(okl, opl);
             }
         }
@@ -198,7 +240,8 @@ impl RecordLog {
     /// Remove `key`: its record is scrubbed in place, so neither key nor payload remains.
     pub fn remove(&mut self, key: &str) -> Result<bool> {
         let Some((off, kl, pl)) = self.live.remove(key) else { return Ok(false) };
-        scrub_at(&mut self.file, off, kl, pl)?;
+        let f = self.file_mut()?;
+        scrub_at(f, off, kl, pl)?;
         self.dead += rec_len(kl, pl);
         self.unsynced = true;
         Ok(true)
@@ -207,18 +250,19 @@ impl RecordLog {
     /// Make every write so far durable.
     pub fn flush(&mut self) -> Result<()> {
         if self.unsynced {
-            self.file.sync_data()?;
+            self.file_mut()?.sync_data()?;
             self.unsynced = false;
         }
         Ok(())
     }
 
     /// Rewrite only live records into a fresh file when dead space passes `threshold`.
-    /// Returns whether it compacted.
+    /// Drops the active file handle before renaming so NTFS/Windows never hits sharing violations.
     pub fn compact_if(&mut self, threshold: f64, min_dead_bytes: u64) -> Result<bool> {
         if self.dead_fraction() < threshold || self.dead < min_dead_bytes {
             return Ok(false);
         }
+        self.flush()?;
         let bytes = std::fs::read(&self.path)?;
         let mut keys: Vec<(&String, &(u64, u32, u32))> = self.live.iter().collect();
         keys.sort_by_key(|(_, v)| v.0);
@@ -235,8 +279,11 @@ impl RecordLog {
             t.write_all(&out)?;
             t.sync_all()?;
         }
-        std::fs::rename(&tmp, &self.path)?;
-        self.file = std::fs::OpenOptions::new().read(true).write(true).open(&self.path)?;
+        // Close our open write handle before renaming over `self.path` (required on Windows NTFS).
+        self.file = None;
+        let res = std::fs::rename(&tmp, &self.path);
+        self.file = Some(std::fs::OpenOptions::new().read(true).write(true).open(&self.path)?);
+        res?;
         self.end = out.len() as u64;
         self.live = live;
         self.dead = 0;

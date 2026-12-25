@@ -80,7 +80,30 @@ pub fn tools() -> Value {
          "inputSchema": {"type": "object", "required": ["turn_id"], "properties": {
             "turn_id": s("string", "From recall/resolve"), "used": arr("Ids used in the reply"),
             "rejected": arr("Ids that were wrong"), "correct": s("string", "The id actually meant"),
-            "correct_none": s("boolean", "True if no memory was meant")}}}
+            "correct_none": s("boolean", "True if no memory was meant")}}},
+        {"name": "explain", "description": "Explain how a recall query ranked top memories with 14-feature contributions, matched terms, and optional comparison against another memory id.",
+         "inputSchema": {"type": "object", "required": ["query"], "properties": {
+            "query": s("string", "Query to explain"),
+            "k": s("integer", "Items to explain (default 8)"),
+            "compare": s("string", "Optional memory id to compare head-to-head against rank #1")}}},
+        {"name": "consolidate", "description": "Run reversible zero-LLM memory hygiene (deduplicate, supersede outdated facts, surface conflicts). Use dry_run=true to preview.",
+         "inputSchema": {"type": "object", "properties": {
+            "dry_run": s("boolean", "Preview actions without mutating marks"),
+            "full_scan": s("boolean", "Ignore watermark and rescan all live notes")}}},
+        {"name": "undo_consolidate", "description": "Atomically roll back a previous consolidate pass by its op_id.",
+         "inputSchema": {"type": "object", "required": ["op_id"], "properties": {
+            "op_id": s("string", "The op_id returned by consolidate")}}},
+        {"name": "ingest_dir", "description": "Incrementally ingest a .gitignore-aware code repository or folder with symbol headers.",
+         "inputSchema": {"type": "object", "required": ["path"], "properties": {
+            "path": s("string", "Directory path to ingest"),
+            "extensions": arr("Optional list of file extensions without leading dot")}}},
+        {"name": "ingest_git", "description": "Incrementally ingest recent git commit history (messages + file stats) from a local repository.",
+         "inputSchema": {"type": "object", "required": ["path"], "properties": {
+            "path": s("string", "Git repository directory path"),
+            "max_commits": s("integer", "Maximum recent commits to scan (default 100)")}}},
+        {"name": "doctor", "description": "Verify vault health, marks/journal consistency, stale .tmp artifacts, mmap slab status, and model checksums.",
+         "inputSchema": {"type": "object", "properties": {
+            "repair": s("boolean", "Safely remove stale .tmp/slab artifacts and prune orphaned marks")}}}
     ])
 }
 
@@ -91,7 +114,7 @@ pub fn openai_tools() -> Value {
         list.as_array()
             .into_iter()
             .flatten()
-            .filter(|t| t["name"] != "resolve")
+            .filter(|t| matches!(t["name"].as_str(), Some("recall" | "get" | "remember" | "forget" | "feedback")))
             .map(|t| json!({"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["inputSchema"]}}))
             .collect(),
     )
@@ -607,24 +630,7 @@ pub fn call(m: &mut Tephro, name: &str, a: &Value) -> Result<Value> {
     Ok(match name {
         "recall" => {
             let query = a["query"].as_str().context("query is required")?;
-            let filters = Filters {
-                when: a["when"].as_str().and_then(time_span),
-                about: a["about"].as_str().map(str::to_string),
-                note_type: a["type"].as_str().map(note_type).transpose()?,
-                transcript: a["transcript"].as_bool(),
-            };
-            let t = at(a, "as_of");
-            let opts = QueryOpts {
-                retrieval: Plan::parse(a, false)?.retrieval,
-                now: t,
-                as_of: t,
-                context_since: at(a, "context_since"),
-                conv: a["conv"].as_str().map(str::to_string),
-                exclude: strs(&a["exclude"]),
-                round: a["round"].as_u64().unwrap_or(0) as u32,
-                k: a["k"].as_u64().unwrap_or(8) as usize,
-                filters,
-            };
+            let opts = recall_opts(a)?;
             serde_json::to_value(m.recall(query, &opts))?
         }
         "resolve" => {
@@ -715,9 +721,26 @@ pub fn call(m: &mut Tephro, name: &str, a: &Value) -> Result<Value> {
             };
             serde_json::to_value(crate::import::ingest_dir(m, dir, &opts)?)?
         }
+        "ingest_git" => {
+            let repo = Path::new(a["path"].as_str().context("path is required")?);
+            let max_commits = a["max_commits"].as_u64().unwrap_or(100) as usize;
+            serde_json::to_value(crate::import::ingest_git(m, repo, max_commits)?)?
+        }
+        "explain" => {
+            let q = a["query"].as_str().context("query is required")?;
+            let opts = recall_opts(a)?;
+            let compare = a["compare"].as_str();
+            serde_json::to_value(m.explain(q, &opts, compare))?
+        }
         "doctor" => {
             let model_dir = a["model_dir"].as_str().map(Path::new);
-            serde_json::to_value(m.doctor(model_dir))?
+            if a["repair"].as_bool().unwrap_or(false) {
+                let repair = m.doctor_repair()?;
+                let report = m.doctor(model_dir);
+                json!({ "repair": repair, "report": report })
+            } else {
+                serde_json::to_value(m.doctor(model_dir))?
+            }
         }
         "import" => {
             let rep = if !a["data"].is_null() {
@@ -748,6 +771,27 @@ pub fn call(m: &mut Tephro, name: &str, a: &Value) -> Result<Value> {
         "openai_tools" => openai_tools(),
         "instructions" => json!(INSTRUCTIONS),
         other => bail!("unknown tool {other}"),
+    })
+}
+
+fn recall_opts(a: &Value) -> Result<QueryOpts> {
+    let filters = Filters {
+        when: a["when"].as_str().and_then(time_span),
+        about: a["about"].as_str().map(str::to_string),
+        note_type: a["type"].as_str().map(note_type).transpose()?,
+        transcript: a["transcript"].as_bool(),
+    };
+    let t = at(a, "as_of");
+    Ok(QueryOpts {
+        retrieval: Plan::parse(a, false)?.retrieval,
+        now: t,
+        as_of: t,
+        context_since: at(a, "context_since"),
+        conv: a["conv"].as_str().map(str::to_string),
+        exclude: strs(&a["exclude"]),
+        round: a["round"].as_u64().unwrap_or(0) as u32,
+        k: a["k"].as_u64().unwrap_or(8) as usize,
+        filters,
     })
 }
 

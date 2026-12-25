@@ -30,6 +30,10 @@ test("TephroClient handles single-vault, tenant routing, afterTurn, and errors",
         res.end(JSON.stringify({ op_id: parsed?.op_id, restored_notes: 2 }));
       } else if (req.url.endsWith("/ingest_dir")) {
         res.end(JSON.stringify({ scanned: 3, ingested: 2, updated: 0, skipped_unchanged: 1, skipped_ignored: 0 }));
+      } else if (req.url.endsWith("/ingest_git")) {
+        res.end(JSON.stringify({ scanned: 5, ingested: 5, skipped_existing: 0 }));
+      } else if (req.url.endsWith("/explain")) {
+        res.end(JSON.stringify({ query: parsed?.query, status: "confident", none_p: 0.05, margin: 0.8, items: [] }));
       } else if (req.url.endsWith("/doctor")) {
         res.end(JSON.stringify({ ok: true, live_notes: 2, warnings: [], errors: [] }));
       } else {
@@ -69,6 +73,10 @@ test("TephroClient handles single-vault, tenant routing, afterTurn, and errors",
 
     const ing = await alice.ingestDir("/repo", { extensions: ["rs", "md"] });
     assert.equal(ing.ingested, 2);
+    const gitRep = await alice.ingestGit("/repo", { max_commits: 10 });
+    assert.equal(gitRep.ingested, 5);
+    const exp = await alice.explain("test query", { k: 5 });
+    assert.equal(exp.status, "confident");
     const doc = await alice.doctor();
     assert.equal(doc.ok, true);
 

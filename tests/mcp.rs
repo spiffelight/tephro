@@ -64,7 +64,10 @@ fn full_session_over_stdio() {
 
     let tools = s.request("tools/list", json!({}));
     let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["recall", "resolve", "get", "remember", "forget", "feedback"]);
+    assert_eq!(names, [
+        "recall", "resolve", "get", "remember", "forget", "feedback",
+        "explain", "consolidate", "undo_consolidate", "ingest_dir", "ingest_git", "doctor",
+    ]);
 
     let args = json!({"title": "Cabin trip", "body": "A rainy week at the lake cabin in July with Anna.", "op_id": "op-1", "when": "2025-07-10"});
     let (r, err) = s.tool("remember", args.clone());

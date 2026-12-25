@@ -1,6 +1,10 @@
 use std::cmp::{Ordering, Reverse};
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashSet};
+use std::io::Write;
+use std::path::Path;
+use std::sync::Arc;
 
+use anyhow::Result;
 use rayon::prelude::*;
 
 /// A growable bitmap, used for tombstones and per-query exclusion masks.
@@ -144,12 +148,103 @@ pub struct Scan {
     pub live: usize,
 }
 
+const SLAB_MAGIC: &[u8; 8] = b"TPVSLAB1";
+
+/// Contiguous `i8` code backing store supporting either heap-owned vectors or a zero-copy
+/// read-only `mmap` slab plus an append-only `tail` for post-open writes.
+pub(crate) enum CodeSlab {
+    Owned(Vec<i8>),
+    Mapped {
+        mmap: Arc<memmap2::Mmap>,
+        offset: usize,
+        len: usize,
+        tail: Vec<i8>,
+    },
+}
+
+impl CodeSlab {
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Owned(v) => v.len(),
+            Self::Mapped { len, tail, .. } => *len + tail.len(),
+        }
+    }
+
+    #[inline]
+    fn is_mapped(&self) -> bool {
+        matches!(self, Self::Mapped { .. })
+    }
+
+    #[inline]
+    fn mapped_bytes(&self) -> usize {
+        match self {
+            Self::Owned(_) => 0,
+            Self::Mapped { len, .. } => *len,
+        }
+    }
+
+    #[inline]
+    fn tail_bytes(&self) -> usize {
+        match self {
+            Self::Owned(_) => 0,
+            Self::Mapped { tail, .. } => tail.len(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, v: i8) {
+        match self {
+            Self::Owned(buf) => buf.push(v),
+            Self::Mapped { tail, .. } => tail.push(v),
+        }
+    }
+
+    #[inline]
+    fn row(&self, row: usize, dim: usize) -> &[i8] {
+        let start = row * dim;
+        match self {
+            Self::Owned(buf) => &buf[start..start + dim],
+            Self::Mapped { mmap, offset, len, tail } => {
+                if start < *len {
+                    // SAFETY: `offset + start + dim <= offset + len <= mmap.len()` is validated
+                    // on slab load, and `i8` has alignment 1.
+                    unsafe { std::slice::from_raw_parts(mmap.as_ptr().add(*offset + start) as *const i8, dim) }
+                } else {
+                    let t = start - *len;
+                    &tail[t..t + dim]
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn write_all_to(&self, w: &mut impl Write) -> Result<()> {
+        match self {
+            Self::Owned(buf) => {
+                let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len()) };
+                w.write_all(bytes)?;
+            }
+            Self::Mapped { mmap, offset, len, tail } => {
+                w.write_all(&mmap[*offset..*offset + *len])?;
+                if !tail.is_empty() {
+                    let bytes = unsafe { std::slice::from_raw_parts(tail.as_ptr() as *const u8, tail.len()) };
+                    w.write_all(bytes)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// int8 codes with per-dimension scales, centred on the corpus mean.
 /// x_j ≈ mean_j + scale_j * code_j / 127.
 pub(crate) struct Quant8 {
     mean: Vec<f32>,
     scale: Vec<f32>,
-    codes: Vec<i8>,
+    codes: CodeSlab,
+    zeroed_mapped: HashSet<u32>,
+    zero_code: Vec<i8>,
     ivf: Option<IvfQ8>,
     defer_ivf: bool,
 }
@@ -160,7 +255,7 @@ struct IvfQ8 {
     centroids: Vec<f32>,
     offsets: Vec<usize>,
     rows: Vec<u32>,
-    codes: Vec<i8>,
+    codes: CodeSlab,
     indexed_rows: usize,
     overflow_buckets: Vec<Vec<u32>>,
 }
@@ -256,7 +351,7 @@ impl IvfQ8 {
             centroids,
             offsets,
             rows,
-            codes,
+            codes: CodeSlab::Owned(codes),
             indexed_rows: n_rows,
             overflow_buckets: vec![Vec::new(); k],
         }
@@ -386,7 +481,7 @@ unsafe fn scan_ivf_bucket_avx2(
     if !any_masked {
         for pos in start..end {
             let r = *ivf.rows.get_unchecked(pos);
-            let code = ivf.codes.get_unchecked(pos * dim..(pos + 1) * dim);
+            let code = ivf.codes.row(pos, dim);
             let s = base + factor * dot_i8_avx2_inline(pw, code) as f32;
             sum += s as f64;
             sq += (s as f64) * (s as f64);
@@ -406,7 +501,7 @@ unsafe fn scan_ivf_bucket_avx2(
             if mask.get(r as usize) {
                 continue;
             }
-            let code = ivf.codes.get_unchecked(pos * dim..(pos + 1) * dim);
+            let code = ivf.codes.row(pos, dim);
             let s = base + factor * dot_i8_avx2_inline(pw, code) as f32;
             sum += s as f64;
             sq += (s as f64) * (s as f64);
@@ -501,14 +596,25 @@ impl Quant8 {
             let (_, v, _) = col.select_nth_unstable_by(idx, |a, b| a.total_cmp(b));
             scale[j] = v.max(1e-6);
         }
-        let mut q = Quant8 { mean, scale, codes: Vec::with_capacity(data.len()), ivf: None, defer_ivf: false };
+        let zero_code: Vec<i8> = (0..dim)
+            .map(|j| ((-mean[j] / scale[j]).clamp(-1.0, 1.0) * 127.0).round() as i8)
+            .collect();
+        let mut codes = Vec::with_capacity(data.len());
         for r in data.chunks_exact(dim) {
             for j in 0..dim {
-                let c = ((r[j] - q.mean[j]) / q.scale[j]).clamp(-1.0, 1.0) * 127.0;
-                q.codes.push(c.round() as i8);
+                let c = ((r[j] - mean[j]) / scale[j]).clamp(-1.0, 1.0) * 127.0;
+                codes.push(c.round() as i8);
             }
         }
-        q
+        Quant8 {
+            mean,
+            scale,
+            codes: CodeSlab::Owned(codes),
+            zeroed_mapped: HashSet::new(),
+            zero_code,
+            ivf: None,
+            defer_ivf: false,
+        }
     }
 
     fn push(&mut self, v: &[f32]) {
@@ -544,8 +650,12 @@ impl Quant8 {
         }
     }
 
+    #[inline]
     fn row(&self, row: usize, dim: usize) -> &[i8] {
-        &self.codes[row * dim..(row + 1) * dim]
+        if !self.zeroed_mapped.is_empty() && self.zeroed_mapped.contains(&(row as u32)) {
+            return &self.zero_code;
+        }
+        self.codes.row(row, dim)
     }
 
     /// q · decode(row), without allocating: q·mean + Σ q_j·scale_j·code_j / 127.
@@ -664,6 +774,335 @@ impl VecIndex {
         matches!(self.store, Store::Q8(_))
     }
 
+    pub fn is_mapped(&self) -> bool {
+        match &self.store {
+            Store::Q8(q) => q.codes.is_mapped(),
+            Store::F32(_) => false,
+        }
+    }
+
+    /// Bytes currently backed by zero-copy read-only `mmap` (both Q8 codes and IVF codes).
+    pub fn mapped_bytes(&self) -> usize {
+        match &self.store {
+            Store::Q8(q) => q.codes.mapped_bytes() + q.ivf.as_ref().map_or(0, |i| i.codes.mapped_bytes()),
+            Store::F32(_) => 0,
+        }
+    }
+
+    /// Heap bytes appended since the last `mmap` slab checkpoint.
+    pub fn tail_bytes(&self) -> usize {
+        match &self.store {
+            Store::Q8(q) => q.codes.tail_bytes(),
+            Store::F32(_) => 0,
+        }
+    }
+
+    /// Persist a quantized (`Q8`) index in a custom row permutation `row_order` (used when
+    /// live notes were appended out of `stat_walk` path order), so the next `open()` hits the
+    /// zero-copy `mmap` slab immediately.
+    pub fn save_slab_reordered(&self, path: &Path, fingerprint: u64, row_order: &[usize]) -> Result<bool> {
+        let Store::Q8(q) = &self.store else {
+            return Ok(false);
+        };
+        if row_order.len() == self.rows && row_order.iter().enumerate().all(|(i, &r)| i == r) {
+            return self.save_slab(path, fingerprint);
+        }
+        let dim = self.dim;
+        let mut codes = Vec::with_capacity(row_order.len() * dim);
+        for &r in row_order {
+            codes.extend_from_slice(q.row(r, dim));
+        }
+        let mut sum = vec![0.0f64; dim];
+        let mut live = 0usize;
+        for &r in row_order {
+            let v = q.decode(r, dim);
+            if v.iter().any(|x| *x != 0.0) {
+                sum.iter_mut().zip(&v).for_each(|(s, x)| *s += *x as f64);
+                live += 1;
+            }
+        }
+        let mut rq = Quant8 {
+            mean: q.mean.clone(),
+            scale: q.scale.clone(),
+            codes: CodeSlab::Owned(codes),
+            zeroed_mapped: HashSet::new(),
+            zero_code: q.zero_code.clone(),
+            ivf: None,
+            defer_ivf: false,
+        };
+        if row_order.len() >= 16_384 {
+            rq.ivf = Some(IvfQ8::build(&rq, dim, row_order.len()));
+        }
+        let tmp_idx = VecIndex {
+            #[cfg(feature = "ivf-pq")]
+            ivf: std::sync::OnceLock::new(),
+            dim,
+            rows: row_order.len(),
+            store: Store::Q8(rq),
+            int8_threshold: self.int8_threshold,
+            defer_ivf: false,
+            sum,
+            live,
+        };
+        tmp_idx.save_slab(path, fingerprint)
+    }
+
+    /// Persist a quantized (`Q8`) index — including pre-built `IvfQ8` buckets when present —
+    /// into a single zero-copy `TPVSLAB1` binary file suitable for instant `mmap` reopen.
+    /// Returns `Ok(false)` without writing if the index is not yet quantized (`Store::F32`).
+    pub fn save_slab(&self, path: &Path, fingerprint: u64) -> Result<bool> {
+        let Store::Q8(q) = &self.store else {
+            return Ok(false);
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let dim = self.dim;
+        let rows = self.rows;
+        // Rebuild IVF cleanly if overflow buckets accumulated or zeroed rows exist so the saved
+        // slab is compact, contiguous, and zero-overflow.
+        let owned_ivf = match &q.ivf {
+            Some(ivf) if ivf.indexed_rows == rows && ivf.overflow_buckets.iter().all(Vec::is_empty) => None,
+            Some(_) => Some(IvfQ8::build(q, dim, rows)),
+            None if rows >= 16_384 => Some(IvfQ8::build(q, dim, rows)),
+            None => None,
+        };
+        let ivf_ref = owned_ivf.as_ref().or(q.ivf.as_ref());
+        let has_ivf: u32 = if ivf_ref.is_some() { 1 } else { 0 };
+        let ivf_k: u32 = ivf_ref.map_or(0, |i| i.k as u32);
+        let ivf_rows_n: u32 = ivf_ref.map_or(0, |i| i.indexed_rows as u32);
+
+        let mut header = Vec::with_capacity(64 + dim * 16);
+        header.extend_from_slice(SLAB_MAGIC);
+        header.extend_from_slice(&fingerprint.to_le_bytes());
+        header.extend_from_slice(&(dim as u32).to_le_bytes());
+        header.extend_from_slice(&(rows as u32).to_le_bytes());
+        header.extend_from_slice(&(self.live as u32).to_le_bytes());
+        header.extend_from_slice(&has_ivf.to_le_bytes());
+        header.extend_from_slice(&ivf_k.to_le_bytes());
+        header.extend_from_slice(&ivf_rows_n.to_le_bytes());
+        for &s in &self.sum {
+            header.extend_from_slice(&s.to_le_bytes());
+        }
+        for &m in &q.mean {
+            header.extend_from_slice(&m.to_le_bytes());
+        }
+        for &sc in &q.scale {
+            header.extend_from_slice(&sc.to_le_bytes());
+        }
+        // Align Q8 codes to 8 bytes.
+        while header.len() % 8 != 0 {
+            header.push(0);
+        }
+
+        let mut ivf_meta = Vec::new();
+        if let Some(ivf) = ivf_ref {
+            for &c in &ivf.centroids {
+                ivf_meta.extend_from_slice(&c.to_le_bytes());
+            }
+            for &off in &ivf.offsets {
+                ivf_meta.extend_from_slice(&(off as u64).to_le_bytes());
+            }
+            for &r in &ivf.rows {
+                ivf_meta.extend_from_slice(&r.to_le_bytes());
+            }
+            while ivf_meta.len() % 8 != 0 {
+                ivf_meta.push(0);
+            }
+        }
+
+        let header_hash = crate::embed::fnv1a(&header) ^ crate::embed::fnv1a(&ivf_meta).rotate_left(17);
+
+        let tmp = path.with_extension("slab.tmp");
+        {
+            let file = std::fs::File::create(&tmp)?;
+            let mut w = std::io::BufWriter::with_capacity(1 << 20, file);
+            w.write_all(&header)?;
+            if q.zeroed_mapped.is_empty() {
+                q.codes.write_all_to(&mut w)?;
+            } else {
+                for r in 0..rows {
+                    let row = q.row(r, dim);
+                    let bytes = unsafe { std::slice::from_raw_parts(row.as_ptr() as *const u8, dim) };
+                    w.write_all(bytes)?;
+                }
+            }
+            if let Some(ivf) = ivf_ref {
+                // Pad between q8 codes and ivf_meta to 8 bytes.
+                let pad = (8 - ((rows * dim) % 8)) % 8;
+                if pad > 0 {
+                    w.write_all(&[0u8; 8][..pad])?;
+                }
+                w.write_all(&ivf_meta)?;
+                ivf.codes.write_all_to(&mut w)?;
+            }
+            w.write_all(&header_hash.to_le_bytes())?;
+            w.flush()?;
+            w.into_inner()?.sync_all()?;
+        }
+        std::fs::rename(&tmp, path)?;
+        Ok(true)
+    }
+
+    /// Memory-map a `TPVSLAB1` vector + IVF slab zero-copy.
+    /// Returns `Ok(None)` if the file is missing, truncated, corrupt, or has a mismatched fingerprint.
+    pub fn load_mmap_slab(path: &Path, expected_fingerprint: u64, int8_threshold: usize) -> Result<Option<Self>> {
+        let Ok(file) = std::fs::File::open(path) else {
+            return Ok(None);
+        };
+        let meta = file.metadata()?;
+        if meta.len() < 48 {
+            return Ok(None);
+        }
+        // SAFETY: Slab files are immutable once renamed into place; generation-named files ensure
+        // active mappings are never truncated or overwritten while mapped.
+        let mmap = Arc::new(unsafe { memmap2::Mmap::map(&file)? });
+        let b = &mmap[..];
+        if &b[0..8] != SLAB_MAGIC {
+            return Ok(None);
+        }
+        let fingerprint = u64::from_le_bytes(b[8..16].try_into().unwrap());
+        if fingerprint != expected_fingerprint {
+            return Ok(None);
+        }
+        let dim = u32::from_le_bytes(b[16..20].try_into().unwrap()) as usize;
+        let rows = u32::from_le_bytes(b[20..24].try_into().unwrap()) as usize;
+        let live = u32::from_le_bytes(b[24..28].try_into().unwrap()) as usize;
+        let has_ivf = u32::from_le_bytes(b[28..32].try_into().unwrap());
+        let ivf_k = u32::from_le_bytes(b[32..36].try_into().unwrap()) as usize;
+        let ivf_rows_n = u32::from_le_bytes(b[36..40].try_into().unwrap()) as usize;
+        if dim == 0 || live > rows || (has_ivf != 0 && has_ivf != 1) {
+            return Ok(None);
+        }
+
+        let mut pos = 40usize;
+        let sum_bytes = dim.checked_mul(8).ok_or_else(|| anyhow::anyhow!("dim overflow"))?;
+        let f32_bytes = dim.checked_mul(4).ok_or_else(|| anyhow::anyhow!("dim overflow"))?;
+        if pos + sum_bytes + f32_bytes * 2 > b.len() {
+            return Ok(None);
+        }
+        let sum: Vec<f64> = b[pos..pos + sum_bytes]
+            .chunks_exact(8)
+            .map(|c| f64::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        pos += sum_bytes;
+        let mean: Vec<f32> = b[pos..pos + f32_bytes]
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        pos += f32_bytes;
+        let scale: Vec<f32> = b[pos..pos + f32_bytes]
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        pos += f32_bytes;
+        while pos % 8 != 0 {
+            pos += 1;
+        }
+        let header_end = pos;
+        let q8_len = rows.checked_mul(dim).ok_or_else(|| anyhow::anyhow!("rows*dim overflow"))?;
+        let q8_off = pos;
+        pos = pos.checked_add(q8_len).ok_or_else(|| anyhow::anyhow!("q8 overflow"))?;
+        if pos + 8 > b.len() {
+            return Ok(None);
+        }
+
+        let mut ivf_meta_slice: &[u8] = &[];
+        let ivf = if has_ivf == 1 {
+            let pad = (8 - (q8_len % 8)) % 8;
+            pos += pad;
+            let ivf_meta_start = pos;
+            let cent_bytes = ivf_k.checked_mul(dim).and_then(|x| x.checked_mul(4)).unwrap_or(usize::MAX);
+            let off_bytes = (ivf_k + 1).checked_mul(8).unwrap_or(usize::MAX);
+            let rows_bytes = ivf_rows_n.checked_mul(4).unwrap_or(usize::MAX);
+            if ivf_k == 0 || ivf_rows_n != rows || pos.saturating_add(cent_bytes).saturating_add(off_bytes).saturating_add(rows_bytes) > b.len() {
+                return Ok(None);
+            }
+            let centroids: Vec<f32> = b[pos..pos + cent_bytes]
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                .collect();
+            pos += cent_bytes;
+            let offsets: Vec<usize> = b[pos..pos + off_bytes]
+                .chunks_exact(8)
+                .map(|c| u64::from_le_bytes(c.try_into().unwrap()) as usize)
+                .collect();
+            pos += off_bytes;
+            if offsets.last().copied() != Some(ivf_rows_n) || offsets.windows(2).any(|w| w[0] > w[1]) {
+                return Ok(None);
+            }
+            let ivf_rows_vec: Vec<u32> = b[pos..pos + rows_bytes]
+                .chunks_exact(4)
+                .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                .collect();
+            pos += rows_bytes;
+            while pos % 8 != 0 {
+                pos += 1;
+            }
+            ivf_meta_slice = &b[ivf_meta_start..pos];
+            let ivf_codes_off = pos;
+            let ivf_codes_len = ivf_rows_n.checked_mul(dim).unwrap_or(usize::MAX);
+            pos = pos.saturating_add(ivf_codes_len);
+            if pos + 8 != b.len() {
+                return Ok(None);
+            }
+            Some(IvfQ8 {
+                k: ivf_k,
+                centroids,
+                offsets,
+                rows: ivf_rows_vec,
+                codes: CodeSlab::Mapped {
+                    mmap: Arc::clone(&mmap),
+                    offset: ivf_codes_off,
+                    len: ivf_codes_len,
+                    tail: Vec::new(),
+                },
+                indexed_rows: ivf_rows_n,
+                overflow_buckets: vec![Vec::new(); ivf_k],
+            })
+        } else {
+            if pos + 8 != b.len() {
+                return Ok(None);
+            }
+            None
+        };
+
+        let expected_hash = crate::embed::fnv1a(&b[..header_end]) ^ crate::embed::fnv1a(ivf_meta_slice).rotate_left(17);
+        let stored_hash = u64::from_le_bytes(b[pos..pos + 8].try_into().unwrap());
+        if expected_hash != stored_hash {
+            return Ok(None);
+        }
+
+        let zero_code: Vec<i8> = (0..dim)
+            .map(|j| ((-mean[j] / scale[j]).clamp(-1.0, 1.0) * 127.0).round() as i8)
+            .collect();
+        let q = Quant8 {
+            mean,
+            scale,
+            codes: CodeSlab::Mapped {
+                mmap,
+                offset: q8_off,
+                len: q8_len,
+                tail: Vec::new(),
+            },
+            zeroed_mapped: HashSet::new(),
+            zero_code,
+            ivf,
+            defer_ivf: false,
+        };
+        Ok(Some(Self {
+            #[cfg(feature = "ivf-pq")]
+            ivf: std::sync::OnceLock::new(),
+            dim,
+            rows,
+            store: Store::Q8(q),
+            int8_threshold,
+            defer_ivf: false,
+            sum,
+            live,
+        }))
+    }
+
     /// Bytes held by the vectors themselves.
     pub fn bytes(&self) -> usize {
         match &self.store {
@@ -713,11 +1152,24 @@ impl VecIndex {
         }
         match &mut self.store {
             Store::F32(d) => d[row * dim..(row + 1) * dim].iter_mut().for_each(|x| *x = 0.0),
-            Store::Q8(q) => {
-                for j in 0..dim {
-                    q.codes[row * dim + j] = ((-q.mean[j] / q.scale[j]).clamp(-1.0, 1.0) * 127.0).round() as i8;
+            Store::Q8(q) => match &mut q.codes {
+                CodeSlab::Owned(buf) => {
+                    for j in 0..dim {
+                        buf[row * dim + j] = q.zero_code[j];
+                    }
                 }
-            }
+                CodeSlab::Mapped { len, tail, .. } => {
+                    let start = row * dim;
+                    if start < *len {
+                        q.zeroed_mapped.insert(row as u32);
+                    } else {
+                        let t = start - *len;
+                        for j in 0..dim {
+                            tail[t + j] = q.zero_code[j];
+                        }
+                    }
+                }
+            },
         }
     }
 
@@ -820,7 +1272,7 @@ impl VecIndex {
                             if any_masked && mask.get(r as usize) {
                                 continue;
                             }
-                            let code = &ivf.codes[pos * dim..(pos + 1) * dim];
+                            let code = ivf.codes.row(pos, dim);
                             let s = p.base + p.factor * dot_i8_fast(&p.w, code) as f32;
                             sum += s as f64;
                             sq += (s as f64) * (s as f64);
@@ -1404,6 +1856,63 @@ mod tests {
 
         let centered = idx.scan_centered(&q, 5, &mask);
         assert_eq!(centered.top[0].0, 77, "centered scan recovers the true signal row out of the shared cone");
+    }
+
+    #[test]
+    fn mmap_slab_roundtrip_matches_owned_bit_exact_and_handles_tail_zero_and_corruption() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+        let dim = 64;
+        let rows: Vec<Vec<f32>> = (0..600).map(|_| random_unit(&mut rng, dim)).collect();
+        let mut idx = VecIndex::new(dim, 200);
+        let mut mask = Bits::default();
+        for r in &rows {
+            idx.push(r);
+            mask.push(false);
+        }
+        assert!(idx.is_int8());
+        // Force IVF build on this small fixture to test both Q8 and IVF zero-copy mapping.
+        if let Store::Q8(ref mut q) = idx.store {
+            q.ivf = Some(IvfQ8::build(q, dim, idx.rows));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let slab_path = dir.path().join("vecs-test.slab");
+        let fp = 0x1234_5678_9abc_def0u64;
+        assert!(idx.save_slab(&slab_path, fp).unwrap());
+
+        // Mismatched fingerprint returns None cleanly.
+        assert!(VecIndex::load_mmap_slab(&slab_path, fp ^ 1, 200).unwrap().is_none());
+
+        // Valid fingerprint opens zero-copy via mmap and matches bit-exact.
+        let mut mapped = VecIndex::load_mmap_slab(&slab_path, fp, 200).unwrap().expect("mapped slab");
+        assert!(mapped.is_mapped());
+        assert_eq!(mapped.len(), idx.len());
+        assert_eq!(mapped.mapped_bytes(), 600 * dim * 2); // Q8 codes + IVF codes both mapped
+        for probe in [0usize, 17, 299, 599] {
+            assert_eq!(mapped.row_f32(probe), idx.row_f32(probe));
+            let s_own = idx.scan(&rows[probe], 5, &mask);
+            let s_map = mapped.scan(&rows[probe], 5, &mask);
+            assert_eq!(s_map.top[0].0, probe as u32);
+            assert_eq!(s_map.top, s_own.top);
+        }
+
+        // Appending after mmap writes to tail without remapping, and zero_row works cleanly.
+        let extra = random_unit(&mut rng, dim);
+        let extra_row = mapped.push(&extra);
+        mask.push(false);
+        assert_eq!(extra_row, 600);
+        assert_eq!(mapped.tail_bytes(), dim);
+        assert_eq!(mapped.scan(&extra, 3, &mask).top[0].0, 600);
+
+        mapped.zero_row(17);
+        assert!(mapped.row_f32(17).iter().all(|x| x.abs() < 0.05));
+        drop(mapped); // Release Windows mmap handle before mutating file.
+
+        // Truncated/corrupt slab is rejected cleanly.
+        let mut raw = std::fs::read(&slab_path).unwrap();
+        raw.truncate(raw.len() - 10);
+        std::fs::write(&slab_path, raw).unwrap();
+        assert!(VecIndex::load_mmap_slab(&slab_path, fp, 200).unwrap().is_none());
     }
 
     #[test]

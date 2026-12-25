@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tephro Vault Inspector</title>
+<style>
+  :root {
+    --bg: #0f1117; --panel: #171b24; --border: #262c3a; --text: #e6ebf5;
+    --muted: #8b95a7; --accent: #5eead4; --accent2: #60a5fa;
+    --pos: #34d399; --neg: #f87171; --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--panel); gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 16px; margin: 0; letter-spacing: 0.3px; display: flex; align-items: center; gap: 8px; }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #1e293b; color: var(--accent); border: 1px solid #334155; }
+  .tabs { display: flex; gap: 6px; }
+  .tab { background: transparent; color: var(--muted); border: 1px solid var(--border); padding: 6px 12px; border-radius: 6px; cursor: pointer; font-weight: 500; }
+  .tab.active { background: #1e293b; color: var(--text); border-color: var(--accent2); }
+  main { max-width: 1080px; margin: 20px auto; padding: 0 18px 40px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  input[type=text], input[type=password], input[type=number] {
+    background: #0b0e14; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font: inherit;
+  }
+  input.grow { flex: 1; min-width: 240px; }
+  button.btn { background: #1f2937; color: var(--text); border: 1px solid #374151; border-radius: 6px; padding: 8px 14px; cursor: pointer; font-weight: 500; }
+  button.btn.primary { background: #0f766e; border-color: #14b8a6; color: #f0fdfa; }
+  button.btn.warn { background: #78350f; border-color: #d97706; color: #fef3c7; }
+  button.btn:hover { filter: brightness(1.12); }
+  .muted { color: var(--muted); font-size: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+  .stat .label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+  .stat .val { font-size: 20px; font-weight: 600; margin-top: 4px; color: var(--accent); }
+  .bar-row { display: grid; grid-template-columns: 130px 1fr 70px; align-items: center; gap: 8px; font-size: 12px; margin: 3px 0; }
+  .bar-track { height: 7px; background: #0b0e14; border-radius: 4px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 4px; }
+  .tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: #0b0e14; border: 1px solid var(--border); color: var(--accent2); margin: 2px 4px 2px 0; }
+  .tag.term { color: var(--pos); border-color: #065f46; }
+  .tag.warn { color: var(--warn); border-color: #92400e; }
+  pre { background: #0b0e14; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow: auto; font-size: 12px; max-height: 360px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tephro Vault Inspector <span class="pill" id="modeBadge">connecting…</span></h1>
+  <div class="tabs">
+    <button class="tab active" data-tab="search">Search &amp; Explain</button>
+    <button class="tab" data-tab="hygiene">Hygiene &amp; Doctor</button>
+    <button class="tab" data-tab="stats">Storage &amp; Stats</button>
+  </div>
+</header>
+<main>
+  <div id="authCard" class="card hidden">
+    <div class="row">
+      <span class="muted">Bearer token / optional tenant:</span>
+      <input id="tokenIn" type="password" placeholder="TEPHRO_TOKEN">
+      <input id="tenantIn" type="text" placeholder="tenant id (multi-tenant only)" style="width:180px">
+      <button class="btn primary" id="saveAuth">Connect</button>
+    </div>
+  </div>
+
+  <section id="tab-search">
+    <div class="card">
+      <div class="row">
+        <input id="qIn" class="grow" type="text" placeholder="Ask a question or search your vault (e.g. verify JWT signature)…">
+        <input id="kIn" type="number" value="8" min="1" max="30" style="width:68px" title="top k">
+        <button class="btn primary" id="searchBtn">Explain Recall</button>
+      </div>
+      <div id="searchMeta" class="muted" style="margin-top:8px"></div>
+    </div>
+    <div id="cmpBox" class="card hidden"></div>
+    <div id="results"></div>
+  </section>
+
+  <section id="tab-hygiene" class="hidden">
+    <div class="card">
+      <div class="row">
+        <button class="btn" id="dryConsBtn">Consolidate Dry-Run</button>
+        <button class="btn primary" id="runConsBtn">Run Consolidate</button>
+        <input id="undoIdIn" type="text" placeholder="op_id to undo (cons-...)" style="width:260px">
+        <button class="btn warn" id="undoBtn">Undo Consolidate</button>
+        <button class="btn" id="docBtn">Run Doctor</button>
+        <button class="btn warn" id="repairBtn">Doctor Repair</button>
+      </div>
+    </div>
+    <pre id="hygieneOut">Click an action above to inspect hygiene or vault health.</pre>
+  </section>
+
+  <section id="tab-stats" class="hidden">
+    <div class="grid" id="statGrid"></div>
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <strong>Raw Stats &amp; Health</strong>
+        <button class="btn" id="refreshStats">Refresh</button>
+      </div>
+      <pre id="statsRaw" style="margin-top:10px"></pre>
+    </div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let token = sessionStorage.getItem("tephro_token") || "";
+let tenant = sessionStorage.getItem("tephro_tenant") || "";
+$("tokenIn").value = token;
+$("tenantIn").value = tenant;
+
+function endpoint(op) {
+  return tenant ? `/v1/tenants/${encodeURIComponent(tenant)}/${op}` : `/v1/${op}`;
+}
+async function api(op, body, method = "POST") {
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  if (tenant) headers["X-Tephro-Tenant"] = tenant;
+  const res = await fetch(method === "GET" ? `/v1/${op}` : endpoint(op), {
+    method,
+    headers,
+    body: method === "GET" ? undefined : JSON.stringify(body || {}),
+  });
+  if (res.status === 401) {
+    $("authCard").classList.remove("hidden");
+    throw new Error("Bearer token required — enter TEPHRO_TOKEN above.");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+function fmtBytes(n) {
+  if (n >= 1048576) return (n / 1048576).toFixed(2) + " MiB";
+  if (n >= 1024) return (n / 1024).toFixed(1) + " KiB";
+  return n + " B";
+}
+
+document.querySelectorAll(".tab").forEach((b) => {
+  b.onclick = () => {
+    document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    ["search", "hygiene", "stats"].forEach((t) => $("tab-" + t).classList.toggle("hidden", t !== b.dataset.tab));
+    if (b.dataset.tab === "stats") loadStats();
+  };
+});
+
+$("saveAuth").onclick = () => {
+  token = $("tokenIn").value.trim();
+  tenant = $("tenantIn").value.trim();
+  sessionStorage.setItem("tephro_token", token);
+  sessionStorage.setItem("tephro_tenant", tenant);
+  $("authCard").classList.add("hidden");
+  loadStats();
+};
+
+async function runExplain(compareId) {
+  const q = $("qIn").value.trim();
+  if (!q) return;
+  const k = Math.max(1, Math.min(30, Number($("kIn").value) || 8));
+  $("searchMeta").textContent = "Searching…";
+  try {
+    const body = { query: q, k };
+    if (compareId) body.compare = compareId;
+    const d = await api("explain", body);
+    $("searchMeta").textContent =
+      `status=${d.status} | timing=${(d.timing_us / 1000).toFixed(2)} ms | none_p=${d.none_p.toFixed(3)} | margin=${d.margin.toFixed(3)} | pool=${d.pool_size} | embedder=${d.embedder}` +
+      (d.neural_cross ? ` | neural=${d.neural_cross}` : "");
+
+    if (d.comparison) {
+      const c = d.comparison;
+      $("cmpBox").classList.remove("hidden");
+      $("cmpBox").innerHTML =
+        `<strong>Why #1 (${esc(c.winner_id)}) beat ${esc(c.compared_id)}</strong> ` +
+        `<span class="muted">(rank ${c.compared_rank ?? "outside pool"}, logit gap ${c.logit_gap.toFixed(3)})</span>` +
+        c.top_deltas.map((x) => {
+          const pct = Math.min(100, Math.abs(x.delta) * 28);
+          const col = x.delta >= 0 ? "var(--pos)" : "var(--neg)";
+          return `<div class="bar-row"><span>${esc(x.name)}</span><div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${col}"></div></div><span style="text-align:right;color:${col}">${x.delta >= 0 ? "+" : ""}${x.delta.toFixed(3)}</span></div>`;
+        }).join("");
+    } else {
+      $("cmpBox").classList.add("hidden");
+    }
+
+    $("results").innerHTML = d.items.map((it) => {
+      const maxC = Math.max(0.5, ...it.features.map((f) => Math.abs(f.contribution)));
+      const bars = it.features.slice(0, 7).map((f) => {
+        const pct = Math.min(100, (Math.abs(f.contribution) / maxC) * 100);
+        const col = f.contribution >= 0 ? "var(--pos)" : "var(--neg)";
+        return `<div class="bar-row"><span class="muted">${esc(f.name)} (${f.value.toFixed(2)})</span><div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${col}"></div></div><span style="text-align:right;color:${col}">${f.contribution >= 0 ? "+" : ""}${f.contribution.toFixed(2)}</span></div>`;
+      }).join("");
+      const terms = it.matched_terms.map((t) => `<span class="tag term">${esc(t)}</span>`).join("");
+      const whys = it.why.map((w) => `<span class="tag">${esc(w)}</span>`).join("");
+      const cmpBtn = it.rank > 1 ? `<button class="btn" style="padding:3px 8px;font-size:11px" onclick="runExplain('${esc(it.id)}')">Compare vs #1</button>` : "";
+      return `<div class="card">
+        <div class="row" style="justify-content:space-between">
+          <div><strong>#${it.rank} ${esc(it.title)}</strong> <span class="muted">(${esc(it.id)})</span></div>
+          <div class="row"><span class="pill">p=${it.p.toFixed(3)} · logit=${it.raw_logit.toFixed(2)}</span>${cmpBtn}</div>
+        </div>
+        <div class="muted" style="margin:6px 0">${esc(it.snippet)}</div>
+        <div style="margin-bottom:6px">${terms}${whys}</div>
+        ${bars}
+      </div>`;
+    }).join("") || `<div class="card muted">No matching memories.</div>`;
+  } catch (e) {
+    $("searchMeta").textContent = "Error: " + e.message;
+  }
+}
+
+$("searchBtn").onclick = () => runExplain();
+$("qIn").addEventListener("keydown", (e) => { if (e.key === "Enter") runExplain(); });
+
+$("dryConsBtn").onclick = async () => {
+  try { $("hygieneOut").textContent = JSON.stringify(await api("consolidate", { dry_run: true }), null, 2); }
+  catch (e) { $("hygieneOut").textContent = "Error: " + e.message; }
+};
+$("runConsBtn").onclick = async () => {
+  try {
+    const r = await api("consolidate", { dry_run: false });
+    if (r.op_id) $("undoIdIn").value = r.op_id;
+    $("hygieneOut").textContent = JSON.stringify(r, null, 2);
+  } catch (e) { $("hygieneOut").textContent = "Error: " + e.message; }
+};
+$("undoBtn").onclick = async () => {
+  const id = $("undoIdIn").value.trim();
+  if (!id) return;
+  try { $("hygieneOut").textContent = JSON.stringify(await api("undo_consolidate", { op_id: id }), null, 2); }
+  catch (e) { $("hygieneOut").textContent = "Error: " + e.message; }
+};
+$("docBtn").onclick = async () => {
+  try { $("hygieneOut").textContent = JSON.stringify(await api("doctor", {}), null, 2); }
+  catch (e) { $("hygieneOut").textContent = "Error: " + e.message; }
+};
+$("repairBtn").onclick = async () => {
+  try { $("hygieneOut").textContent = JSON.stringify(await api("doctor", { repair: true }), null, 2); }
+  catch (e) { $("hygieneOut").textContent = "Error: " + e.message; }
+};
+
+async function loadStats() {
+  try {
+    const h = await api("health", null, "GET");
+    $("modeBadge").textContent = h.mode === "multi_tenant" ? `multi-tenant (${h.open_tenants} open)` : "single-vault · ready";
+    const s = h.stats || {};
+    if (s.notes !== undefined) {
+      $("statGrid").innerHTML = [
+        ["Notes", s.notes],
+        ["Passages", s.passages],
+        ["Vector Bytes", fmtBytes(s.vector_bytes || 0)],
+        ["Zero-Copy mmap", fmtBytes(s.mmap_bytes || 0)],
+        ["Quantized INT8", s.int8 ? "Yes" : "No (F32)"],
+        ["Aliases", s.aliases ?? 0],
+      ].map(([l, v]) => `<div class="stat"><div class="label">${l}</div><div class="val">${esc(v)}</div></div>`).join("");
+    }
+    $("statsRaw").textContent = JSON.stringify(h, null, 2);
+  } catch (e) {
+    $("modeBadge").textContent = "auth required";
+    $("statsRaw").textContent = e.message;
+  }
+}
+$("refreshStats").onclick = loadStats;
+loadStats();
+</script>
+</body>
+</html>

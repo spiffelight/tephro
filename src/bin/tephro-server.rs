@@ -227,8 +227,19 @@ fn parse_route(url: &str) -> (Option<String>, String) {
     (None, rest.to_string())
 }
 
+const INSPECTOR_HTML: &str = include_str!("ui.html");
+
 fn handle_request(mut req: Request, state: &AppState) {
     let cors = state.cors.as_deref();
+    let req_path = req.url().split('?').next().unwrap_or_default();
+    if req.method() == &Method::Get && (req_path == "/ui" || req_path == "/ui/" || req_path == "/") {
+        let resp = Response::from_string(INSPECTOR_HTML)
+            .with_status_code(200)
+            .with_header(Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap())
+            .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap());
+        let _ = req.respond(resp);
+        return;
+    }
     if req.method() == &Method::Options {
         let mut resp = Response::empty(204);
         if let Some(origin) = cors {

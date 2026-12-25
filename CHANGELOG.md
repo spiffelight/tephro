@@ -4,6 +4,24 @@ All notable changes to Tephro. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-25
+
+### Added
+- **Zero-Copy `mmap` Vector & IVF Slab (`TPVSLAB1`)** ([src/index.rs](src/index.rs), [src/memory/sync.rs](src/memory/sync.rs)):
+  - Quantized INT8 codes (`Quant8`) and pre-built coarse-to-fine `IvfQ8` buckets now persist to generation-named `.tephro/vecs-<ulid>.slab` files (tracked atomically via `.tephro/vecs.current`) and reopen zero-copy via `memmap2::Mmap` — skipping all `f32` vector decoding and k-means IVF rebuilding on cold open.
+  - Post-open `remember()` appends cleanly to an in-memory `tail`, `forget()` tracks zeroed rows without copy-on-write, and Windows-safe generation rotation drops old `Mmap` handles before unlinking superseded slabs.
+  - Measured at **25,000 notes** (`ember-v4-q8` 256d + IVF): cold open dropped **`578.5 ms → 376.5 ms` (`1.54×` faster)** with **`12.8 MB`** mapped zero-copy off the heap, `0.893 ms` search p50, and **`100/100`** bit-exact Top-1 agreement.
+- **Storage Fault-Injection Hardening & `tephro doctor --repair`** ([src/reclog.rs](src/reclog.rs), [src/store.rs](src/store.rs), [src/memory/doctor.rs](src/memory/doctor.rs), [tests/hardening.rs](tests/hardening.rs)):
+  - Hardened `RecordLog` against corrupt/overflowing record lengths (`checked_add`), truncated/corrupt derived log headers (`open_or_reset` rebuilds `snapshot.log`/`index.log` cleanly instead of bricking open), and Windows NTFS `compact_if` sharing violations (closes active write handle before rename).
+  - Added `sync_all()` durability to `Store::write_lines`, `marks.json` parseability checks, and opt-in `tephro doctor --repair` / `mem.doctor(repair=True)` to clean stale `.tmp`/`.part`/`.compact` artifacts, unreferenced `vecs-*.slab` files, and orphaned marks.
+  - Added adversarial fault-injection, Windows compaction churn, and 6-thread concurrent API stress tests in `tests/hardening.rs`.
+- **Ranking Explainability (`explain`) & Zero-Dependency Embedded `/ui` Vault Inspector** ([src/memory/explain.rs](src/memory/explain.rs), [src/bin/ui.html](src/bin/ui.html), [src/bin/tephro-server.rs](src/bin/tephro-server.rs)):
+  - Added `Tephro::explain` / `tephro explain <vault> <query> [--compare <id>]` / `POST /v1/explain` / `mem.explain()` / `client.explain()` decomposing scores into all 14 weighted feature contributions, matched query terms, reranker `why` tags, and head-to-head comparison deltas.
+  - Embedded a zero-external-dependency local web inspector directly into `tephro-server` at `GET /ui` (live Search & Explain contribution bars, Consolidate/Undo/Doctor/Repair console, and `mmap`/storage stats).
+- **First-Class Coding-Agent MCP Platform** ([src/bin/tephro-mcp.rs](src/bin/tephro-mcp.rs), [src/import.rs](src/import.rs), [src/api.rs](src/api.rs), [src/bin/tephro.rs](src/bin/tephro.rs)):
+  - Added `--global <global-vault>` federated project + global vault mode to `tephro-mcp` (sharing one `Arc<Embedder>` / `Arc<NeuralCross>` across both vaults, tagging recalled items with `"scope": "project" | "global"`, and routing `remember(..., scope="global")`).
+  - Added incremental Git commit history ingestion (`tephro ingest-git` / `ingest_git`), exposed `explain`, `consolidate`, `undo_consolidate`, `ingest_dir`, `ingest_git`, and `doctor` in MCP `tools/list`, and added `tephro init-mcp` for one-command Claude Code / Cursor / Windsurf / Antigravity config generation.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

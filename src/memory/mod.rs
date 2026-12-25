@@ -2,6 +2,7 @@ mod chat;
 mod consolidate;
 mod doctor;
 mod evidence;
+mod explain;
 mod learn;
 pub mod pack;
 mod sync;
@@ -19,7 +20,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 pub use consolidate::{ConsolidateAction, ConsolidateKind, ConsolidateOpts, ConsolidateReport, UndoReport};
-pub use doctor::DoctorReport;
+pub use doctor::{DoctorReport, RepairReport};
+pub use explain::{ExplainComparison, ExplainItem, ExplainReport, FeatureContrib, FeatureDelta};
 pub use sync::load_dir;
 pub use types::*;
 
@@ -518,6 +520,7 @@ impl Tephro {
             notes: self.notes.iter().filter(|n| n.is_live()).count(),
             passages: self.vecs.len() - self.dead.count_ones(),
             vector_bytes: self.vecs.bytes(),
+            mmap_bytes: self.vecs.mapped_bytes(),
             int8: self.vecs.is_int8(),
             aliases: self.alias.len(),
             params_version: self.params_version,
@@ -560,12 +563,46 @@ impl Tephro {
         vecs: Vec<Vec<f32>>,
         terms: Option<Vec<(Vec<(String, u16)>, u32)>>,
     ) -> u32 {
+        let mut cursor = 0u32;
+        self.index_note_inner(note, register_alias, parts, Some(vecs), &mut cursor, terms)
+    }
+
+    pub(super) fn index_note_mapped(
+        &mut self,
+        note: Note,
+        parts: &[String],
+        row_cursor: &mut u32,
+        terms: Option<Vec<(Vec<(String, u16)>, u32)>>,
+    ) -> u32 {
+        self.index_note_inner(note, false, parts, None, row_cursor, terms)
+    }
+
+    fn index_note_inner(
+        &mut self,
+        note: Note,
+        register_alias: bool,
+        parts: &[String],
+        vecs: Option<Vec<Vec<f32>>>,
+        row_cursor: &mut u32,
+        terms: Option<Vec<(Vec<(String, u16)>, u32)>>,
+    ) -> u32 {
         let idx = self.notes.len() as u32;
         let full = format!("{}\n\n{}", note.title, note.body);
         let mut rows = Vec::with_capacity(parts.len());
         let mut terms = terms.map(|t| t.into_iter());
-        for (p, v) in parts.iter().zip(vecs) {
-            let row = self.vecs.push(&v);
+        let mut vecs_iter = vecs.map(|vs| vs.into_iter());
+        for p in parts {
+            let row = match vecs_iter.as_mut() {
+                Some(it) => {
+                    let Some(v) = it.next() else { break };
+                    self.vecs.push(&v)
+                }
+                None => {
+                    let r = *row_cursor;
+                    *row_cursor += 1;
+                    r
+                }
+            };
             match terms.as_mut().and_then(|t| t.next()) {
                 Some((counts, tokens)) => self.bm25.add_counts(row, &counts, tokens),
                 None => self.bm25.add_passage(row, p, self.cfg.stem_bm25),

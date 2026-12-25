@@ -185,3 +185,56 @@ fn own_writes_land_in_the_snapshot_and_reopen_without_rereading() {
     let r = open(dir.path()).open_report().clone();
     assert_eq!((r.read, r.from_snapshot, r.from_index), (0, 2, 2), "{r:?}");
 }
+
+#[test]
+fn mmap_slab_checkpoint_reopen_update_forget_and_corrupt_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = || Config { int8_threshold: 32, ..Config::default() };
+
+    let mut ids = Vec::new();
+    let expected_top_id = {
+        let mut m = Tephro::open(dir.path(), Box::new(HashEmbedder::new(128)), cfg()).unwrap();
+        for i in 0..50 {
+            let id = m
+                .remember(NewNote::new(
+                    format!("Topic {i:02}"),
+                    format!("Detailed notes about subject alpha{i} and protocol beacon{i}."),
+                ))
+                .unwrap()
+                .id;
+            ids.push(id);
+        }
+        assert!(m.stats().int8);
+        m.checkpoint().unwrap();
+        assert!(dir.path().join(".tephro").join("vecs.current").exists());
+        m.recall("protocol beacon27", &Default::default()).items[0].id.clone()
+    };
+
+    // Reopen must hit the zero-copy mmap slab path and match recall bit-exact.
+    {
+        let mut m = Tephro::open(dir.path(), Box::new(HashEmbedder::new(128)), cfg()).unwrap();
+        let rep = m.open_report();
+        assert!(rep.from_mmap_slab, "expected zero-copy mmap reopen: {rep:?}");
+        assert!(m.stats().mmap_bytes > 0);
+        assert_eq!(m.recall("protocol beacon27", &Default::default()).items[0].id, expected_top_id);
+
+        // Post-mmap remember (appends to tail) + forget + second checkpoint cleans up old slab on Windows.
+        let extra = m.remember(NewNote::new("Zephyr", "Brand new note after mmap open.")).unwrap().id;
+        m.forget(&ids[0]).unwrap();
+        m.checkpoint().unwrap();
+        assert_eq!(m.recall("Brand new note after mmap open", &Default::default()).items[0].id, extra);
+        let slabs: Vec<_> = std::fs::read_dir(dir.path().join(".tephro"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("vecs-") && e.file_name().to_string_lossy().ends_with(".slab"))
+            .collect();
+        assert_eq!(slabs.len(), 1, "old slab should be cleaned up cleanly on checkpoint");
+    }
+
+    // Corrupting the active slab falls back cleanly to standard open without failing.
+    let cur = std::fs::read_to_string(dir.path().join(".tephro").join("vecs.current")).unwrap();
+    std::fs::write(dir.path().join(".tephro").join(cur.trim()), b"CORRUPTED").unwrap();
+    let m3 = Tephro::open(dir.path(), Box::new(HashEmbedder::new(128)), cfg()).unwrap();
+    assert!(!m3.open_report().from_mmap_slab);
+    assert_eq!(m3.recall("protocol beacon27", &Default::default()).items[0].id, expected_top_id);
+}

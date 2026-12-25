@@ -738,6 +738,100 @@ pub fn ingest_dir(m: &mut Tephro, root: &Path, opts: &IngestDirOpts) -> Result<I
     Ok(report)
 }
 
+/// Summary report from `ingest_git`.
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct IngestGitReport {
+    pub scanned: usize,
+    pub ingested: usize,
+    pub skipped_existing: usize,
+}
+
+/// Incrementally ingest recent Git commit history (subject, body, author, date, and `--stat`)
+/// into `m` as dated `Episode` notes, skipping already-ingested commits by SHA.
+/// Read-only on the repository (invokes `git -C <repo> log`).
+pub fn ingest_git(m: &mut Tephro, repo: &Path, max_commits: usize) -> Result<IngestGitReport> {
+    if !repo.is_dir() {
+        bail!("ingest_git path is not a directory: {}", repo.display());
+    }
+    let limit = max_commits.clamp(1, 5_000);
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args([
+            "log",
+            &format!("-n{limit}"),
+            "--stat",
+            "--date=iso-strict",
+            "--pretty=format:\x1e%H\x1f%aI\x1f%an\x1f%s\x1f%b\x1f",
+        ])
+        .output()
+        .with_context(|| format!("running git log in {}", repo.display()))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        bail!("git log failed in {}: {}", repo.display(), stderr.trim());
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+
+    let mut existing: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for n in m.notes() {
+        if let Some(ref sl) = n.slot {
+            if sl.subject == "git_commit" {
+                existing.insert(sl.attribute.clone());
+            }
+        }
+    }
+
+    let mut rep = IngestGitReport::default();
+    for chunk in stdout.split('\x1e') {
+        let chunk = chunk.trim();
+        if chunk.is_empty() {
+            continue;
+        }
+        let mut fields = chunk.splitn(6, '\x1f');
+        let Some(sha) = fields.next().map(str::trim).filter(|s| s.len() >= 7) else { continue };
+        let date_s = fields.next().map(str::trim).unwrap_or("");
+        let author = fields.next().map(str::trim).unwrap_or("");
+        let subject = fields.next().map(str::trim).unwrap_or("");
+        let body = fields.next().map(str::trim).unwrap_or("");
+        let stat = fields.next().map(str::trim).unwrap_or("");
+        rep.scanned += 1;
+
+        if existing.contains(sha) {
+            rep.skipped_existing += 1;
+            continue;
+        }
+
+        let short_sha = &sha[..sha.len().min(8)];
+        let title = format!("git/{short_sha}: {subject}");
+        let mut full = format!("[Commit {short_sha} by {author} on {date_s}]\n{subject}");
+        if !body.is_empty() {
+            full.push_str("\n\n");
+            full.push_str(body);
+        }
+        if !stat.is_empty() {
+            full.push_str("\n\nFiles changed:\n");
+            full.push_str(stat);
+        }
+        let mut note = NewNote::new(title, full);
+        note.note_type = NoteType::Episode;
+        note.source = Source::Imported;
+        if let Some(ts) = parse_time(date_s) {
+            note.created = Some(ts);
+            note.valid_from = Some(ts);
+        }
+        note.slot = Some(Slot {
+            subject: "git_commit".into(),
+            attribute: sha.to_string(),
+            value: short_sha.to_string(),
+        });
+        note.op_id = Some(format!("git:{sha}"));
+        m.remember(note)?;
+        existing.insert(sha.to_string());
+        rep.ingested += 1;
+    }
+    Ok(rep)
+}
+
 #[cfg(test)]
 mod ingest_tests {
     use super::*;

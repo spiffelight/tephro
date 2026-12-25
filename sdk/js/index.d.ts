@@ -137,6 +137,42 @@ export interface IngestDirReport {
   skipped_ignored: number;
 }
 
+export interface ExplainReport {
+  query: string;
+  status: "confident" | "ambiguous" | "none";
+  none_p: number;
+  margin: number;
+  timing_us: number;
+  pool_size: number;
+  embedder: string;
+  ember_cross: boolean;
+  neural_cross: string | null;
+  items: Array<{
+    rank: number;
+    id: string;
+    title: string;
+    snippet: string;
+    p: number;
+    raw_logit: number;
+    matched_terms: string[];
+    why: string[];
+    features: Array<{ name: string; value: number; weight: number; contribution: number }>;
+  }>;
+  comparison?: {
+    winner_id: string;
+    compared_id: string;
+    compared_rank: number | null;
+    logit_gap: number;
+    top_deltas: Array<{ name: string; winner_contrib: number; compared_contrib: number; delta: number }>;
+  };
+}
+
+export interface IngestGitReport {
+  scanned: number;
+  ingested: number;
+  skipped_existing: number;
+}
+
 export interface DoctorReport {
   ok: boolean;
   live_notes: number;
@@ -232,7 +268,9 @@ export class TephroClient {
   consolidate(opts?: ConsolidateOptions): Promise<ConsolidateReport>;
   undoConsolidate(opId: string): Promise<UndoConsolidateReport>;
   ingestDir(path: string, opts?: IngestDirOptions): Promise<IngestDirReport>;
-  doctor(opts?: { model_dir?: string }): Promise<DoctorReport>;
+  ingestGit(path: string, opts?: { max_commits?: number }): Promise<IngestGitReport>;
+  explain(query: string, opts?: { k?: number; compare?: string }): Promise<ExplainReport>;
+  doctor(opts?: { model_dir?: string; repair?: boolean }): Promise<DoctorReport>;
   checkpoint(): Promise<{ index_written: number; compacted: string[]; ms: number }>;
   stats(): Promise<StatsResult>;
   tools(format?: "openai" | "mcp"): Promise<any[]>;

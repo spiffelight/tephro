@@ -690,9 +690,23 @@ class Memory:
             respect_gitignore=bool(respect_gitignore),
         )
 
-    def doctor(self, model_dir: Optional[Union[str, Path]] = None) -> dict:
-        """Run non-destructive vault, marks/journal, `.tmp` hygiene, and model SHA-256 diagnostics."""
-        kw = {"model_dir": str(model_dir)} if model_dir is not None else {}
+    def explain(self, query: str, *, k: int = 8, compare: Optional[str] = None, **kw) -> dict:
+        """Explain how `query` ranked the top `k` memories with 14-feature contributions,
+        matched query terms, reranker `why` tags, and optional head-to-head comparison."""
+        return self.call("explain", query=query, k=int(k), compare=compare, **kw)
+
+    def ingest_git(self, path: Union[str, Path], *, max_commits: int = 100) -> dict:
+        """Incrementally ingest recent Git commit history (messages + `--stat`) from a local repo."""
+        return self.call("ingest_git", path=str(path), max_commits=int(max_commits))
+
+    def doctor(self, model_dir: Optional[Union[str, Path]] = None, *, repair: bool = False) -> dict:
+        """Run vault, marks/journal, `.tmp` hygiene, and model SHA-256 diagnostics.
+        Pass `repair=True` to safely remove stale `.tmp`/slab artifacts and prune orphaned marks."""
+        kw: dict[str, Any] = {}
+        if model_dir is not None:
+            kw["model_dir"] = str(model_dir)
+        if repair:
+            kw["repair"] = True
         return self.call("doctor", **kw)
 
     def import_export(self, source: Union[str, Path, dict, list]) -> dict:

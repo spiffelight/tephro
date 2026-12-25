@@ -184,6 +184,18 @@ def test_ingest_dir_and_doctor_python_api(tmp_path: Path) -> None:
         assert doc2["ok"] is True
         assert "leftover.tmp" in doc2["stale_tmp_files"]
 
+        repaired = mem.doctor(repair=True)
+        assert "leftover.tmp" in repaired["repair"]["removed_tmp_artifacts"]
+        assert repaired["report"]["stale_tmp_files"] == []
+
+        # Explain returns feature contributions, matched terms, and head-to-head comparison.
+        other = mem.remember("Cooking", "Simmer tomato basil sauce for twenty minutes.")["id"]
+        exp = mem.explain("compute settlement fee LedgerWriter", k=5, compare=other)
+        assert exp["items"] and exp["items"][0]["title"] == "src/payments.py"
+        assert exp["items"][0]["features"]
+        assert exp["comparison"]["compared_id"] == other
+        assert exp["comparison"]["logit_gap"] > 0.0
+
 
 def test_neural_cross_missing_weights_raises_clean_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises((RuntimeError, tephro.TephroError), match="neural-cross weights not found"):

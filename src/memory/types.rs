@@ -542,6 +542,8 @@ pub struct OpenReport {
     pub from_index: usize,
     /// Notes embedded and tokenized afresh (new, edited, or no index record yet).
     pub reindexed: usize,
+    /// True when the quantized vector & IVF slab was opened zero-copy via `mmap`.
+    pub from_mmap_slab: bool,
     pub load_ms: f64,
     pub index_ms: f64,
 }
@@ -576,6 +578,7 @@ pub struct Stats {
     pub notes: usize,
     pub passages: usize,
     pub vector_bytes: usize,
+    pub mmap_bytes: usize,
     pub int8: bool,
     pub aliases: usize,
     pub params_version: u32,
