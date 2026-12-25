@@ -548,6 +548,7 @@ unsafe fn dot_i8_avx2(a: &[i8], b: &[i8]) -> i32 {
     total
 }
 
+#[allow(dead_code)]
 #[inline]
 pub(crate) fn dot_i8_fast(a: &[i8], b: &[i8]) -> i32 {
     #[cfg(target_arch = "x86_64")]
@@ -710,6 +711,11 @@ impl Embedder for StaticEmbedder {
             }
             let gen = sc.gen;
 
+            #[cfg(target_arch = "x86_64")]
+            let has_avx2 = is_x86_feature_detected!("avx2");
+            #[cfg(not(target_arch = "x86_64"))]
+            let has_avx2 = false;
+
             let mut score_slice = |toks: &[u32], best: &mut [u8; MAXSIM_Q]| {
                 for &id in toks {
                     let slot = id as usize;
@@ -719,9 +725,25 @@ impl Embedder for StaticEmbedder {
                         let r_scale = self.row_qscale[slot];
                         if r_scale > 0.0 {
                             let row = &self.emb_q8[slot * dim..(slot + 1) * dim];
+                            #[cfg(target_arch = "x86_64")]
+                            if has_avx2 {
+                                for qi in 0..nq {
+                                    let q_row = &q_codes[qi * dim..(qi + 1) * dim];
+                                    let dot = unsafe { dot_i8_avx2(q_row, row) };
+                                    let cos = (dot as f32) * (r_scale * q_scales[qi]);
+                                    sc.sims[base + qi] = (cos.clamp(0.0, 1.0) * 255.0).round() as u8;
+                                }
+                            } else {
+                                for qi in 0..nq {
+                                    let q_row = &q_codes[qi * dim..(qi + 1) * dim];
+                                    let cos = (dot_i8_16(q_row, row) as f32) * (r_scale * q_scales[qi]);
+                                    sc.sims[base + qi] = (cos.clamp(0.0, 1.0) * 255.0).round() as u8;
+                                }
+                            }
+                            #[cfg(not(target_arch = "x86_64"))]
                             for qi in 0..nq {
                                 let q_row = &q_codes[qi * dim..(qi + 1) * dim];
-                                let cos = (dot_i8_fast(q_row, row) as f32) * (r_scale * q_scales[qi]);
+                                let cos = (dot_i8_16(q_row, row) as f32) * (r_scale * q_scales[qi]);
                                 sc.sims[base + qi] = (cos.clamp(0.0, 1.0) * 255.0).round() as u8;
                             }
                         } else {

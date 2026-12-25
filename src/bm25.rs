@@ -651,11 +651,29 @@ impl Bm25 {
             let k1p1 = K1 + 1.0;
 
             let threads = rayon::current_num_threads();
+            let any_masked = mask.any_set();
             if n >= 16_384 && threads > 1 {
-                let n_chunks = threads.clamp(4, 16);
+                let n_chunks = if n >= 300_000 {
+                    (threads * 2).clamp(8, 32)
+                } else {
+                    threads.clamp(4, 16)
+                };
                 let chunk_sz = n.div_ceil(n_chunks);
                 let doc_len = &self.doc_len;
                 let postings = &self.postings;
+
+                #[derive(Default)]
+                struct ParChunkScratch {
+                    gen: u32,
+                    wgen: u32,
+                    acc: Vec<(u32, f32)>,
+                    exact_hit: Vec<u32>,
+                    touched: Vec<u32>,
+                }
+                thread_local! {
+                    static TLS_PAR_BM25: std::cell::RefCell<ParChunkScratch> = std::cell::RefCell::new(ParChunkScratch::default());
+                }
+
                 let merged = (0..n_chunks)
                     .into_par_iter()
                     .map(|ci| {
@@ -665,53 +683,94 @@ impl Bm25 {
                         if len == 0 {
                             return TopK::new(k);
                         }
-                        let mut acc = vec![0.0f32; len];
-                        let mut exact_hit = vec![0u16; len];
-                        let mut wgen = 0u16;
-                        for g in &groups {
-                            wgen = wgen.wrapping_add(1);
-                            let has_stem = g.stem.is_some();
-                            if let Some((t, idf, _)) = g.exact {
-                                let plist = &postings[t];
-                                let start = plist.partition_point(|&(r, _)| r < lo);
-                                let end = plist[start..].partition_point(|&(r, _)| r < hi) + start;
-                                let scale = idf * k1p1;
-                                for &(row, tf) in &plist[start..end] {
-                                    let r = row as usize;
-                                    if mask.get(r) {
-                                        continue;
+                        TLS_PAR_BM25.with(|cell| {
+                            let mut sc = cell.borrow_mut();
+                            sc.gen = sc.gen.wrapping_add(1);
+                            if sc.gen == 0 {
+                                sc.acc.fill((0, 0.0));
+                                sc.gen = 1;
+                            }
+                            let gen = sc.gen;
+                            if sc.acc.len() < len {
+                                sc.acc.resize(len, (0, 0.0));
+                            }
+                            if sc.exact_hit.len() < len {
+                                sc.exact_hit.resize(len, 0);
+                            }
+                            sc.touched.clear();
+
+                            for g in &groups {
+                                sc.wgen = sc.wgen.wrapping_add(1);
+                                if sc.wgen == 0 {
+                                    sc.exact_hit.fill(0);
+                                    sc.wgen = 1;
+                                }
+                                let wgen = sc.wgen;
+                                let has_stem = g.stem.is_some();
+                                if let Some((t, idf, _)) = g.exact {
+                                    let plist = &postings[t];
+                                    let start = plist.partition_point(|&(r, _)| r < lo);
+                                    let end = plist[start..].partition_point(|&(r, _)| r < hi) + start;
+                                    let scale = idf * k1p1;
+                                    for &(row, tf) in &plist[start..end] {
+                                        let r = row as usize;
+                                        if any_masked && mask.get(r) {
+                                            continue;
+                                        }
+                                        let off = (row - lo) as usize;
+                                        if has_stem {
+                                            sc.exact_hit[off] = wgen;
+                                        }
+                                        let tff = tf as f32;
+                                        let add = scale * tff / (tff + c_dl + b_avg * (doc_len[r] as f32));
+                                        let e = &mut sc.acc[off];
+                                        if e.0 == gen {
+                                            e.1 += add;
+                                        } else {
+                                            e.0 = gen;
+                                            e.1 = add;
+                                            sc.touched.push(off as u32);
+                                        }
                                     }
-                                    let off = (row - lo) as usize;
-                                    if has_stem {
-                                        exact_hit[off] = wgen;
+                                }
+                                if let Some((t, idf, _)) = g.stem {
+                                    let plist = &postings[t];
+                                    let start = plist.partition_point(|&(r, _)| r < lo);
+                                    let end = plist[start..].partition_point(|&(r, _)| r < hi) + start;
+                                    let scale = idf * k1p1;
+                                    for &(row, tf) in &plist[start..end] {
+                                        let r = row as usize;
+                                        let off = (row - lo) as usize;
+                                        if (any_masked && mask.get(r)) || sc.exact_hit[off] == wgen {
+                                            continue;
+                                        }
+                                        let tff = tf as f32;
+                                        let add = scale * tff / (tff + c_dl + b_avg * (doc_len[r] as f32));
+                                        let e = &mut sc.acc[off];
+                                        if e.0 == gen {
+                                            e.1 += add;
+                                        } else {
+                                            e.0 = gen;
+                                            e.1 = add;
+                                            sc.touched.push(off as u32);
+                                        }
                                     }
-                                    let tff = tf as f32;
-                                    acc[off] += scale * tff / (tff + c_dl + b_avg * (doc_len[r] as f32));
                                 }
                             }
-                            if let Some((t, idf, _)) = g.stem {
-                                let plist = &postings[t];
-                                let start = plist.partition_point(|&(r, _)| r < lo);
-                                let end = plist[start..].partition_point(|&(r, _)| r < hi) + start;
-                                let scale = idf * k1p1;
-                                for &(row, tf) in &plist[start..end] {
-                                    let r = row as usize;
-                                    let off = (row - lo) as usize;
-                                    if mask.get(r) || exact_hit[off] == wgen {
-                                        continue;
+                            let mut top = TopK::new(k);
+                            if sc.touched.len() * 2 > len {
+                                for (off, &(g_stamp, score)) in sc.acc[..len].iter().enumerate() {
+                                    if g_stamp == gen {
+                                        top.push(score, lo + off as u32);
                                     }
-                                    let tff = tf as f32;
-                                    acc[off] += scale * tff / (tff + c_dl + b_avg * (doc_len[r] as f32));
+                                }
+                            } else {
+                                for &off in &sc.touched {
+                                    top.push(sc.acc[off as usize].1, lo + off);
                                 }
                             }
-                        }
-                        let mut top = TopK::new(k);
-                        for (off, &sc) in acc.iter().enumerate() {
-                            if sc > 0.0 {
-                                top.push(sc, lo + off as u32);
-                            }
-                        }
-                        top
+                            top
+                        })
                     })
                     .reduce(|| TopK::new(k), TopK::merge);
                 return merged.into_sorted();
