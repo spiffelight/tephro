@@ -255,11 +255,16 @@ fn note_hash(rec: &NoteRec) -> u64 {
 }
 
 fn atomic_write_json<T: Serialize>(path: &std::path::Path, val: &T) -> Result<()> {
+    use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(val)?)?;
+    let bytes = serde_json::to_vec_pretty(val)?;
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(&bytes)?;
+    f.sync_all()?;
+    drop(f);
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -277,12 +282,74 @@ impl Tephro {
         self.consolidate_state.clone()
     }
 
-    fn save_marks_and_state(&mut self, state: ConsolidateState) -> Result<()> {
-        self.consolidate_state = state;
+    fn sync_notes_from_marks(&mut self, ids: &[String], marks: &HashMap<String, Marks>) {
+        for nid in ids {
+            if let Some(&idx) = self.by_id.get(nid) {
+                let n = &mut self.notes[idx as usize].note;
+                match marks.get(nid) {
+                    Some(mk) => {
+                        n.valid_to = mk.valid_to;
+                        n.superseded_by = mk.superseded_by.clone();
+                        n.contradicts = mk.contradicts.clone();
+                    }
+                    None => {
+                        n.valid_to = None;
+                        n.superseded_by = None;
+                        n.contradicts.clear();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Forward WAL commit for `consolidate`: persists `consolidate_state.json` (undo journal)
+    /// **before** `marks.json` and mutates in-memory state only after both disk writes succeed.
+    /// If `consolidate_state.json` fails, `marks.json` and memory remain untouched; if `marks.json`
+    /// fails, `consolidate_state.json` is rolled back best-effort and memory remains untouched.
+    fn commit_consolidate(
+        &mut self,
+        next_marks: HashMap<String, Marks>,
+        next_state: ConsolidateState,
+        prev_state: &ConsolidateState,
+        changed_ids: &[String],
+    ) -> Result<()> {
         if let Some(dir) = self.vault_dir().map(Path::to_path_buf) {
             let tephro_dir = dir.join(".tephro");
-            atomic_write_json(&tephro_dir.join("marks.json"), &self.marks)?;
-            atomic_write_json(&tephro_dir.join("consolidate_state.json"), &self.consolidate_state)?;
+            let state_path = tephro_dir.join("consolidate_state.json");
+            let marks_path = tephro_dir.join("marks.json");
+            atomic_write_json(&state_path, &next_state)?;
+            if let Err(err) = atomic_write_json(&marks_path, &next_marks) {
+                let _ = atomic_write_json(&state_path, prev_state);
+                return Err(err);
+            }
+        }
+        self.sync_notes_from_marks(changed_ids, &next_marks);
+        self.marks = next_marks;
+        self.consolidate_state = next_state;
+        Ok(())
+    }
+
+    /// Reverse WAL commit for `undo_consolidate`: persists restored `marks.json` **before**
+    /// pruning the journal entry from `consolidate_state.json`. If `marks.json` fails, nothing
+    /// changes; if `consolidate_state.json` fails, restored marks are preserved and retrying
+    /// `undo_consolidate(op_id)` is idempotent.
+    fn commit_undo(
+        &mut self,
+        next_marks: HashMap<String, Marks>,
+        next_state: ConsolidateState,
+        restored_ids: &[String],
+    ) -> Result<()> {
+        if let Some(dir) = self.vault_dir().map(Path::to_path_buf) {
+            let tephro_dir = dir.join(".tephro");
+            atomic_write_json(&tephro_dir.join("marks.json"), &next_marks)?;
+            self.sync_notes_from_marks(restored_ids, &next_marks);
+            self.marks = next_marks;
+            atomic_write_json(&tephro_dir.join("consolidate_state.json"), &next_state)?;
+            self.consolidate_state = next_state;
+        } else {
+            self.sync_notes_from_marks(restored_ids, &next_marks);
+            self.marks = next_marks;
+            self.consolidate_state = next_state;
         }
         Ok(())
     }
@@ -571,8 +638,11 @@ impl Tephro {
         }
 
         if !opts.dry_run {
+            let prev_state = state.clone();
+            let mut next_marks = self.marks.clone();
             let mut prior_map: HashMap<String, Option<Marks>> = HashMap::new();
-            let mut touched_ids: HashSet<String> = HashSet::new();
+            let mut changed_ids: Vec<String> = Vec::new();
+            let mut changed_set: HashSet<String> = HashSet::new();
 
             for act in &actions {
                 match act.kind {
@@ -580,22 +650,29 @@ impl Tephro {
                         prior_map
                             .entry(act.target_id.clone())
                             .or_insert_with(|| self.marks.get(&act.target_id).cloned());
-                        touched_ids.insert(act.target_id.clone());
+                        if changed_set.insert(act.target_id.clone()) {
+                            changed_ids.push(act.target_id.clone());
+                        }
                         let valid_to = self
                             .by_id
                             .get(&act.canonical_id)
                             .and_then(|&ci| note_timestamp(&self.notes[ci as usize].note))
                             .unwrap_or(now);
                         if let Some(&ti) = self.by_id.get(&act.target_id) {
-                            let n = &mut self.notes[ti as usize].note;
-                            n.valid_to = Some(valid_to);
-                            n.superseded_by = Some(act.canonical_id.clone());
+                            let base = next_marks.get(&act.target_id).cloned().unwrap_or_else(|| {
+                                let n = &self.notes[ti as usize].note;
+                                Marks {
+                                    valid_to: n.valid_to,
+                                    superseded_by: n.superseded_by.clone(),
+                                    contradicts: n.contradicts.clone(),
+                                }
+                            });
                             let mk = Marks {
-                                valid_to: n.valid_to,
-                                superseded_by: n.superseded_by.clone(),
-                                contradicts: n.contradicts.clone(),
+                                valid_to: Some(valid_to),
+                                superseded_by: Some(act.canonical_id.clone()),
+                                contradicts: base.contradicts,
                             };
-                            self.marks.insert(act.target_id.clone(), mk);
+                            next_marks.insert(act.target_id.clone(), mk);
                         }
                     }
                     ConsolidateKind::Contradict => {
@@ -603,18 +680,22 @@ impl Tephro {
                             prior_map
                                 .entry(a_id.clone())
                                 .or_insert_with(|| self.marks.get(a_id).cloned());
-                            touched_ids.insert(a_id.clone());
+                            if changed_set.insert(a_id.clone()) {
+                                changed_ids.push(a_id.clone());
+                            }
                             if let Some(&ai) = self.by_id.get(a_id) {
-                                let n = &mut self.notes[ai as usize].note;
-                                if !n.contradicts.contains(b_id) {
-                                    n.contradicts.push(b_id.clone());
+                                let mut mk = next_marks.get(a_id).cloned().unwrap_or_else(|| {
+                                    let n = &self.notes[ai as usize].note;
+                                    Marks {
+                                        valid_to: n.valid_to,
+                                        superseded_by: n.superseded_by.clone(),
+                                        contradicts: n.contradicts.clone(),
+                                    }
+                                });
+                                if !mk.contradicts.contains(b_id) {
+                                    mk.contradicts.push(b_id.clone());
                                 }
-                                let mk = Marks {
-                                    valid_to: n.valid_to,
-                                    superseded_by: n.superseded_by.clone(),
-                                    contradicts: n.contradicts.clone(),
-                                };
-                                self.marks.insert(a_id.clone(), mk);
+                                next_marks.insert(a_id.clone(), mk);
                             }
                         }
                     }
@@ -636,7 +717,7 @@ impl Tephro {
                     actions: actions.clone(),
                 });
             }
-            self.save_marks_and_state(state)?;
+            self.commit_consolidate(next_marks, state, &prev_state, &changed_ids)?;
         }
 
         Ok(ConsolidateReport {
@@ -659,32 +740,22 @@ impl Tephro {
             bail!("unknown consolidate op_id: {op_id}");
         };
         let batch = state.journal.remove(pos);
-        let mut restored = 0usize;
+        let mut next_marks = self.marks.clone();
+        let mut restored_ids = Vec::with_capacity(batch.prior_marks.len());
         for (nid, prior) in batch.prior_marks {
             state.watermark.remove(&nid);
             match prior {
                 Some(mk) => {
-                    if let Some(&idx) = self.by_id.get(&nid) {
-                        let n = &mut self.notes[idx as usize].note;
-                        n.valid_to = mk.valid_to;
-                        n.superseded_by = mk.superseded_by.clone();
-                        n.contradicts = mk.contradicts.clone();
-                    }
-                    self.marks.insert(nid, mk);
+                    next_marks.insert(nid.clone(), mk);
                 }
                 None => {
-                    if let Some(&idx) = self.by_id.get(&nid) {
-                        let n = &mut self.notes[idx as usize].note;
-                        n.valid_to = None;
-                        n.superseded_by = None;
-                        n.contradicts.clear();
-                    }
-                    self.marks.remove(&nid);
+                    next_marks.remove(&nid);
                 }
             }
-            restored += 1;
+            restored_ids.push(nid);
         }
-        self.save_marks_and_state(state)?;
+        let restored = restored_ids.len();
+        self.commit_undo(next_marks, state, &restored_ids)?;
         Ok(UndoReport {
             op_id: op_id.to_string(),
             restored_notes: restored,
@@ -772,5 +843,109 @@ mod tests {
         assert!(m.note(&id_old).unwrap().superseded_by.is_none());
         assert!(m.note(&id_old).unwrap().valid_to.is_none());
         assert!(m.note(&id_c1).unwrap().contradicts.is_empty());
+    }
+
+    #[test]
+    fn consolidate_state_write_failure_leaves_marks_clean_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let d_old = Utc.with_ymd_and_hms(2024, 3, 10, 12, 0, 0).unwrap();
+        let d_new = Utc.with_ymd_and_hms(2025, 11, 18, 12, 0, 0).unwrap();
+
+        let (id_old, id_new) = {
+            let mut m = Tephro::open(dir.path(), Box::new(HashEmbedder::new(128)), Config::default()).unwrap();
+            let mut old_note = NewNote::new(
+                "Rate Limiter Backend (Legacy)",
+                "[2024-03-10] Rate limiter stores sliding-window counters in Redis Cluster.",
+            );
+            old_note.valid_from = Some(d_old);
+            old_note.created = Some(d_old);
+            let id_old = m.remember(old_note).unwrap().id;
+
+            let mut new_note = NewNote::new(
+                "Rate Limiter Backend (Update)",
+                "[2025-11-18] Migrated rate limiter off Redis to an in-process DashMap token bucket.",
+            );
+            new_note.valid_from = Some(d_new);
+            new_note.created = Some(d_new);
+            let id_new = m.remember(new_note).unwrap().id;
+
+            // Inject failure on consolidate_state.json write via blocking `.tmp` directory.
+            let blocker = dir.path().join(".tephro").join("consolidate_state.json.tmp");
+            std::fs::create_dir_all(&blocker).unwrap();
+
+            assert!(m.consolidate(&ConsolidateOpts::default()).is_err());
+            // In-memory state must remain untouched on error.
+            assert!(m.note(&id_old).unwrap().superseded_by.is_none());
+            assert!(m.note(&id_old).unwrap().valid_to.is_none());
+            assert!(!m.marks.contains_key(&id_old));
+            std::fs::remove_dir(&blocker).unwrap();
+            (id_old, id_new)
+        };
+
+        // Reopen vault: neither marks.json nor consolidate_state.json may contain orphaned supersession.
+        let mut m2 = Tephro::open(dir.path(), Box::new(HashEmbedder::new(128)), Config::default()).unwrap();
+        assert!(m2.note(&id_old).unwrap().superseded_by.is_none());
+        assert!(m2.note(&id_old).unwrap().valid_to.is_none());
+
+        // Retry now succeeds cleanly and creates a valid reversible undo batch.
+        let rep = m2.consolidate(&ConsolidateOpts::default()).unwrap();
+        assert_eq!(rep.superseded, 1);
+        assert_eq!(m2.note(&id_old).unwrap().superseded_by.as_deref(), Some(id_new.as_str()));
+
+        // Inject failure on marks.json write during undo: nothing should change, retry succeeds.
+        let marks_blocker = dir.path().join(".tephro").join("marks.json.tmp");
+        std::fs::create_dir_all(&marks_blocker).unwrap();
+        assert!(m2.undo_consolidate(&rep.op_id).is_err());
+        assert_eq!(m2.note(&id_old).unwrap().superseded_by.as_deref(), Some(id_new.as_str()));
+        std::fs::remove_dir(&marks_blocker).unwrap();
+
+        // Inject failure on consolidate_state.json write during undo: marks restore & retry is idempotent.
+        let state_blocker = dir.path().join(".tephro").join("consolidate_state.json.tmp");
+        std::fs::create_dir_all(&state_blocker).unwrap();
+        assert!(m2.undo_consolidate(&rep.op_id).is_err());
+        assert!(m2.note(&id_old).unwrap().superseded_by.is_none());
+        std::fs::remove_dir(&state_blocker).unwrap();
+
+        let undo = m2.undo_consolidate(&rep.op_id).unwrap();
+        assert_eq!(undo.restored_notes, 1);
+        assert!(m2.note(&id_old).unwrap().superseded_by.is_none());
+    }
+
+    #[test]
+    fn consolidate_marks_write_failure_rolls_back_state_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let d_old = Utc.with_ymd_and_hms(2024, 3, 10, 12, 0, 0).unwrap();
+        let d_new = Utc.with_ymd_and_hms(2025, 11, 18, 12, 0, 0).unwrap();
+
+        let id_old = {
+            let mut m = Tephro::open(dir.path(), Box::new(HashEmbedder::new(128)), Config::default()).unwrap();
+            let mut old_note = NewNote::new(
+                "Rate Limiter Backend (Legacy)",
+                "[2024-03-10] Rate limiter stores sliding-window counters in Redis Cluster.",
+            );
+            old_note.valid_from = Some(d_old);
+            old_note.created = Some(d_old);
+            let id_old = m.remember(old_note).unwrap().id;
+
+            let mut new_note = NewNote::new(
+                "Rate Limiter Backend (Update)",
+                "[2025-11-18] Migrated rate limiter off Redis to an in-process DashMap token bucket.",
+            );
+            new_note.valid_from = Some(d_new);
+            new_note.created = Some(d_new);
+            let _ = m.remember(new_note).unwrap().id;
+
+            let marks_blocker = dir.path().join(".tephro").join("marks.json.tmp");
+            std::fs::create_dir_all(&marks_blocker).unwrap();
+            assert!(m.consolidate(&ConsolidateOpts::default()).is_err());
+            assert!(m.note(&id_old).unwrap().superseded_by.is_none());
+            std::fs::remove_dir(&marks_blocker).unwrap();
+            id_old
+        };
+
+        let mut m2 = Tephro::open(dir.path(), Box::new(HashEmbedder::new(128)), Config::default()).unwrap();
+        assert!(m2.note(&id_old).unwrap().superseded_by.is_none());
+        let rep = m2.consolidate(&ConsolidateOpts::default()).unwrap();
+        assert_eq!(rep.superseded, 1);
     }
 }

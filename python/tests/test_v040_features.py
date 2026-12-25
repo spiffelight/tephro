@@ -114,6 +114,38 @@ def test_consolidate_dry_run_supersede_conflict_idempotent_and_undo(tmp_path: Pa
         assert dry_after["contradictions"] == 1
 
 
+def test_consolidate_state_write_failure_recovers_cleanly_on_reopen(tmp_path: Path) -> None:
+    """Regression test: failing consolidate_state.json write must never orphan superseded marks."""
+    vault = tmp_path / "vault_crash"
+    vault.mkdir()
+    (vault / "v1.md").write_text(
+        "---\nid: v1\nvalid_from: 2024-03-10\ncreated: 2024-03-10T12:00:00Z\n---\n"
+        "# Rate Limiter Backend (Legacy)\n\n"
+        "[2024-03-10] Rate limiter stores sliding-window counters in Redis Cluster.\n",
+        encoding="utf-8",
+    )
+    (vault / "v2.md").write_text(
+        "---\nid: v2\nvalid_from: 2025-11-18\ncreated: 2025-11-18T12:00:00Z\n---\n"
+        "# Rate Limiter Backend (Update)\n\n"
+        "[2025-11-18] Migrated rate limiter off Redis to an in-process DashMap token bucket.\n",
+        encoding="utf-8",
+    )
+    model_arg = str(tmp_path / "no-model")
+    blocker = vault / ".tephro" / "consolidate_state.json.tmp"
+    with tephro.Memory(vault, model=model_arg, watch=False) as mem:
+        blocker.mkdir(parents=True, exist_ok=True)
+        with pytest.raises((RuntimeError, tephro.TephroError)):
+            mem.consolidate()
+        blocker.rmdir()
+
+    # Reopen vault: v1 must remain un-superseded and retry must produce a reversible batch.
+    with tephro.Memory(vault, model=model_arg, watch=False) as mem:
+        rep = mem.consolidate()
+        assert rep["superseded"] == 1
+        undo = mem.undo_consolidate(rep["op_id"])
+        assert undo["restored_notes"] == 1
+
+
 def test_neural_cross_missing_weights_raises_clean_error(tmp_path: Path) -> None:
     with pytest.raises((RuntimeError, tephro.TephroError), match="neural-cross weights not found"):
         tephro.Memory(

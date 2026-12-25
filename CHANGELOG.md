@@ -4,6 +4,14 @@ All notable changes to Tephro. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-25
+
+### Fixed
+- **Crash-safe WAL commit & rollback for `consolidate()` / `undo_consolidate()`** ([src/memory/consolidate.rs](src/memory/consolidate.rs)):
+  - Forward `consolidate()` now stages all mark updates off-struct, writes `consolidate_state.json` (undo journal) **before** `marks.json` with `sync_all()`, rolls back `consolidate_state.json` best-effort if `marks.json` fails, and mutates in-memory `notes`/`marks`/`consolidate_state` only after both durable writes succeed. Eliminates the edge case where a failed `consolidate_state.json` write left notes permanently marked `superseded` without an undo entry across restarts.
+  - Reverse `undo_consolidate()` writes restored `marks.json` before pruning the journal entry from `consolidate_state.json`, keeping retries 100% idempotent on mid-undo disk errors.
+  - Added Rust and Python regression tests covering `.tephro/consolidate_state.json.tmp` and `.tephro/marks.json.tmp` failure injection, vault reopen recovery, and idempotent undo retries.
+
 ## [0.4.1] - 2026-12-25
 
 ### Added
