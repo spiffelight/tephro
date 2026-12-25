@@ -218,11 +218,7 @@ impl EmberCross {
             let dwt = &dw[t];
             for o in 0..D_HID {
                 let w = &self.pw1_w[o * D_HID..(o + 1) * D_HID];
-                let mut acc = self.pw1_b[o];
-                for c in 0..D_HID {
-                    acc += dwt[c] * w[c];
-                }
-                x[t][o] += s1 * acc;
+                x[t][o] += s1 * (self.pw1_b[o] + crate::index::dot_f32(dwt, w));
             }
         }
 
@@ -248,11 +244,7 @@ impl EmberCross {
             let dwt = &dw[t];
             for o in 0..D_HID {
                 let w = &self.pw2_w[o * D_HID..(o + 1) * D_HID];
-                let mut acc = self.pw2_b[o];
-                for c in 0..D_HID {
-                    acc += dwt[c] * w[c];
-                }
-                x[t][o] += s2 * acc;
+                x[t][o] += s2 * (self.pw2_b[o] + crate::index::dot_f32(dwt, w));
             }
         }
         x
@@ -355,11 +347,7 @@ impl EmberCross {
         for qu in &qs.q_raw_u {
             let mut best = f32::NEG_INFINITY;
             for &id in d_ids {
-                let du = self.unit_row(id);
-                let mut dot = 0.0f32;
-                for k in 0..D_IN {
-                    dot += qu[k] * du[k];
-                }
+                let dot = crate::index::dot_f32(qu, self.unit_row(id));
                 if dot > best {
                     best = dot;
                 }
@@ -392,11 +380,7 @@ impl EmberCross {
             let mut best = f32::NEG_INFINITY;
             let mut best_j = 0usize;
             for j in 0..ld {
-                let udj = &ud[j];
-                let mut dot = 0.0f32;
-                for k in 0..D_HID {
-                    dot += uqi[k] * udj[k];
-                }
+                let dot = crate::index::dot_f32(uqi, &ud[j]);
                 sim[i * ld + j] = dot;
                 if dot > best {
                     best = dot;

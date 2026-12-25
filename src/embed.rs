@@ -152,55 +152,73 @@ impl WordPiece {
     /// Token ids, at most `max` of them. Words that can't be split become `[UNK]` when
     /// `keep_unk` is set, and are dropped otherwise (Model2Vec drops them).
     pub fn tokenize(&self, t: &str, max: usize, keep_unk: bool) -> Vec<u32> {
-        let mut ids = Vec::new();
-        for word in bert_pretokenize(&text::normalize(t)) {
-            if !self.wordpiece(&word, &mut ids) && keep_unk {
+        let mut ids = Vec::with_capacity(t.len() / 4 + 4);
+        let norm = text::normalize(t);
+        let mut sub_buf = String::with_capacity(64);
+        bert_pretokenize_each(&norm, |word| {
+            if ids.len() >= max {
+                return;
+            }
+            if !self.wordpiece_buf(word, &mut ids, &mut sub_buf) && keep_unk {
                 ids.extend(self.unk);
             }
-            if ids.len() >= max {
-                ids.truncate(max);
-                break;
-            }
+        });
+        if ids.len() > max {
+            ids.truncate(max);
         }
         ids
     }
 
     fn wordpiece(&self, word: &str, out: &mut Vec<u32>) -> bool {
+        let mut sub_buf = String::new();
+        self.wordpiece_buf(word, out, &mut sub_buf)
+    }
+
+    fn wordpiece_buf(&self, word: &str, out: &mut Vec<u32>, buf: &mut String) -> bool {
         if word.len() <= 100 {
             if let Some(&id) = self.vocab.get(word) {
                 out.push(id);
                 return true;
             }
         }
-        let chars: Vec<char> = word.chars().collect();
-        if chars.len() > 100 {
+        if word.chars().count() > 100 {
             return false;
         }
-        let mut pieces = Vec::new();
-        let mut start = 0;
-        while start < chars.len() {
-            let mut end = chars.len();
+        let orig_len = out.len();
+        let mut start = 0usize;
+        let len = word.len();
+        while start < len {
+            let mut end = len;
             let mut found = None;
             while start < end {
-                let mut s: String = chars[start..end].iter().collect();
-                if start > 0 {
-                    s.insert_str(0, "##");
-                }
-                if let Some(&id) = self.vocab.get(&s) {
+                let id_opt = if start == 0 {
+                    self.vocab.get(&word[start..end]).copied()
+                } else {
+                    buf.clear();
+                    buf.push_str("##");
+                    buf.push_str(&word[start..end]);
+                    self.vocab.get(buf.as_str()).copied()
+                };
+                if let Some(id) = id_opt {
                     found = Some(id);
                     break;
                 }
                 end -= 1;
+                while end > start && !word.is_char_boundary(end) {
+                    end -= 1;
+                }
             }
             match found {
                 Some(id) => {
-                    pieces.push(id);
+                    out.push(id);
                     start = end;
                 }
-                None => return false,
+                None => {
+                    out.truncate(orig_len);
+                    return false;
+                }
             }
         }
-        out.extend(pieces);
         true
     }
 }
@@ -433,7 +451,6 @@ pub struct StaticEmbedder {
     dim: usize,
     max_tokens: usize,
     label: String,
-    scratch: std::sync::Mutex<MaxSimScratch>,
 }
 
 impl StaticEmbedder {
@@ -471,7 +488,6 @@ impl StaticEmbedder {
             dim,
             max_tokens: 512,
             label: format!("static-{base}-{dim}"),
-            scratch: std::sync::Mutex::new(MaxSimScratch::default()),
         })
     }
 
@@ -492,6 +508,73 @@ impl StaticEmbedder {
             }
         }
     }
+}
+
+thread_local! {
+    static TLS_MAXSIM: std::cell::RefCell<MaxSimScratch> = std::cell::RefCell::new(MaxSimScratch::default());
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn dot_i8_avx2(a: &[i8], b: &[i8]) -> i32 {
+    use std::arch::x86_64::*;
+    let mut acc0 = _mm256_setzero_si256();
+    let mut acc1 = _mm256_setzero_si256();
+    let len = a.len().min(b.len());
+    let mut i = 0usize;
+    let ap = a.as_ptr();
+    let bp = b.as_ptr();
+    while i + 32 <= len {
+        let a0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(ap.add(i) as *const __m128i));
+        let b0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(bp.add(i) as *const __m128i));
+        let a1 = _mm256_cvtepi8_epi16(_mm_loadu_si128(ap.add(i + 16) as *const __m128i));
+        let b1 = _mm256_cvtepi8_epi16(_mm_loadu_si128(bp.add(i + 16) as *const __m128i));
+        acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(a0, b0));
+        acc1 = _mm256_add_epi32(acc1, _mm256_madd_epi16(a1, b1));
+        i += 32;
+    }
+    let sum256 = _mm256_add_epi32(acc0, acc1);
+    let hi = _mm256_extracti128_si256(sum256, 1);
+    let lo = _mm256_castsi256_si128(sum256);
+    let s128 = _mm_add_epi32(lo, hi);
+    let shuf = _mm_shuffle_epi32(s128, 0b_01_00_11_10);
+    let s64 = _mm_add_epi32(s128, shuf);
+    let shuf2 = _mm_shuffle_epi32(s64, 0b_00_00_00_01);
+    let mut total = _mm_cvtsi128_si32(_mm_add_epi32(s64, shuf2));
+    while i < len {
+        total += *ap.add(i) as i32 * *bp.add(i) as i32;
+        i += 1;
+    }
+    total
+}
+
+#[inline]
+pub(crate) fn dot_i8_fast(a: &[i8], b: &[i8]) -> i32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            return unsafe { dot_i8_avx2(a, b) };
+        }
+    }
+    dot_i8_16(a, b)
+}
+
+#[inline]
+fn dot_i8_16(a: &[i8], b: &[i8]) -> i32 {
+    let mut acc = [0i32; 16];
+    let ca = a.chunks_exact(16);
+    let cb = b.chunks_exact(16);
+    let (ra, rb) = (ca.remainder(), cb.remainder());
+    for (x, y) in ca.zip(cb) {
+        for i in 0..16 {
+            acc[i] += x[i] as i32 * y[i] as i32;
+        }
+    }
+    let mut s: i32 = acc.iter().sum();
+    for (x, y) in ra.iter().zip(rb) {
+        s += *x as i32 * *y as i32;
+    }
+    s
 }
 
 impl Embedder for StaticEmbedder {
@@ -592,8 +675,15 @@ impl Embedder for StaticEmbedder {
             return;
         }
         let dim = self.dim;
-        // Quantize query unit vectors to full-range `i8` once per query.
-        let mut q_codes = vec![0i8; nq * dim];
+        // Stack-allocated quantized query codes for 256d (zero heap allocs on hot path!).
+        let mut q_stack = [0i8; MAXSIM_Q * 256];
+        let mut q_heap: Vec<i8> = Vec::new();
+        let q_codes: &mut [i8] = if nq * dim <= q_stack.len() {
+            &mut q_stack[..nq * dim]
+        } else {
+            q_heap.resize(nq * dim, 0);
+            &mut q_heap
+        };
         let mut q_scales = [0.0f32; MAXSIM_Q];
         for (qi, (_, qv)) in q_words[..nq].iter().enumerate() {
             let max_abs = qv.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
@@ -607,89 +697,89 @@ impl Embedder for StaticEmbedder {
             }
         }
 
-        let mut guard = self.scratch.lock().unwrap();
-        let sc = &mut *guard;
-        if sc.seen_gen.len() < self.rows {
-            sc.seen_gen.resize(self.rows, 0);
-            sc.sims.resize(self.rows * MAXSIM_Q, 0);
-        }
-        sc.gen = sc.gen.wrapping_add(1);
-        if sc.gen == 0 {
-            sc.seen_gen.fill(0);
-            sc.gen = 1;
-        }
-        let gen = sc.gen;
+        TLS_MAXSIM.with(|cell| {
+            let mut sc = cell.borrow_mut();
+            if sc.seen_gen.len() < self.rows {
+                sc.seen_gen.resize(self.rows, 0);
+                sc.sims.resize(self.rows * MAXSIM_Q, 0);
+            }
+            sc.gen = sc.gen.wrapping_add(1);
+            if sc.gen == 0 {
+                sc.seen_gen.fill(0);
+                sc.gen = 1;
+            }
+            let gen = sc.gen;
 
-        let kernel = crate::compute::Int8::detect();
-        let mut score_slice = |toks: &[u32], best: &mut [u8; MAXSIM_Q]| {
-            for &id in toks {
-                let slot = id as usize;
-                let base = slot * MAXSIM_Q;
-                if sc.seen_gen[slot] != gen {
-                    sc.seen_gen[slot] = gen;
-                    let r_scale = self.row_qscale[slot];
-                    if r_scale > 0.0 {
-                        let row = &self.emb_q8[slot * dim..(slot + 1) * dim];
-                        for qi in 0..nq {
-                            let q_row = &q_codes[qi * dim..(qi + 1) * dim];
-                            let cos = (kernel.dot(q_row, row) as f32) * (r_scale * q_scales[qi]);
-                            sc.sims[base + qi] = (cos.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let mut score_slice = |toks: &[u32], best: &mut [u8; MAXSIM_Q]| {
+                for &id in toks {
+                    let slot = id as usize;
+                    let base = slot * MAXSIM_Q;
+                    if sc.seen_gen[slot] != gen {
+                        sc.seen_gen[slot] = gen;
+                        let r_scale = self.row_qscale[slot];
+                        if r_scale > 0.0 {
+                            let row = &self.emb_q8[slot * dim..(slot + 1) * dim];
+                            for qi in 0..nq {
+                                let q_row = &q_codes[qi * dim..(qi + 1) * dim];
+                                let cos = (dot_i8_fast(q_row, row) as f32) * (r_scale * q_scales[qi]);
+                                sc.sims[base + qi] = (cos.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            }
+                        } else {
+                            sc.sims[base..base + nq].fill(0);
                         }
-                    } else {
-                        sc.sims[base..base + nq].fill(0);
+                    }
+                    let cached = &sc.sims[base..base + nq];
+                    for qi in 0..nq {
+                        if cached[qi] > best[qi] {
+                            best[qi] = cached[qi];
+                        }
                     }
                 }
-                let cached = &sc.sims[base..base + nq];
-                for qi in 0..nq {
-                    if cached[qi] > best[qi] {
-                        best[qi] = cached[qi];
-                    }
-                }
-            }
-        };
+            };
 
-        for (pi, &toks) in passages.iter().enumerate() {
-            if toks.is_empty() {
-                out[pi] = 0.0;
-                continue;
-            }
-            let mut best = [0u8; MAXSIM_Q];
-            score_slice(toks, &mut best);
-            out[pi] = q_words[..nq]
-                .iter()
-                .enumerate()
-                .map(|(qi, (w, _))| w * (best[qi] as f32 * (1.0 / 255.0)))
-                .sum();
-        }
-
-        if let Some((excl_qi, spk_passages, s_out)) = spk {
-            let rem_w: f32 = q_words[..nq]
-                .iter()
-                .enumerate()
-                .filter(|&(qi, _)| Some(qi) != excl_qi)
-                .map(|(_, (w, _))| *w)
-                .sum();
-            if rem_w <= 1e-6 {
-                s_out.fill(0.0);
-                return;
-            }
-            let inv_rem = 1.0 / (rem_w * 255.0);
-            for (pi, &toks) in spk_passages.iter().enumerate() {
+            for (pi, &toks) in passages.iter().enumerate() {
                 if toks.is_empty() {
-                    s_out[pi] = 0.0;
+                    out[pi] = 0.0;
                     continue;
                 }
                 let mut best = [0u8; MAXSIM_Q];
                 score_slice(toks, &mut best);
-                s_out[pi] = q_words[..nq]
+                out[pi] = q_words[..nq]
+                    .iter()
+                    .enumerate()
+                    .map(|(qi, (w, _))| w * (best[qi] as f32 * (1.0 / 255.0)))
+                    .sum();
+            }
+
+            if let Some((excl_qi, spk_passages, s_out)) = spk {
+                let rem_w: f32 = q_words[..nq]
                     .iter()
                     .enumerate()
                     .filter(|&(qi, _)| Some(qi) != excl_qi)
-                    .map(|(qi, (w, _))| w * (best[qi] as f32))
-                    .sum::<f32>()
-                    * inv_rem;
+                    .map(|(_, (w, _))| *w)
+                    .sum();
+                if rem_w <= 1e-6 {
+                    s_out.fill(0.0);
+                    return;
+                }
+                let inv_rem = 1.0 / (rem_w * 255.0);
+                for (pi, &toks) in spk_passages.iter().enumerate() {
+                    if toks.is_empty() {
+                        s_out[pi] = 0.0;
+                        continue;
+                    }
+                    let mut best = [0u8; MAXSIM_Q];
+                    score_slice(toks, &mut best);
+                    s_out[pi] = q_words[..nq]
+                        .iter()
+                        .enumerate()
+                        .filter(|&(qi, _)| Some(qi) != excl_qi)
+                        .map(|(qi, (w, _))| w * (best[qi] as f32))
+                        .sum::<f32>()
+                        * inv_rem;
+                }
             }
-        }
+        });
     }
 }
 
@@ -699,30 +789,34 @@ fn is_cjk(c: char) -> bool {
         | 0x2B740..=0x2B81F | 0x2B820..=0x2CEAF | 0xF900..=0xFAFF | 0x2F800..=0x2FA1F)
 }
 
-/// BERT pre-tokenization: split on whitespace, and make every punctuation and CJK
-/// character its own token.
-pub(crate) fn bert_pretokenize(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    for c in s.chars() {
-        if c.is_whitespace() {
-            if !cur.is_empty() {
-                out.push(std::mem::take(&mut cur));
+/// Zero-allocation BERT pre-tokenization iterator yielding `&str` slices directly.
+pub(crate) fn bert_pretokenize_each(s: &str, mut emit: impl FnMut(&str)) {
+    let mut start: Option<usize> = None;
+    for (idx, c) in s.char_indices() {
+        if c.is_whitespace() || c.is_control() {
+            if let Some(st) = start.take() {
+                emit(&s[st..idx]);
             }
-        } else if c.is_control() {
-            continue;
         } else if is_cjk(c) || (!c.is_alphanumeric() && c != '\u{200d}') {
-            if !cur.is_empty() {
-                out.push(std::mem::take(&mut cur));
+            if let Some(st) = start.take() {
+                emit(&s[st..idx]);
             }
-            out.push(c.to_string());
-        } else {
-            cur.push(c);
+            emit(&s[idx..idx + c.len_utf8()]);
+        } else if start.is_none() {
+            start = Some(idx);
         }
     }
-    if !cur.is_empty() {
-        out.push(cur);
+    if let Some(st) = start {
+        emit(&s[st..]);
     }
+}
+
+/// BERT pre-tokenization: split on whitespace, and make every punctuation and CJK
+/// character its own token.
+#[allow(dead_code)]
+pub(crate) fn bert_pretokenize(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    bert_pretokenize_each(s, |tok| out.push(tok.to_string()));
     out
 }
 

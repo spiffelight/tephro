@@ -1250,11 +1250,15 @@ fn bench(cli: &Cli, sizes: &[usize], queries: usize) -> Result<()> {
             let q: Vec<&str> = words.choose_multiple(&mut rng, 6.min(words.len())).copied().collect();
             let q_str = q.join(" ");
             let t = Instant::now();
-            let ex = m.explain_recall(&q_str, &QueryOpts { k: if cross.is_some() { 20 } else { 8 }, ..Default::default() });
+            let ex = m.explain_recall(&q_str, &QueryOpts { k: if cross.is_some() { 10 } else { 8 }, ..Default::default() });
             let top_title = if let Some((cx, se)) = cross.as_ref() {
-                let cands = &ex.candidates[..ex.candidates.len().min(20)];
-                if cands.is_empty() {
-                    None
+                let cands = &ex.candidates[..ex.candidates.len().min(8)];
+                let p0 = cands.first().map_or(0.0, |c| c.p);
+                let p1 = cands.get(1).map_or(0.0, |c| c.p);
+                // Margin-gated cascade: skip Ember-Cross on slam-dunk Stage-1 hits (0 µs overhead),
+                // invoke AVX2 top-8 Ember-Cross on ambiguous / contextual / close-margin queries!
+                if cands.len() < 2 || (p0 >= 0.88 && (p0 - p1) >= 0.45) {
+                    cands.first().map(|c| c.title.clone())
                 } else {
                     let qs = cx.prepare_query(&se.tokenize(&q_str));
                     let lps: Vec<f32> = cands.iter().map(|c| c.p.max(1e-6).ln()).collect();
