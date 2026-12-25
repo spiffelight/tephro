@@ -40,6 +40,23 @@ fn shared_ember_cross(
     Ok(arc)
 }
 
+fn shared_neural_cross(weights: &PathBuf) -> Result<Arc<tephro::neural_cross::NeuralCross>, String> {
+    if !weights.exists() {
+        return Err(format!("neural-cross weights not found: {}", weights.display()));
+    }
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<tephro::neural_cross::NeuralCross>>>> = OnceLock::new();
+    let wk = std::fs::canonicalize(weights).unwrap_or_else(|_| weights.clone());
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap();
+    if let Some(arc) = guard.get(&wk) {
+        return Ok(Arc::clone(arc));
+    }
+    let nc = tephro::neural_cross::NeuralCross::load(weights).map_err(|e| format!("{e:#}"))?;
+    let arc = Arc::new(nc);
+    guard.insert(wk, Arc::clone(&arc));
+    Ok(arc)
+}
+
 #[pyclass]
 struct Core {
     m: Mutex<Option<Tephro>>,
@@ -52,7 +69,7 @@ fn err(e: impl std::fmt::Display) -> PyErr {
 #[pymethods]
 impl Core {
     #[new]
-    #[pyo3(signature = (vault, model, user_name = "User", assistant_name = "Assistant", watch = true, obsidian = None, tephro_folder = "Tephro", config_json = None, ember_cross = None, ember_cross_alpha = 0.25))]
+    #[pyo3(signature = (vault, model, user_name = "User", assistant_name = "Assistant", watch = true, obsidian = None, tephro_folder = "Tephro", config_json = None, ember_cross = None, ember_cross_alpha = 0.25, neural_cross = None, neural_cross_alpha = 0.65, neural_cross_top_n = 32))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -66,6 +83,9 @@ impl Core {
         config_json: Option<&str>,
         ember_cross: Option<PathBuf>,
         ember_cross_alpha: f32,
+        neural_cross: Option<PathBuf>,
+        neural_cross_alpha: f32,
+        neural_cross_top_n: usize,
     ) -> PyResult<Self> {
         let user = user_name.to_string();
         let assistant = assistant_name.to_string();
@@ -101,6 +121,11 @@ impl Core {
                 if let Some(wp) = cross_path {
                     let cx = shared_ember_cross(&wp, &model, qvocab)?;
                     mem.set_ember_cross(cx, ember_cross_alpha);
+                }
+                let neural_path = neural_cross.or_else(|| std::env::var_os("TEPHRO_NEURAL_CROSS").map(PathBuf::from));
+                if let Some(np) = neural_path {
+                    let nc = shared_neural_cross(&np)?;
+                    mem.set_neural_cross(nc, neural_cross_alpha, neural_cross_top_n);
                 }
                 Ok(mem)
             })

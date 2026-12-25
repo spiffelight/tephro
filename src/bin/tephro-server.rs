@@ -44,6 +44,15 @@ struct Args {
     /// Fusion weight for Ember-Cross reranker logits.
     #[arg(long, default_value_t = 0.25)]
     ember_cross_alpha: f32,
+    /// Optional pure-Rust INT8 neural cross-encoder (`EMBX0003`, e.g. TinyBERT-L-2 / MiniLM-L-2 / Ember-Neural-Cross) or $TEPHRO_NEURAL_CROSS.
+    #[arg(long)]
+    neural_cross: Option<PathBuf>,
+    /// Fusion weight for neural cross-encoder logits.
+    #[arg(long, default_value_t = 0.65)]
+    neural_cross_alpha: f32,
+    /// Number of top Stage-1 candidates reranked by neural cross-encoder.
+    #[arg(long, default_value_t = 32)]
+    neural_cross_top_n: usize,
     /// Bind address (defaults to 127.0.0.1 for safety).
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
@@ -75,12 +84,16 @@ impl VaultSlot {
         dir: &Path,
         embedder: Arc<dyn Embedder>,
         cross: Option<(Arc<tephro::ember_cross::EmberCross>, f32)>,
+        neural: Option<(Arc<tephro::neural_cross::NeuralCross>, f32, usize)>,
         watch: bool,
     ) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
         let mut tephro = Tephro::open(dir, Box::new(embedder), Config::default())?;
         if let Some((cx, alpha)) = cross {
             tephro.set_ember_cross(cx, alpha);
+        }
+        if let Some((nc, alpha, top_n)) = neural {
+            tephro.set_neural_cross(nc, alpha, top_n);
         }
         if watch {
             if let Err(e) = tephro.watch() {
@@ -105,6 +118,7 @@ struct TenantPool {
     root: PathBuf,
     embedder: Arc<dyn Embedder>,
     cross: Option<(Arc<tephro::ember_cross::EmberCross>, f32)>,
+    neural: Option<(Arc<tephro::neural_cross::NeuralCross>, f32, usize)>,
     max_open: usize,
     watch: bool,
     inner: Mutex<(HashMap<String, Arc<Mutex<VaultSlot>>>, VecDeque<String>)>,
@@ -144,7 +158,13 @@ impl TenantPool {
             }
         }
         let dir = self.root.join(tenant);
-        let slot = Arc::new(Mutex::new(VaultSlot::open(&dir, Arc::clone(&self.embedder), self.cross.clone(), self.watch)?));
+        let slot = Arc::new(Mutex::new(VaultSlot::open(
+            &dir,
+            Arc::clone(&self.embedder),
+            self.cross.clone(),
+            self.neural.clone(),
+            self.watch,
+        )?));
         guard.0.insert(tenant.to_string(), Arc::clone(&slot));
         guard.1.push_back(tenant.to_string());
         Ok(slot)
@@ -357,8 +377,20 @@ fn main() -> Result<()> {
         })
         .transpose()?;
 
+    let neural_path = args
+        .neural_cross
+        .clone()
+        .or_else(|| std::env::var_os("TEPHRO_NEURAL_CROSS").map(PathBuf::from));
+    let neural = neural_path
+        .map(|np| {
+            let nc = tephro::neural_cross::NeuralCross::load(&np)?;
+            eprintln!("tephro-server: neural-cross enabled ({}, alpha={}, top_n={})", nc.summary(), args.neural_cross_alpha, args.neural_cross_top_n);
+            Ok::<_, anyhow::Error>((Arc::new(nc), args.neural_cross_alpha, args.neural_cross_top_n))
+        })
+        .transpose()?;
+
     let backend = if let Some(vault) = &args.vault {
-        let slot = VaultSlot::open(vault, embedder, cross, args.watch)?;
+        let slot = VaultSlot::open(vault, embedder, cross, neural, args.watch)?;
         eprintln!("tephro-server: single-vault {:?} on http://{}:{}/v1/", slot.tephro.stats(), args.host, args.port);
         Backend::Single(Arc::new(Mutex::new(slot)))
     } else {
@@ -375,6 +407,7 @@ fn main() -> Result<()> {
             root,
             embedder,
             cross,
+            neural,
             max_open: args.max_open.max(1),
             watch: args.watch,
             inner: Mutex::new((HashMap::new(), VecDeque::new())),

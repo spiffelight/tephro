@@ -14,6 +14,7 @@ pub mod ember_cross;
 pub mod import;
 pub mod index;
 pub mod memory;
+pub mod neural_cross;
 pub mod note;
 pub mod obsidian;
 pub mod prism;
@@ -27,8 +28,9 @@ pub mod timeparse;
 pub use decision::DecisionParams;
 pub use embed::{Embedder, HashEmbedder, StaticEmbedder};
 pub use memory::{
-    Candidate, CheckpointReport, Config, Explained, Feedback, Filters, Forgotten, LinkedNote, Tephro, NewNote, OpenReport,
-    QueryOpts, Recall, RecallItem, RefitReport, Relation, Remembered, Role, Similar, Stats, Status, SyncReport, Turn,
+    Candidate, CheckpointReport, Config, ConsolidateAction, ConsolidateKind, ConsolidateOpts, ConsolidateReport,
+    Explained, Feedback, Filters, Forgotten, LinkedNote, NewNote, OpenReport, QueryOpts, Recall, RecallItem,
+    RefitReport, Relation, Remembered, Role, Similar, Stats, Status, SyncReport, Tephro, Turn, UndoReport,
 };
 pub use note::{Note, NoteLifecycle, NoteType, Slot, Source, TimeSpan};
 pub use prism::{Prism, PrismSession, PrismTurn};

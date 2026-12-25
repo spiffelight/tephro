@@ -69,12 +69,12 @@ fn excerpt_body<'a>(body: &'a str, q_terms: &[String], max_bytes: usize) -> std:
         let head = trim_word_end(body, max_bytes.saturating_sub(3));
         return std::borrow::Cow::Owned(format!("{head}..."));
     }
-    // Otherwise keep the opening ~180 bytes (speaker topic context) + query-centered match window.
+    // Otherwise keep the opening ~180 bytes (speaker topic context) + nearest Markdown heading
+    // (if any) + query-centered match window.
     let head_cap = 180usize.min(max_bytes / 4);
     let head = trim_word_end(body, head_cap);
     let sep = " ... ";
-    let tail_budget = max_bytes.saturating_sub(head.len() + sep.len() + 3);
-    let raw_start = best_pos.saturating_sub(tail_budget / 3).max(head.len());
+    let raw_start = best_pos.saturating_sub(max_bytes / 4).max(head.len());
     let mut start = ceil_char_boundary(body, raw_start);
     if start > head.len() && start < body.len() {
         if let Some(ws) = body[start..].find(char::is_whitespace) {
@@ -83,9 +83,28 @@ fn excerpt_body<'a>(body: &'a str, q_terms: &[String], max_bytes: usize) -> std:
             }
         }
     }
+    let md_heading: Option<&str> = if body.contains("\n#") {
+        body[..start]
+            .lines()
+            .rev()
+            .find(|l| {
+                let t = l.trim_start();
+                t.starts_with("## ") || t.starts_with("### ") || t.starts_with("# ")
+            })
+            .map(str::trim)
+            .filter(|h| !head.contains(h))
+    } else {
+        None
+    };
+    let h_extra = md_heading.map_or(0, |h| h.len() + 3);
+    let tail_budget = max_bytes.saturating_sub(head.len() + sep.len() + h_extra + 3);
     let mid = trim_word_end(&body[start..], tail_budget);
     let suffix = if start + mid.len() < body.len() { "..." } else { "" };
-    std::borrow::Cow::Owned(format!("{head}{sep}{mid}{suffix}"))
+    if let Some(h) = md_heading {
+        std::borrow::Cow::Owned(format!("{head}{sep}[{h}] {mid}{suffix}"))
+    } else {
+        std::borrow::Cow::Owned(format!("{head}{sep}{mid}{suffix}"))
+    }
 }
 
 

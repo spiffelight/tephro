@@ -170,6 +170,164 @@ pub fn hyphen_compounds(s: &str) -> Vec<String> {
     out
 }
 
+/// True when `tok` contains an internal ASCII `camelCase`, `ACRONYMWord`, or `digitUpper`
+/// identifier boundary (e.g. `refreshAuthToken`, `HTTPServer`, `utf8Char`).
+/// Normal capitalized English words (`Caroline`, `Paris`, `USA`) return false.
+#[inline]
+pub fn has_camel_boundary(tok: &str) -> bool {
+    let b = tok.as_bytes();
+    if b.len() < 3 {
+        return false;
+    }
+    for i in 1..b.len() {
+        if (b[i - 1].is_ascii_lowercase() || b[i - 1].is_ascii_digit()) && b[i].is_ascii_uppercase() {
+            return true;
+        }
+        if i + 1 < b.len() && b[i - 1].is_ascii_uppercase() && b[i].is_ascii_uppercase() && b[i + 1].is_ascii_lowercase() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Split an ASCII `camelCase` / `PascalCase` / `ACRONYMWord` identifier into lowercased parts.
+pub fn split_camel_into(tok: &str, out: &mut Vec<String>) {
+    let b = tok.as_bytes();
+    if b.is_empty() {
+        return;
+    }
+    let mut start = 0usize;
+    for i in 1..b.len() {
+        let split = ((b[i - 1].is_ascii_lowercase() || b[i - 1].is_ascii_digit()) && b[i].is_ascii_uppercase())
+            || (i + 1 < b.len() && b[i - 1].is_ascii_uppercase() && b[i].is_ascii_uppercase() && b[i + 1].is_ascii_lowercase());
+        if split {
+            if i > start {
+                out.push(tok[start..i].to_ascii_lowercase());
+            }
+            start = i;
+        }
+    }
+    if start < b.len() {
+        out.push(tok[start..].to_ascii_lowercase());
+    }
+}
+
+/// Expand only out-of-vocabulary ASCII `camelCase` / `PascalCase` identifiers into space-separated
+/// sub-words for static subword tokenizers. Returns `Cow::Borrowed(s)` with zero allocations when
+/// no camelCase boundary exists in `s`, leaving normal English prose bit-identical.
+pub fn expand_oov_camel<'a>(s: &'a str, is_known: impl Fn(&str) -> bool) -> std::borrow::Cow<'a, str> {
+    if !has_camel_boundary(s) {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut changed = false;
+    let mut out = String::with_capacity(s.len() + 16);
+    let mut parts = Vec::with_capacity(6);
+    let mut low = String::with_capacity(32);
+    let mut start: Option<usize> = None;
+    let flush = |tok: &str, out: &mut String, parts: &mut Vec<String>, low: &mut String, changed: &mut bool| {
+        if tok.is_ascii() && has_camel_boundary(tok) {
+            low.clear();
+            low.push_str(tok);
+            low.make_ascii_lowercase();
+            if !is_known(low) {
+                parts.clear();
+                split_camel_into(tok, parts);
+                if parts.len() >= 2 {
+                    *changed = true;
+                    for (idx, p) in parts.iter().enumerate() {
+                        if idx > 0 {
+                            out.push(' ');
+                        }
+                        out.push_str(p);
+                    }
+                    return;
+                }
+            }
+        }
+        out.push_str(tok);
+    };
+    for (idx, ch) in s.char_indices() {
+        if ch.is_ascii_alphanumeric() {
+            if start.is_none() {
+                start = Some(idx);
+            }
+        } else {
+            if let Some(st) = start.take() {
+                flush(&s[st..idx], &mut out, &mut parts, &mut low, &mut changed);
+            }
+            out.push(ch);
+        }
+    }
+    if let Some(st) = start {
+        flush(&s[st..], &mut out, &mut parts, &mut low, &mut changed);
+    }
+    if changed {
+        std::borrow::Cow::Owned(out)
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
+/// Dual-granularity technical identifier parts extracted before casefolding:
+/// - `camelCase` / `PascalCase` -> lowercased sub-words (`refreshAuthToken` -> `refresh`, `auth`, `token`)
+/// - `snake_case` / `SCREAMING_SNAKE` -> lowercased sub-words AND joined form (`refresh_auth_token` ->
+///   `refresh`, `auth`, `token`, `refreshauthtoken`) so `camelCase` and `snake_case` match symmetrically.
+/// Returns an empty `Vec` on ordinary English prose with zero camelCase or snake_case tokens.
+pub fn identifier_parts(s: &str) -> Vec<String> {
+    let has_us = s.contains('_');
+    if !has_us && !has_camel_boundary(s) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut parts = Vec::with_capacity(6);
+    for raw in s.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+        let tok = raw.trim_matches('_');
+        if tok.len() < 3 {
+            continue;
+        }
+        let tok_us = tok.contains('_');
+        let tok_camel = has_camel_boundary(tok);
+        if !tok_us && !tok_camel {
+            continue;
+        }
+        if tok_us {
+            let segs: Vec<&str> = tok.split('_').filter(|p| !p.is_empty()).collect();
+            if segs.len() >= 2 {
+                let mut joined = String::with_capacity(tok.len());
+                for seg in &segs {
+                    let low = seg.to_ascii_lowercase();
+                    joined.push_str(&low);
+                    if has_camel_boundary(seg) {
+                        parts.clear();
+                        split_camel_into(seg, &mut parts);
+                        for p in &parts {
+                            if p.len() >= 2 {
+                                out.push(p.clone());
+                            }
+                        }
+                    } else if low.len() >= 2 {
+                        out.push(low);
+                    }
+                }
+                if joined.len() >= 4 && joined.len() <= 64 {
+                    out.push(joined);
+                }
+            }
+        } else if tok_camel {
+            parts.clear();
+            split_camel_into(tok, &mut parts);
+            if parts.len() >= 2 {
+                for p in &parts {
+                    if p.len() >= 2 {
+                        out.push(p.clone());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn is_vowel(b: u8) -> bool {
     matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y')
 }
@@ -266,9 +424,234 @@ pub fn stem(w: &str) -> String {
     s
 }
 
+/// Parse an ATX Markdown heading (`# Title` .. `#### Sub`).
+fn parse_md_heading(line: &str) -> Option<(usize, &str)> {
+    let trimmed = line.trim_start();
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if !(1..=4).contains(&hashes) {
+        return None;
+    }
+    let rest = &trimmed[hashes..];
+    if !rest.starts_with(' ') && !rest.starts_with('\t') {
+        return None;
+    }
+    let title = rest.trim().trim_end_matches('#').trim();
+    if title.is_empty() {
+        return None;
+    }
+    Some((hashes, title))
+}
+
+/// Format a concise `[H1 > H2 > H3]` breadcrumb capped to ~110 bytes.
+fn format_heading_breadcrumb(stack: &[(usize, String)]) -> String {
+    if stack.is_empty() {
+        return String::new();
+    }
+    let mut parts: Vec<&str> = Vec::with_capacity(stack.len());
+    for (_, h) in stack {
+        if parts.last().is_some_and(|p| p.eq_ignore_ascii_case(h)) {
+            continue;
+        }
+        parts.push(h.as_str());
+    }
+    let mut bc = parts.join(" > ");
+    if bc.len() > 110 {
+        let mut cut = 110;
+        while cut > 0 && !bc.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        bc.truncate(cut);
+        bc = bc.trim_end().to_string();
+    }
+    format!("[{bc}]")
+}
+
+/// Markdown-aware passage splitter that preserves active `# H1 > ## H2` breadcrumbs on deep
+/// section passages and keeps fenced code blocks (` ``` ` / `~~~`) cohesive on line boundaries.
+fn markdown_passages(body: &str, target: usize) -> Vec<String> {
+    let body = body.replace("\r\n", "\n");
+    let mut out: Vec<String> = Vec::new();
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_bc = String::new();
+    let mut para = String::new();
+    let mut in_fence: Option<(&'static str, String)> = None;
+    let mut fence_buf = String::new();
+
+    let flush_cur = |cur: &mut String, cur_bc: &str, out: &mut Vec<String>| {
+        let trimmed = cur.trim();
+        if trimmed.is_empty() {
+            cur.clear();
+            return;
+        }
+        if !cur_bc.is_empty() && !trimmed.starts_with('[') && !trimmed.starts_with('#') {
+            out.push(format!("{cur_bc}\n{trimmed}"));
+        } else if !cur_bc.is_empty() && trimmed.starts_with('#') {
+            // Keep parent breadcrumbs when passage starts with a lower-level heading (`##` / `###`).
+            if trimmed.starts_with("##") {
+                out.push(format!("{cur_bc}\n{trimmed}"));
+            } else {
+                out.push(trimmed.to_string());
+            }
+        } else {
+            out.push(trimmed.to_string());
+        }
+        cur.clear();
+    };
+
+    let push_piece = |piece: &str, cur: &mut String, cur_bc: &mut String, bc_now: &str, target: usize, out: &mut Vec<String>| {
+        let piece = piece.trim();
+        if piece.is_empty() {
+            return;
+        }
+        let eff_target = target.saturating_sub(bc_now.len() + 2).max(target / 2).max(80);
+        if !cur.is_empty() && cur.len() + piece.len() + 1 > eff_target {
+            flush_cur(cur, cur_bc, out);
+        }
+        if cur.is_empty() {
+            *cur_bc = bc_now.to_string();
+        }
+        if !cur.is_empty() {
+            cur.push('\n');
+        }
+        cur.push_str(piece);
+    };
+
+    let flush_para = |para: &mut String, cur: &mut String, cur_bc: &mut String, bc_now: &str, target: usize, out: &mut Vec<String>| {
+        let p = para.trim();
+        if p.is_empty() {
+            para.clear();
+            return;
+        }
+        let eff_target = target.saturating_sub(bc_now.len() + 2).max(target / 2).max(80);
+        if p.len() > eff_target {
+            for sent in p.unicode_sentences() {
+                push_piece(sent, cur, cur_bc, bc_now, target, out);
+            }
+        } else {
+            push_piece(p, cur, cur_bc, bc_now, target, out);
+        }
+        para.clear();
+    };
+
+    for line in body.lines() {
+        let t = line.trim_start();
+        if let Some((delim, ref header)) = in_fence {
+            if !fence_buf.is_empty() {
+                fence_buf.push('\n');
+            }
+            fence_buf.push_str(line);
+            if t.starts_with(delim) {
+                let bc_now = format_heading_breadcrumb(&stack);
+                if fence_buf.len() <= target {
+                    push_piece(&fence_buf, &mut cur, &mut cur_bc, &bc_now, target, &mut out);
+                } else {
+                    // Split oversized code fence on line boundaries, keeping opening fence header.
+                    flush_cur(&mut cur, &cur_bc, &mut out);
+                    let mut chunk = String::new();
+                    for fl in fence_buf.lines() {
+                        if !chunk.is_empty() && chunk.len() + fl.len() + 5 > target {
+                            if !chunk.trim_end().ends_with(delim) {
+                                chunk.push('\n');
+                                chunk.push_str(delim);
+                            }
+                            cur_bc = bc_now.clone();
+                            flush_cur(&mut chunk, &cur_bc, &mut out);
+                            chunk.push_str(header);
+                        }
+                        if !chunk.is_empty() {
+                            chunk.push('\n');
+                        }
+                        chunk.push_str(fl);
+                    }
+                    if !chunk.trim().is_empty() {
+                        cur_bc = bc_now.clone();
+                        flush_cur(&mut chunk, &cur_bc, &mut out);
+                    }
+                }
+                fence_buf.clear();
+                in_fence = None;
+            }
+            continue;
+        }
+
+        if t.starts_with("```") || t.starts_with("~~~") {
+            let bc_now = format_heading_breadcrumb(&stack);
+            flush_para(&mut para, &mut cur, &mut cur_bc, &bc_now, target, &mut out);
+            let delim = if t.starts_with("```") { "```" } else { "~~~" };
+            in_fence = Some((delim, t.to_string()));
+            fence_buf.clear();
+            fence_buf.push_str(line);
+            continue;
+        }
+
+        if let Some((level, title)) = parse_md_heading(line) {
+            let bc_prev = format_heading_breadcrumb(&stack);
+            // If all content before a leading `# H1` is just a bare single-line note title
+            // (e.g. from `format!("{title}\n\n{body}")`), absorb it into the H1 breadcrumb instead
+            // of flushing a title-only stub passage that steals BM25 best_row from the body.
+            let pre_text = if !para.trim().is_empty() { para.trim() } else { cur.trim() };
+            let bare_leading_title = level == 1
+                && out.is_empty()
+                && (para.trim().is_empty() || cur.trim().is_empty())
+                && !pre_text.is_empty()
+                && !pre_text.contains('\n')
+                && pre_text.len() <= 160;
+            if bare_leading_title {
+                para.clear();
+                cur.clear();
+            } else {
+                flush_para(&mut para, &mut cur, &mut cur_bc, &bc_prev, target, &mut out);
+                if !cur.is_empty() && !cur.trim().starts_with('#') {
+                    flush_cur(&mut cur, &cur_bc, &mut out);
+                } else if !cur.is_empty() && level == 1 {
+                    flush_cur(&mut cur, &cur_bc, &mut out);
+                }
+            }
+            while stack.last().is_some_and(|(lvl, _)| *lvl >= level) {
+                stack.pop();
+            }
+            stack.push((level, title.to_string()));
+            cur_bc = format_heading_breadcrumb(&stack);
+            // Do not emit standalone heading-only passages; heading breadcrumbs (`cur_bc`) carry
+            // the full `# H1 > ## H2 > ### H3` context onto every body passage automatically.
+            continue;
+        }
+
+        if t.is_empty() {
+            let bc_now = format_heading_breadcrumb(&stack);
+            flush_para(&mut para, &mut cur, &mut cur_bc, &bc_now, target, &mut out);
+        } else {
+            if !para.is_empty() {
+                para.push('\n');
+            }
+            para.push_str(line);
+        }
+    }
+
+    let bc_now = format_heading_breadcrumb(&stack);
+    if !fence_buf.is_empty() {
+        push_piece(&fence_buf, &mut cur, &mut cur_bc, &bc_now, target, &mut out);
+    }
+    flush_para(&mut para, &mut cur, &mut cur_bc, &bc_now, target, &mut out);
+    flush_cur(&mut cur, &cur_bc, &mut out);
+    out
+}
+
 /// Split a note body into passages of roughly `target` bytes on paragraph and sentence
-/// boundaries. Long notes are indexed passage by passage and scored by their best passage.
+/// boundaries. Markdown headings propagate `[H1 > H2]` breadcrumbs into deep section passages
+/// and fenced code blocks stay cohesive; plain prose uses the zero-overhead fast path.
 pub fn passages(body: &str, target: usize) -> Vec<String> {
+    let has_md = body.starts_with('#')
+        || body.contains("\n#")
+        || body.contains("```")
+        || body.contains("~~~");
+    if has_md {
+        let md = markdown_passages(body, target);
+        if !md.is_empty() {
+            return md;
+        }
+    }
     let body = body.replace("\r\n", "\n");
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -381,5 +764,39 @@ mod tests {
         assert!(!is_damerau_dist_1("melanie", "melanie"));   // distance 0
         assert!(!is_damerau_dist_1("carrot", "parrot"));     // tested at caller first-char gate, dist 1 here
         assert!(!is_damerau_dist_1("melnie", "caroline"));   // distance > 1
+    }
+
+    #[test]
+    fn identifier_parts_and_oov_camel_preserve_english_and_bridge_code() {
+        assert!(identifier_parts("Caroline moved to Lisbon in 2023.").is_empty());
+        assert!(!has_camel_boundary("Caroline"));
+        assert!(!has_camel_boundary("USA"));
+        assert!(has_camel_boundary("refreshAuthToken"));
+        assert!(has_camel_boundary("HTTPServer"));
+        assert!(has_camel_boundary("floorUtf8CharBoundary"));
+
+        let snake = identifier_parts("pub fn refresh_auth_token()");
+        assert!(snake.contains(&"refresh".to_string()));
+        assert!(snake.contains(&"auth".to_string()));
+        assert!(snake.contains(&"token".to_string()));
+        assert!(snake.contains(&"refreshauthtoken".to_string()));
+
+        let camel = identifier_parts("Call refreshAuthToken now");
+        assert_eq!(camel, vec!["refresh", "auth", "token"]);
+
+        let exp = expand_oov_camel("Use iPhone and encodeMonotonicDocIdGaps", |w| w == "iphone");
+        assert_eq!(exp, "Use iPhone and encode monotonic doc id gaps");
+        let plain = expand_oov_camel("Caroline visited Paris yesterday.", |_| false);
+        assert!(matches!(plain, std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn markdown_passages_carry_heading_breadcrumbs_and_preserve_code_fences() {
+        let doc = "# Payments Gateway\n\n## Overview\n\nLong intro paragraph.\n\n## Settlement\n\n### Retry Ceiling\n\nRetries stop after 7 attempts.\n\n```rust\nfn foo() {\n\n    let x = 1;\n}\n```";
+        let parts = passages(doc, 220);
+        let deep = parts.iter().find(|p| p.contains("Retries stop after 7 attempts")).expect("deep section");
+        assert!(deep.contains("Payments Gateway > Settlement > Retry Ceiling"), "missing breadcrumb: {deep}");
+        let code = parts.iter().find(|p| p.contains("fn foo()")).expect("code fence");
+        assert!(code.contains("let x = 1;"), "fenced code block split on blank line: {code}");
     }
 }

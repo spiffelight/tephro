@@ -539,6 +539,18 @@ pub fn call(m: &mut Tephro, name: &str, a: &Value) -> Result<Value> {
             let compacted = m.compact()?;
             json!({"compacted": compacted, "stats": m.stats()})
         }
+        "consolidate" => {
+            let opts: crate::memory::ConsolidateOpts = if a.is_null() || a.as_object().is_some_and(|o| o.is_empty()) {
+                Default::default()
+            } else {
+                serde_json::from_value(a.clone()).context("invalid consolidate options")?
+            };
+            serde_json::to_value(m.consolidate(&opts)?)?
+        }
+        "undo_consolidate" => {
+            let op_id = a["op_id"].as_str().context("op_id is required")?;
+            serde_json::to_value(m.undo_consolidate(op_id)?)?
+        }
         "import" => {
             let rep = if !a["data"].is_null() {
                 crate::import::import_json(m, &a["data"])?

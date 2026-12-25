@@ -1,4 +1,5 @@
 mod chat;
+mod consolidate;
 mod evidence;
 mod learn;
 pub mod pack;
@@ -16,6 +17,7 @@ use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+pub use consolidate::{ConsolidateAction, ConsolidateKind, ConsolidateOpts, ConsolidateReport, UndoReport};
 pub use sync::load_dir;
 pub use types::*;
 
@@ -206,6 +208,7 @@ fn framing_words(query_text: &str) -> HashSet<&'static str> {
 }
 
 const PAST_CUES: [&str; 6] = ["used to", "before", "previously", "formerly", "back then", "originally"];
+const CURRENT_CUES: [&str; 6] = ["currently", "right now", "nowadays", "at present", "as of now", "latest"];
 /// Function words that must never become learned aliases or 2nd-hop bridge terms.
 pub(super) const STOPWORDS: &[&str] = &[
     "the", "and", "for", "you", "your", "that", "this", "what", "when", "where", "with", "was", "were", "are", "have", "has",
@@ -251,6 +254,8 @@ pub struct Tephro {
     pub(super) rerank: Option<(Box<dyn Embedder>, VecIndex)>,
     /// Optional 102 KB pure-Rust Ember-Cross contextual late-interaction Stage-2 reranker + fusion alpha.
     pub(super) ember_cross: Option<(Arc<crate::ember_cross::EmberCross>, f32)>,
+    /// Optional pure-Rust INT8 neural cross-encoder (`EMBX0003`) + fusion alpha + top_n shortlist depth.
+    pub(super) neural_cross: Option<(Arc<crate::neural_cross::NeuralCross>, f32, usize)>,
     /// True during bulk `load_notes` so `by_created` pushes O(1) and sorts once at the end.
     pub(super) bulk_loading: bool,
     pub(super) params_version: u32,
@@ -266,6 +271,8 @@ pub struct Tephro {
     pub(super) by_title: HashMap<String, u32>,
     /// Supersede / contradict marks for notes Tephro must not rewrite (the user's own Obsidian notes).
     pub(super) marks: HashMap<String, Marks>,
+    /// Incremental consolidation watermark & reversible undo journal (also persisted to `.tephro/consolidate_state.json`).
+    consolidate_state: consolidate::ConsolidateState,
     /// Lazy per-note content & per-speaker token id cache for Static ColBERT MaxSim reranking.
     pub(super) note_toks: Mutex<Vec<Option<NoteTokens>>>,
 }
@@ -350,6 +357,7 @@ impl Tephro {
             last_open: OpenReport::default(),
             rerank: None,
             ember_cross: None,
+            neural_cross: None,
             bulk_loading: false,
             params_version: 0,
             sessions: HashMap::new(),
@@ -360,7 +368,15 @@ impl Tephro {
             attach: HashMap::new(),
             by_title: HashMap::new(),
             marks: HashMap::new(),
+            consolidate_state: consolidate::ConsolidateState::default(),
             note_toks: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(super) fn vault_dir(&self) -> Option<&Path> {
+        match &self.backend {
+            VaultBackend::InMemory => None,
+            VaultBackend::Open { path, .. } => Some(path.as_path()),
         }
     }
 
@@ -481,6 +497,16 @@ impl Tephro {
             self.embedder.quantized_vocab(),
         );
         self.ember_cross = Some((Arc::new(cx), alpha));
+        Ok(())
+    }
+
+    pub fn set_neural_cross(&mut self, nc: Arc<crate::neural_cross::NeuralCross>, alpha: f32, top_n: usize) {
+        self.neural_cross = Some((nc, alpha, top_n.max(2)));
+    }
+
+    pub fn load_neural_cross(&mut self, weights_path: &Path, alpha: f32, top_n: usize) -> Result<()> {
+        let nc = crate::neural_cross::NeuralCross::load(weights_path)?;
+        self.neural_cross = Some((Arc::new(nc), alpha, top_n.max(2)));
         Ok(())
     }
 
@@ -888,29 +914,51 @@ impl Tephro {
         if self.cfg.stem_bm25 {
             all_words.extend(text::hyphen_compounds(query_text));
         }
-        if !self.cfg.scaffolding_downweight {
-            return all_words.into_iter().map(|w| (w, 1.0)).collect();
+        let id_parts: Vec<String> = if self.cfg.stem_bm25 {
+            let mut seen: HashSet<&str> = all_words.iter().map(String::as_str).collect();
+            let mut extra = Vec::new();
+            for p in text::identifier_parts(query_text) {
+                if !seen.contains(p.as_str()) {
+                    extra.push(p);
+                }
+            }
+            extra.sort();
+            extra.dedup();
+            // Mark seen only for borrow lifetime cleanliness.
+            seen.clear();
+            extra
+        } else {
+            Vec::new()
+        };
+        let mut out: Vec<(String, f32)> = if !self.cfg.scaffolding_downweight {
+            all_words.into_iter().map(|w| (w, 1.0)).collect()
+        } else {
+            let framing = framing_words(query_text);
+            let has_content = all_words
+                .iter()
+                .any(|w| !MAXSIM_STOP.contains(&w.as_str()) && !framing.contains(w.as_str()) && !LIGHT_VERBS.contains(&w.as_str()));
+            if !has_content {
+                all_words.into_iter().map(|w| (w, 1.0)).collect()
+            } else {
+                all_words
+                    .into_iter()
+                    .map(|w| {
+                        let wt = if MAXSIM_STOP.contains(&w.as_str()) || framing.contains(w.as_str()) {
+                            0.12
+                        } else if LIGHT_VERBS.contains(&w.as_str()) {
+                            0.35
+                        } else {
+                            1.0
+                        };
+                        (w, wt)
+                    })
+                    .collect()
+            }
+        };
+        for p in id_parts {
+            out.push((p, 0.75));
         }
-        let framing = framing_words(query_text);
-        let has_content = all_words
-            .iter()
-            .any(|w| !MAXSIM_STOP.contains(&w.as_str()) && !framing.contains(w.as_str()) && !LIGHT_VERBS.contains(&w.as_str()));
-        if !has_content {
-            return all_words.into_iter().map(|w| (w, 1.0)).collect();
-        }
-        all_words
-            .into_iter()
-            .map(|w| {
-                let wt = if MAXSIM_STOP.contains(&w.as_str()) || framing.contains(w.as_str()) {
-                    0.12
-                } else if LIGHT_VERBS.contains(&w.as_str()) {
-                    0.35
-                } else {
-                    1.0
-                };
-                (w, wt)
-            })
-            .collect()
+        out
     }
 
     fn prepare_maxsim_query(&self, query_text: &str) -> Option<Vec<(String, f32, Vec<f32>)>> {
@@ -1294,10 +1342,9 @@ impl Tephro {
         let max_bm = agg.values().map(|a| a.bm).fold(0.0f32, f32::max);
         let temporal = plan.temporal_reasoning.unwrap_or(true);
         let span = if temporal { timeparse::parse(time_text, now) } else { None };
-        let past = temporal && {
-            let lower = text::normalize(time_text);
-            PAST_CUES.iter().any(|c| lower.contains(c))
-        };
+        let time_lower = if temporal { text::normalize(time_text) } else { String::new() };
+        let past = temporal && PAST_CUES.iter().any(|c| time_lower.contains(c));
+        let wants_current = temporal && !past && span.is_none() && CURRENT_CUES.iter().any(|c| time_lower.contains(c));
         let session = opts.conv.as_ref().and_then(|c| self.sessions.get(c));
 
         // ACT-R hybrid activation: exponential creation recency plus power-law practice
@@ -1711,6 +1758,49 @@ impl Tephro {
             })
             .collect();
         cands.sort_by(|a, b| b.p.total_cmp(&a.p));
+        // Explicit present-tense recency tie-break: when the query explicitly asks for the
+        // current/latest state ("currently", "right now", "latest") and competitive top candidates
+        // carry distinct dated timestamps separated by >= 30 days, apply a calibrated log-odds
+        // freshness boost (+0.85 * frac, renormalized over the top pool) to prefer newer facts
+        // over older active records without breaking past-tense queries or `none_p`.
+        if wants_current && cands.len() >= 2 {
+            let top_p = cands[0].p;
+            let comp_n = cands.len().min(12);
+            let mut min_ts = i64::MAX;
+            let mut max_ts = i64::MIN;
+            let mut dated: Vec<(usize, i64)> = Vec::new();
+            for (ci, c) in cands[..comp_n].iter().enumerate() {
+                if c.p < top_p * 0.10 {
+                    continue;
+                }
+                let n = &self.notes[c.idx as usize].note;
+                if n.source == Source::Transcript {
+                    continue;
+                }
+                if let Some(ts) = n.valid_from.or(n.created).map(|dt| dt.timestamp()) {
+                    min_ts = min_ts.min(ts);
+                    max_ts = max_ts.max(ts);
+                    dated.push((ci, ts));
+                }
+            }
+            let span_sec = max_ts.saturating_sub(min_ts);
+            if dated.len() >= 2 && span_sec >= 30 * 86_400 {
+                let sum_before: f32 = dated.iter().map(|&(ci, _)| cands[ci].p).sum();
+                let mut sum_after = 0.0f32;
+                for &(ci, ts) in &dated {
+                    let frac = (ts - min_ts) as f32 / span_sec as f32;
+                    cands[ci].p *= (0.85 * frac).exp();
+                    sum_after += cands[ci].p;
+                }
+                if sum_after > 0.0 {
+                    let scale = sum_before / sum_after;
+                    for &(ci, _) in &dated {
+                        cands[ci].p *= scale;
+                    }
+                }
+                cands.sort_by(|a, b| b.p.total_cmp(&a.p));
+            }
+        }
         // Optional Stage-2 Ember-Cross contextual late-interaction reranker.
         // Reuses cached note_toks (zero heap alloc / zero re-tokenization) and runs in parallel with AVX2+FMA.
         if let Some((cx, alpha)) = &self.ember_cross {
@@ -1821,6 +1911,63 @@ impl Tephro {
                     reranked.extend(cands);
                     cands = reranked;
                 }
+            }
+        }
+        // Optional Stage-2b pure-Rust INT8 neural cross-encoder (`EMBX0003`, e.g. TinyBERT-L-2 / MiniLM-L-2 / Ember-Neural-Cross).
+        if let Some((nc, alpha, top_n_cfg)) = &self.neural_cross {
+            if plan.reranking != Some(false) && cands.len() >= 2 {
+                let top_n = cands.len().min(*top_n_cfg);
+                let doc_texts: Vec<String> = cands[..top_n]
+                    .iter()
+                    .map(|c| {
+                        let n = &self.notes[c.idx as usize].note;
+                        let best_snip = self.snips.get(c.best_row as usize).map_or("", |s| s.as_ref());
+                        let skip_title = n.title.is_empty()
+                            || n.title.starts_with("dialogue/")
+                            || n.title.starts_with("Chat ");
+                        if !best_snip.is_empty() && n.body.len() > 600 {
+                            if skip_title { best_snip.to_string() } else { format!("{}: {}", n.title, best_snip) }
+                        } else if n.body.is_empty() {
+                            n.title.clone()
+                        } else if skip_title {
+                            n.body.clone()
+                        } else {
+                            format!("{}: {}", n.title, &n.body)
+                        }
+                    })
+                    .collect();
+                let doc_refs: Vec<&str> = doc_texts.iter().map(String::as_str).collect();
+                let raw_scores = nc.score_batch(&eff_alias_text, &doc_refs, crate::neural_cross::DEFAULT_MAX_SEQ);
+
+                let lps: Vec<f32> = cands[..top_n].iter().map(|c| c.p.max(1e-6).ln()).collect();
+                let n_f = top_n as f32;
+                let lp_mean = lps.iter().sum::<f32>() / n_f;
+                let lp_std = (lps.iter().map(|x| (x - lp_mean).powi(2)).sum::<f32>() / n_f).sqrt().max(1e-6);
+                let sc_mean = raw_scores.iter().sum::<f32>() / n_f;
+                let sc_std = (raw_scores.iter().map(|x| (x - sc_mean).powi(2)).sum::<f32>() / n_f).sqrt().max(1e-6);
+                let alpha = *alpha;
+
+                let mut order: Vec<(usize, f32, f32)> = (0..top_n)
+                    .map(|i| {
+                        let z_lp = (lps[i] - lp_mean) / lp_std;
+                        let z_sc = (raw_scores[i] - sc_mean) / sc_std;
+                        (i, z_lp + alpha * z_sc, raw_scores[i])
+                    })
+                    .collect();
+                order.sort_by(|a, b| b.1.total_cmp(&a.1));
+                let sorted_probs: Vec<f32> = cands[..top_n].iter().map(|c| c.p).collect();
+                let mut top_slice: Vec<Option<Candidate>> = cands.drain(..top_n).map(Some).collect();
+                let mut reranked = Vec::with_capacity(top_n);
+                for (rank, (orig_i, _, sc)) in order.into_iter().enumerate() {
+                    let mut cand = top_slice[orig_i].take().unwrap();
+                    cand.p = sorted_probs[rank];
+                    if !skip_why {
+                        cand.why.push(format!("neural_cross:{sc:.2}"));
+                    }
+                    reranked.push(cand);
+                }
+                reranked.extend(cands);
+                cands = reranked;
             }
         }
         if plan.dialogue && plan.reranking != Some(false) && self.params_version == 0

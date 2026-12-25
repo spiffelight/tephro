@@ -4,23 +4,27 @@ Search notes and chat history on your own computer. Tephro combines
 keyword, vector, and optional neural reranking without a GPU or a hosted
 database. You decide which results, if any, go to a language model.
 
-**Tephro 0.3** unifies the former experimental editions (**Reflex**,
+**Tephro 0.4** unifies the former experimental editions (**Reflex**,
 **Cortex**, **Synapse**, and **Prism**) into this single `main` engine
-and Python package. Historical pre-unification snapshots remain available
-as git tags (`v0.2.0-baseline`, `archive/cortex-v6.1`,
-`archive/reflex-v6.1`, `archive/synapse-v6.1`).
+and Python package, and adds **code/Markdown vault hardening**,
+**reversible zero-LLM `tephro consolidate`**, and an **opt-in pure-Rust
+INT8 neural cross-encoder tier (`EMBX0003`)**. Historical pre-unification
+snapshots remain available as git tags (`v0.2.0-baseline`,
+`archive/cortex-v6.1`, `archive/reflex-v6.1`, `archive/synapse-v6.1`).
 
 ## One engine, composable layers
 
 | Layer | Import / CLI | What it gives you |
 |---|---|---|
-| **Core engine** | `Memory` / `tephro` CLI, MCP, HTTP | Sub-ms hybrid search (AVX2+FMA IVF-Q8 + inline-length BM25 + token MaxSim), speaker/date dialogue ranking, and parallel batched disk persistence. |
-| **Ember v4 Q8 + `EmberCross` v2** | Zero-config default (`7.32 MiB` INT8) + opt-in `--ember-cross` / `ember_cross=` | `7.32 MiB` quantized default embedding table (`~22 MiB` RAM) + optional `104 KB` pure-Rust AVX2+FMA Stage-2 reranker (`5.6×` less RAM via INT8 streaming). |
+| **Core engine** | `Memory` / `tephro` CLI, MCP, HTTP | Sub-ms hybrid search (AVX2+FMA IVF-Q8 + inline-length BM25 + token MaxSim), dual-granularity `camelCase`/`snake_case` & Markdown heading-breadcrumb chunking, speaker/date dialogue ranking, and parallel batched disk persistence. |
+| **Ember v4 Q8 + `EmberCross` v2** | Zero-config default (`7.32 MiB` INT8) + opt-in `--ember-cross` / `ember_cross=` | `7.32 MiB` quantized default embedding table (`~22 MiB` RAM) + optional `104 KB` pure-Rust AVX2+FMA Stage-2 reranker (`+5.5 MiB` shared INT8 vocab). |
+| **Neural Cross-Encoder (`EMBX0003`)** | Opt-in `--neural-cross` / `neural_cross=` (`16.3–23.2 MB` single-file INT8) | Zero-dependency, 4-way AVX2 pure-Rust BERT cross-encoder (`ember-neural-cross-l2.bin` or `minilm-l6-embx3.bin`): pushes LoCoMo to **`97.14%` Any / `88.61%` All** and cuts General English-130 misses in half (`25 → 11`). |
+| **Memory hygiene** | `tephro consolidate` / `mem.consolidate()` / `undo_consolidate()` | Non-destructive, reversible (`op_id` undo journal), watermark-incremental zero-LLM duplicate merging, temporal supersession, and conflict surfacing. |
 | **Conversation reader** | `ConversationReader`, `plan_question`, `reader_prompt` | Cross-chat speaker, date, and reply linking with calendar hints and query planning (formerly *Cortex*). |
 | **History & event index** | `Synapse`, `EvidenceSelector`, `DialogueTurn` | Structured subject/relation timeline tracking across changing facts (formerly *Synapse*). |
 | **Bounded memory** | `Prism` | Fixed-byte compressed, self-contained conversation snapshot with date/count grounding (formerly *Prism*). |
 
-## Performance (v0.3.2 — Turbo v6.2 + Zero-Config `ember-v4-q8`, CPU-only)
+## Performance (v0.4.0 — Code/Markdown Hardening, `consolidate`, & Pure-Rust `EMBX0003`, CPU-only)
 
 Measured on a local desktop CPU with zero-config `7.32 MiB` native `INT8` `ember-v4-q8` (streamed row-by-row with zero 30 MiB peak spike), 4-way AVX2 MaxSim, and optional INT8 `EmberCross` v1/v2:
 

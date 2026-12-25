@@ -109,6 +109,34 @@ enum Cmd {
         #[arg(long, default_value_t = 50)]
         min_labels: usize,
     },
+    /// Zero-LLM reversible memory hygiene: deduplicate, supersede outdated facts, and surface conflicts.
+    Consolidate {
+        vault: PathBuf,
+        /// Preview planned actions without modifying marks or the undo journal.
+        #[arg(long)]
+        dry_run: bool,
+        /// Roll back a previous consolidation batch by its op_id.
+        #[arg(long)]
+        undo: Option<String>,
+        /// Minimum cosine similarity for near-duplicate merging.
+        #[arg(long, default_value_t = 0.90)]
+        dup_cosine: f32,
+        /// Minimum cosine similarity for temporal updates / conflicts.
+        #[arg(long, default_value_t = 0.68)]
+        update_cosine: f32,
+        /// Minimum separation in days before a newer note supersedes an older one.
+        #[arg(long, default_value_t = 7)]
+        min_age_days: i64,
+        /// ANN neighbors scanned per note.
+        #[arg(long, default_value_t = 12)]
+        neighbors: usize,
+        /// Ignore the incremental watermark and rescan all live notes.
+        #[arg(long)]
+        full_scan: bool,
+        /// Include chat transcript notes.
+        #[arg(long)]
+        include_transcripts: bool,
+    },
     /// Export user turns with context and candidate notes for human/LLM labelling.
     Turns {
         vault: PathBuf,
@@ -559,6 +587,33 @@ fn main() -> Result<()> {
         Cmd::Refit { vault, min_labels } => {
             let mut m = open_live_vault(&cli, vault)?;
             println!("{}", serde_json::to_string_pretty(&m.refit(*min_labels)?)?);
+        }
+        Cmd::Consolidate {
+            vault,
+            dry_run,
+            undo,
+            dup_cosine,
+            update_cosine,
+            min_age_days,
+            neighbors,
+            full_scan,
+            include_transcripts,
+        } => {
+            let mut m = open_live_vault(&cli, vault)?;
+            if let Some(op_id) = undo {
+                println!("{}", serde_json::to_string_pretty(&m.undo_consolidate(op_id)?)?);
+            } else {
+                let opts = tephro::ConsolidateOpts {
+                    dry_run: *dry_run,
+                    dup_cosine: *dup_cosine,
+                    update_cosine: *update_cosine,
+                    min_age_days: *min_age_days,
+                    neighbors: *neighbors,
+                    full_scan: *full_scan,
+                    include_transcripts: *include_transcripts,
+                };
+                println!("{}", serde_json::to_string_pretty(&m.consolidate(&opts)?)?);
+            }
         }
         Cmd::Turns { vault, conversations, out } => export_turns(&cli, vault, conversations, out)?,
         Cmd::Label { vault, conversations, labels } => label(&cli, vault, conversations, labels)?,

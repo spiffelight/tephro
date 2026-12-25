@@ -43,13 +43,15 @@ pub fn term_counts_with_stems(words: &[String], include_stems: bool) -> Vec<(Str
 }
 
 /// Extract `(surface_token_count, term_counts)` for a raw passage string: when `include_stems`
-/// is true, also indexes joined hyphenated compounds (`de-stress` -> `destress`) and `~stem`
-/// variants without inflating the passage's `doc_len` token count.
+/// is true, also indexes joined hyphenated compounds (`de-stress` -> `destress`), code identifier
+/// sub-parts (`refreshAuthToken` / `refresh_auth_token`), and `~stem` variants without inflating
+/// the passage's `doc_len` token count.
 pub fn passage_term_counts(passage: &str, include_stems: bool) -> (u32, Vec<(String, u16)>) {
     let mut words = text::words(passage);
     let doc_tokens = words.len() as u32;
     if include_stems {
         words.extend(text::hyphen_compounds(passage));
+        words.extend(text::identifier_parts(passage));
     }
     (doc_tokens, term_counts_with_stems(&words, include_stems))
 }

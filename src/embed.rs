@@ -185,7 +185,8 @@ impl WordPiece {
     /// `keep_unk` is set, and are dropped otherwise (Model2Vec drops them).
     pub fn tokenize(&self, t: &str, max: usize, keep_unk: bool) -> Vec<u32> {
         let mut ids = Vec::with_capacity(t.len() / 4 + 4);
-        let norm = text::normalize(t);
+        let expanded = text::expand_oov_camel(t, |w| self.vocab.contains_key(w));
+        let norm = text::normalize(&expanded);
         let mut sub_buf = String::with_capacity(64);
         bert_pretokenize_each(&norm, |word| {
             if ids.len() >= max {
@@ -744,7 +745,11 @@ impl Embedder for StaticEmbedder {
         let mut v = vec![0.0f32; self.dim];
         let mut ids = Vec::with_capacity(8);
         let mut count = 0usize;
-        let lowered = text::normalize(t);
+        let expanded = match &self.tok {
+            StaticTokenizer::WordPiece(wp) => text::expand_oov_camel(t, |w| wp.vocab.contains_key(w)),
+            StaticTokenizer::Unigram(_) => std::borrow::Cow::Borrowed(t),
+        };
+        let lowered = text::normalize(&expanded);
         bert_pretokenize_each(&lowered, |tok| {
             if count >= self.max_tokens {
                 return;
@@ -778,6 +783,7 @@ impl Embedder for StaticEmbedder {
         let mut ids = Vec::with_capacity(8);
         let mut words = text::words(t);
         words.extend(text::hyphen_compounds(t));
+        words.extend(text::identifier_parts(t));
         for w in words {
             if w.len() < 2 {
                 continue;
@@ -814,6 +820,7 @@ impl Embedder for StaticEmbedder {
         let mut tmp = Vec::with_capacity(6);
         let mut words = text::words(t);
         words.extend(text::hyphen_compounds(t));
+        words.extend(text::identifier_parts(t));
         for w in words {
             if w.len() < 2 {
                 continue;

@@ -4,6 +4,23 @@ All notable changes to Tephro. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
+### Added
+- **Code, Markdown & Technical Vault Hardening** ([src/text.rs](src/text.rs), [src/bm25.rs](src/bm25.rs), [src/embed.rs](src/embed.rs), [src/memory/evidence.rs](src/memory/evidence.rs)):
+  - Dual-granularity identifier indexing (`identifier_parts`) bridging `camelCase` / `PascalCase` / `snake_case` / `SCREAMING_SNAKE` symmetrically without altering ordinary English prose.
+  - Zero-overhead OOV `camelCase` splitting in `WordPiece::tokenize` & `embed_query_weighted` (fast-path borrow on plain prose, known words like `iPhone` untouched).
+  - Markdown structure-aware passage chunking (`markdown_passages`): propagates `[H1 > H2 > H3]` heading breadcrumbs onto deep section passages, preserves fenced code blocks (` ``` ` / `~~~`) on line boundaries, and prevents title-only stub passages.
+  - Held-out **TechVault-120** jump: `nl_to_code` `13/20 → 18/20` Hit@1 (`20/20` R@10, `0.717 → 0.950` MRR), `deep_md_section` **`0/20 → 20/20` MD-Heading+Answer**, `camel_snake_cross` **`20/20` Hit@1**.
+- **Zero-LLM Reversible `tephro consolidate`** ([src/memory/consolidate.rs](src/memory/consolidate.rs)):
+  - Non-destructive memory hygiene operating strictly on `Marks` (`valid_to`, `superseded_by`, `contradicts`) with atomic `op_id` undo journal (`--dry-run`, `--undo <op_id>`), `O(N_new * K)` incremental hash watermark, duplicate merging, temporal slot/topic supersession (`20/20` precision & recall on TechVault-120 in `~69 ms`, lifting overall Hit@1 to **`94.17%`**), and honest conflict surfacing.
+  - Exposed across Rust (`Tephro::consolidate` / `undo_consolidate`), CLI (`tephro consolidate`), HTTP (`POST /v1/consolidate` & `/v1/undo_consolidate`), MCP (`tools/call`), and Python (`Memory.consolidate()` / `undo_consolidate()`).
+- **Opt-In Pure-Rust INT8 Neural Cross-Encoder Tier (`EMBX0003`)** ([src/neural_cross.rs](src/neural_cross.rs)):
+  - Zero-dependency, 4-way AVX2-accelerated single-file INT8 BERT cross-encoder runtime with embedded WordPiece vocabulary (0 external runtime deps, 0 overhead when disabled).
+  - Exposed via `Tephro::load_neural_cross`, `--neural-cross` / `TEPHRO_NEURAL_CROSS` on `tephro-server` & `tephro-mcp`, and `Memory(..., neural_cross=..., neural_cross_alpha=..., neural_cross_top_n=...)`.
+  - **`ember-neural-cross-l2.bin`** (`16.28 MB` INT8, L2-SP adapted on zero-leakage synthetic pairs): **`97.14%` Any / `88.54%` All** on LoCoMo-10 (Cat-1 multi-hop `174/282`), **`100%/84%` Hit@10** (`100%/97%` Full) on LongMemEval-S-100, **`94.17%` Hit@1 / `99.17%` Packed** on TechVault-120, `16–55 ms` p50.
+  - **`minilm-l6-embx3.bin`** (`23.15 MB` INT8, max-precision tier): **`764` Top-1 (`+35`) / `86.52%` Top-10 / `88.61%` Full All** on LoCoMo-10, **`0.9653` MRR** on TechVault-120, and **General English-130 misses cut in half (`25 → 11`, Hit@1 `37 → 64 / 130`, MRR `0.445 → 0.634`)**.
+
 ## [0.3.3] - 2026-12-25
 
 ### Added

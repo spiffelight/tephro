@@ -352,6 +352,9 @@ class Memory:
         features: Optional[dict] = None,
         ember_cross: Optional[Union[str, Path]] = None,
         ember_cross_alpha: float = 0.25,
+        neural_cross: Optional[Union[str, Path]] = None,
+        neural_cross_alpha: float = 0.65,
+        neural_cross_top_n: int = 32,
     ):
         if profile is not None or features is not None:
             config = dict(config or {})
@@ -371,6 +374,9 @@ class Memory:
             json.dumps(config) if config is not None else None,
             str(ember_cross) if ember_cross is not None else None,
             float(ember_cross_alpha),
+            str(neural_cross) if neural_cross is not None else None,
+            float(neural_cross_alpha),
+            int(neural_cross_top_n),
         )
         self.vault: Optional[Path] = None if is_mem else Path(vault)
         self.user_name, self.assistant_name = user_name, assistant_name
@@ -586,6 +592,34 @@ class Memory:
     def compact(self) -> dict:
         """Reclaim tombstoned in-memory rows without dropping live session state."""
         return self.call("compact")
+
+    def consolidate(
+        self,
+        *,
+        dry_run: bool = False,
+        dup_cosine: float = 0.90,
+        update_cosine: float = 0.68,
+        min_age_days: int = 7,
+        neighbors: int = 12,
+        full_scan: bool = False,
+        include_transcripts: bool = False,
+    ) -> dict:
+        """Run a non-destructive, reversible zero-LLM consolidation pass (deduplicate, supersede
+        outdated facts, and surface conflicts) and return the audit report with its `op_id`."""
+        return self.call(
+            "consolidate",
+            dry_run=dry_run,
+            dup_cosine=dup_cosine,
+            update_cosine=update_cosine,
+            min_age_days=min_age_days,
+            neighbors=neighbors,
+            full_scan=full_scan,
+            include_transcripts=include_transcripts,
+        )
+
+    def undo_consolidate(self, op_id: str) -> dict:
+        """Atomically roll back a previous `consolidate()` batch by its `op_id`."""
+        return self.call("undo_consolidate", op_id=op_id)
 
     def import_export(self, source: Union[str, Path, dict, list]) -> dict:
         """Import ChatGPT (`conversations.json` or `.zip`), Claude (`conversations.json` or `.zip`),
