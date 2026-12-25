@@ -87,10 +87,27 @@ export async function binaryPath(name = "tephro") {
  * Returns `{ url, client, process, stop }`; `client` is a ready `TephroClient`.
  */
 export async function startServer(opts = {}) {
-  const { vault, tenantsDir, port = 7701, host = "127.0.0.1", model, cors, args = [], timeoutMs = 120000 } = opts;
+  const {
+    vault,
+    tenantsDir,
+    port = 7701,
+    host = "127.0.0.1",
+    model,
+    emberCross,
+    neuralCross,
+    neuralCrossAlpha,
+    neuralCrossTopN,
+    cors,
+    args = [],
+    timeoutMs = 120000,
+  } = opts;
   if (!vault && !tenantsDir) throw new Error("startServer needs `vault` or `tenantsDir`");
   const argv = [...(vault ? [vault] : ["--tenants-dir", tenantsDir]), "--port", String(port), "--host", host];
   if (model) argv.push("--model", model);
+  if (emberCross) argv.push("--ember-cross", emberCross);
+  if (neuralCross) argv.push("--neural-cross", neuralCross);
+  if (neuralCrossAlpha !== undefined) argv.push("--neural-cross-alpha", String(neuralCrossAlpha));
+  if (neuralCrossTopN !== undefined) argv.push("--neural-cross-top-n", String(neuralCrossTopN));
   if (cors) argv.push("--cors", cors);
   argv.push(...args);
 

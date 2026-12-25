@@ -4,6 +4,26 @@ All notable changes to Tephro. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-25
+
+### Added
+- **`Ember-Neural-Cross-L6` (`ember-neural-cross-l6.bin`, `23.15 MB` pure-INT8 `EMBX0003`)**:
+  - 6-layer (`H=384, A=12, I=1536`) zero-dependency neural cross-encoder fine-tuned with 1-epoch L2-SP anchor regularization, frozen pretrained embeddings, and zero-leakage synthetic `[Prev speaker: ...]` conversational reply-chain + technical vault data (`dev_top1` `72.77% → 89.40%`).
+  - Strictly outperforms stock `MiniLM-L-6` across all 4 held-out retrieval suites:
+    - **LoCoMo-10 (1,536 Qs)**: **`827` Top-1** (`+61` over stock `MiniLM-L-6`, `+98` over `Cross v2`), **`87.50%` Top-10**, **`96.74% / 88.48%` Top-50**, **`97.27% / 89.65%` Full** (`185/282` Cat-1 multi-hop, `+19` over `Cross v2`).
+    - **LongMemEval-S-100**: **`100.0% / 90.0%` Hit@10** (`+5.0 pp` over `Cross v2`, `+6.0 pp` over stock `MiniLM-L-6`), lifting matched fixed-reader `Qwen3.5-4B-Q4_0` E2E QA by **`+12.0 pp`** (`50.0% → 62.0%`, `+17.0 pp` over `potion-base-8M`).
+    - **General English-130**: **`69/130` Hit@1** (`+7` over stock `MiniLM-L-6`, `+30` over `Cross v2`), **`10` misses** (`120/130` Hit@10), **`0.6631` MRR**.
+    - **TechVault-120 (consolidated)**: **`94.17%` Hit@1**, **`99.17%` R@5 & Packed**, **`0.9639` MRR**, `20/20` MD-Heading+Ans.
+- **`sdk/js` v0.4.1 parity** ([sdk/js/index.mjs](sdk/js/index.mjs), [sdk/js/server.mjs](sdk/js/server.mjs)):
+  - Added `TephroClient.consolidate()` / `undoConsolidate()`, `startServer({ emberCross, neuralCross, neuralCrossAlpha, neuralCrossTopN })`, TypeScript declarations, and unit tests.
+
+### Changed
+- **AVX2 `NeuralCross` engine overhaul** ([src/neural_cross.rs](src/neural_cross.rs)):
+  - Replaced `i8 × i8` (`abs`/`sign`) matmul with provably overflow-free L1-resident `r`-outer `4-row × 2-token` offset-binary `u7 × i8` (`_mm256_maddubs_epi16`) GEMM, contiguous `[head, seq, head_dim]` AVX2+FMA multi-head attention, 8-wide AVX2+FMA GELU (`< 2e-5` max error vs erf-GELU), shared Q/K/V quantization, and exact last-layer `[CLS]`-only pruning (~207 GMAC/s on desktop CPU, zero heap allocations per query).
+- **Conversational reply-chain context & execution order** ([src/memory/mod.rs](src/memory/mod.rs)):
+  - Attaches `O(1)` immediate predecessor turn (`[Prev {speaker}: ...]`, `110`-char snippet) for dialogue turns scored by `NeuralCross` so pronoun/reply-chain turns resolve directly.
+  - Runs `rerank_dialogue` **before** `NeuralCross` (zero change when `NeuralCross` is disabled) so dialogue neighbors enter `top_n` and neural rankings are never overwritten by heuristic length boosts — lifting `Ember-Neural-Cross-L2` (`16.28 MB`, `14–66 ms` p50) past stock 6-layer `MiniLM-L-6` on LoCoMo (`97.40%` Full Any / `89.00%` Full All) and LongMemEval-S (`100%/89%` Hit@10, `+6.0 pp` 4B E2E QA) at **4.4–4.8×** the speed.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added

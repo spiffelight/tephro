@@ -18,13 +18,13 @@ snapshots remain available as git tags (`v0.2.0-baseline`,
 |---|---|---|
 | **Core engine** | `Memory` / `tephro` CLI, MCP, HTTP | Sub-ms hybrid search (AVX2+FMA IVF-Q8 + inline-length BM25 + token MaxSim), dual-granularity `camelCase`/`snake_case` & Markdown heading-breadcrumb chunking, speaker/date dialogue ranking, and parallel batched disk persistence. |
 | **Ember v4 Q8 + `EmberCross` v2** | Zero-config default (`7.32 MiB` INT8) + opt-in `--ember-cross` / `ember_cross=` | `7.32 MiB` quantized default embedding table (`~22 MiB` RAM) + optional `104 KB` pure-Rust AVX2+FMA Stage-2 reranker (`+5.5 MiB` shared INT8 vocab). |
-| **Neural Cross-Encoder (`EMBX0003`)** | Opt-in `--neural-cross` / `neural_cross=` (`16.3–23.2 MB` single-file INT8) | Zero-dependency, 4-way AVX2 pure-Rust BERT cross-encoder (`ember-neural-cross-l2.bin` or `minilm-l6-embx3.bin`): pushes LoCoMo to **`97.14%` Any / `88.61%` All** and cuts General English-130 misses in half (`25 → 11`). |
+| **Neural Cross-Encoder (`EMBX0003`)** | Opt-in `--neural-cross` / `neural_cross=` (`16.3–23.2 MB` single-file INT8) | Zero-dependency AVX2+FMA pure-Rust BERT cross-encoder (`ember-neural-cross-l2.bin` fast tier or `ember-neural-cross-l6.bin` flagship): pushes LoCoMo to **`97.40%` Any / `89.65%` All (`827` Top-1)**, LongMemEval-S Hit@10 All to **`90.0%`**, and General English-130 to **`69/130` Hit@1 (`10` misses, `0.663` MRR)**. |
 | **Memory hygiene** | `tephro consolidate` / `mem.consolidate()` / `undo_consolidate()` | Non-destructive, reversible (`op_id` undo journal), watermark-incremental zero-LLM duplicate merging, temporal supersession, and conflict surfacing. |
 | **Conversation reader** | `ConversationReader`, `plan_question`, `reader_prompt` | Cross-chat speaker, date, and reply linking with calendar hints and query planning (formerly *Cortex*). |
 | **History & event index** | `Synapse`, `EvidenceSelector`, `DialogueTurn` | Structured subject/relation timeline tracking across changing facts (formerly *Synapse*). |
 | **Bounded memory** | `Prism` | Fixed-byte compressed, self-contained conversation snapshot with date/count grounding (formerly *Prism*). |
 
-## Performance (v0.4.0 — Code/Markdown Hardening, `consolidate`, & Pure-Rust `EMBX0003`, CPU-only)
+## Performance (v0.4.1 — `Ember-Neural-Cross-L6`, AVX2 `u7×i8` `EMBX0003`, `consolidate`, & Vault Hardening, CPU-only)
 
 Measured on a local desktop CPU with zero-config `7.32 MiB` native `INT8` `ember-v4-q8` (streamed row-by-row with zero 30 MiB peak spike), 4-way AVX2 MaxSim, and optional INT8 `EmberCross` v1/v2:
 
@@ -57,7 +57,9 @@ Measured on a local desktop CPU with zero-config `7.32 MiB` native `INT8` `ember
 | LoCoMo-10 (120 balanced, 30/cat) | `ember-v4-q8 + Cross v2` (opt-in, 12 KB) | `2,204` | `1.164 ms` | **`60.00%`** (72/120, `+3.33 pp`) |
 | LongMemEval-S (100 stratified) | `potion-base-8M` (30.2 MiB) | `2,807` | `2.253 ms` | `45.0%` (45/100) |
 | LongMemEval-S (100 stratified) | `ember-v4-q8` (7.32 MiB, dated + capped) | `2,908` | `2.785 ms` | **`58.0%`** (58/100, `+13.0 pp`) |
-| LongMemEval-S (100 stratified) | `ember-v4-q8 + Cross v2` (opt-in, `+5.5 MiB` RAM) | `2,911` | `4.720 ms` | **`60.0%`** (60/100, `+15.0 pp`) |
+| LongMemEval-S (100 stratified) | `ember-v4-q8 + Cross v2` (opt-in, `+5.5 MiB` RAM) | `2,911` | `4.7–5.9 ms` | **`50–60%`** (matched v0.4.1: `50.0%`) |
+| LongMemEval-S (100 stratified) | `+ Ember-Neural-Cross-L2` (`16.3 MB`, opt-in, `a=0.65`) | `2,913` | `93–100 ms` | **`56.0%`** (56/100, **`+6.0 pp`** vs matched Cross v2) |
+| LongMemEval-S (100 stratified) | `+ Ember-Neural-Cross-L6` (`23.2 MB`, opt-in, `a=0.65`) | `2,914` | `409–433 ms` | **`62.0%`** (62/100, **`+12.0 pp`** vs matched Cross v2, **`+17.0 pp`** vs `potion-base-8M`) |
 
 ## Memory search compared
 

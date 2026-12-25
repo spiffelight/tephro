@@ -101,6 +101,28 @@ export interface ImportReport {
   skipped_existing: number;
 }
 
+export interface ConsolidateOptions {
+  dry_run?: boolean;
+  full?: boolean;
+  dup_threshold?: number;
+  max_notes?: number;
+}
+
+export interface ConsolidateReport {
+  op_id: string;
+  dry_run: boolean;
+  scanned: number;
+  duplicates: number;
+  superseded: number;
+  contradictions: number;
+  elapsed_ms: number;
+}
+
+export interface UndoConsolidateReport {
+  op_id: string;
+  restored: number;
+}
+
 export interface StatsResult {
   notes: number;
   passages: number;
@@ -169,6 +191,8 @@ export class TephroClient {
       | { data?: unknown; jsonl?: string; text?: string; label?: string; markdown?: boolean }
   ): Promise<ImportReport>;
   compact(): Promise<{ compacted: boolean; stats: StatsResult }>;
+  consolidate(opts?: ConsolidateOptions): Promise<ConsolidateReport>;
+  undoConsolidate(opId: string): Promise<UndoConsolidateReport>;
   checkpoint(): Promise<{ index_written: number; compacted: string[]; ms: number }>;
   stats(): Promise<StatsResult>;
   tools(format?: "openai" | "mcp"): Promise<any[]>;

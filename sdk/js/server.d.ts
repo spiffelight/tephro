@@ -12,6 +12,14 @@ export interface StartServerOptions {
   host?: string;
   /** Embedding model directory. Default: downloaded once into the cache. */
   model?: string;
+  /** Optional `EmberCross` v1/v2 (`ember-cross-v2.bin`) weights path. */
+  emberCross?: string;
+  /** Optional pure-Rust INT8 neural cross-encoder (`EMBX0003`, e.g. `ember-neural-cross-l2.bin` or `ember-neural-cross-l6.bin`). */
+  neuralCross?: string;
+  /** Blending weight for `--neural-cross` (default 0.65). */
+  neuralCrossAlpha?: number;
+  /** Number of Stage-1 candidates reranked by `--neural-cross` (default 32; 64 for max multi-hop recall). */
+  neuralCrossTopN?: number;
   /** `Access-Control-Allow-Origin` value, e.g. "*". */
   cors?: string;
   /** Require `Authorization: Bearer <token>`; the returned client sends it. */

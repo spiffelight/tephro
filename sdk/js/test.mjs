@@ -24,6 +24,10 @@ test("TephroClient handles single-vault, tenant routing, afterTurn, and errors",
         res.end(JSON.stringify({ stored: [{ title: "Sam", result: { id: "e1", relation: "new", related: [], similar: [] } }] }));
       } else if (req.url.endsWith("/import")) {
         res.end(JSON.stringify({ conversations: 1, turns: 2, transcript_chunks: 1, notes: 0, skipped_existing: 0 }));
+      } else if (req.url.endsWith("/consolidate")) {
+        res.end(JSON.stringify({ op_id: "cons-1", dry_run: !!parsed?.dry_run, scanned: 5, duplicates: 1, superseded: 1, contradictions: 0, elapsed_ms: 1.2 }));
+      } else if (req.url.endsWith("/undo_consolidate")) {
+        res.end(JSON.stringify({ op_id: parsed?.op_id, restored: 2 }));
       } else {
         res.statusCode = 400;
         res.end(JSON.stringify({ error: "bad op" }));
@@ -52,6 +56,12 @@ test("TephroClient handles single-vault, tenant routing, afterTurn, and errors",
 
     const imp = await alice.importData([{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }]);
     assert.equal(imp.conversations, 1);
+
+    const cons = await alice.consolidate({ dry_run: true });
+    assert.equal(cons.op_id, "cons-1");
+    assert.equal(cons.dry_run, true);
+    const undone = await alice.undoConsolidate("cons-1");
+    assert.equal(undone.restored, 2);
 
     await assert.rejects(() => alice.call("nope"), TephroError);
   } finally {

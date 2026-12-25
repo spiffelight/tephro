@@ -1913,7 +1913,14 @@ impl Tephro {
                 }
             }
         }
-        // Optional Stage-2b pure-Rust INT8 neural cross-encoder (`EMBX0003`, e.g. TinyBERT-L-2 / MiniLM-L-2 / Ember-Neural-Cross).
+        if plan.dialogue && plan.reranking != Some(false) && self.params_version == 0
+            && eff_params.conformal_q.is_none()
+        {
+            self.rerank_dialogue(&mut cands, qwords, semantic, keywords);
+        }
+        // Optional Stage-2b pure-Rust INT8 neural cross-encoder (`EMBX0003`, e.g. Ember-Neural-Cross-L2/L6).
+        // Runs AFTER `rerank_dialogue` so dialogue-neighbor turns enter `top_n` and neural Top-1/Top-10
+        // decisions are never overwritten by heuristic length/neighbor boosts.
         if let Some((nc, alpha, top_n_cfg)) = &self.neural_cross {
             if plan.reranking != Some(false) && cands.len() >= 2 {
                 let top_n = cands.len().min(*top_n_cfg);
@@ -1925,7 +1932,7 @@ impl Tephro {
                         let skip_title = n.title.is_empty()
                             || n.title.starts_with("dialogue/")
                             || n.title.starts_with("Chat ");
-                        if !best_snip.is_empty() && n.body.len() > 600 {
+                        let mut core = if !best_snip.is_empty() && n.body.len() > 600 {
                             if skip_title { best_snip.to_string() } else { format!("{}: {}", n.title, best_snip) }
                         } else if n.body.is_empty() {
                             n.title.clone()
@@ -1933,7 +1940,30 @@ impl Tephro {
                             n.body.clone()
                         } else {
                             format!("{}: {}", n.title, &n.body)
+                        };
+                        // Cycle 2: Attach immediate predecessor turn for dialogue replies so the
+                        // cross-encoder resolves pronouns ("they", "that") and reply chains directly.
+                        if let Some((thread, pos)) = Self::dialogue_position(n) {
+                            if pos > 0 {
+                                if let Some(prev_n) = self
+                                    .dialogue_turns
+                                    .get(thread)
+                                    .and_then(|set| set.range(..(pos, 0)).next_back())
+                                    .filter(|&&(p_pos, _)| pos.saturating_sub(p_pos) == 1)
+                                    .map(|&(_, p_idx)| &self.notes[p_idx as usize].note)
+                                {
+                                    let ps = text::snippet(&prev_n.body, 110);
+                                    if !ps.is_empty() {
+                                        core.push_str(" [Prev ");
+                                        core.push_str(&prev_n.title);
+                                        core.push_str(": ");
+                                        core.push_str(&ps);
+                                        core.push(']');
+                                    }
+                                }
+                            }
                         }
+                        core
                     })
                     .collect();
                 let doc_refs: Vec<&str> = doc_texts.iter().map(String::as_str).collect();
@@ -1969,11 +1999,6 @@ impl Tephro {
                 reranked.extend(cands);
                 cands = reranked;
             }
-        }
-        if plan.dialogue && plan.reranking != Some(false) && self.params_version == 0
-            && eff_params.conformal_q.is_none()
-        {
-            self.rerank_dialogue(&mut cands, qwords, semantic, keywords);
         }
         (cands, none_p, g)
     }

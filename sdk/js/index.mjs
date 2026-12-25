@@ -231,6 +231,19 @@ export class TephroClient {
     return this.call("compact");
   }
 
+  /**
+   * Run reversible zero-LLM memory consolidation (duplicate hygiene, temporal supersession,
+   * and conflict surfacing). Operates strictly on marks; roll back with `undoConsolidate(opId)`.
+   */
+  async consolidate(opts = {}) {
+    return this.call("consolidate", opts);
+  }
+
+  /** Atomically roll back a previous `consolidate()` pass by its `op_id`. */
+  async undoConsolidate(opId) {
+    return this.call("undo_consolidate", { op_id: opId });
+  }
+
   async checkpoint() {
     return this.call("checkpoint");
   }

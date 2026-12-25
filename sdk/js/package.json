@@ -1,6 +1,6 @@
 {
   "name": "tephro",
-  "version": "0.2.0",
+  "version": "0.4.1",
   "description": "Local long-term memory for AI apps and agents: npx tephro mcp <vault>, or a zero-dependency client for tephro-server",
   "license": "Apache-2.0",
   "homepage": "https://github.com/spiffelight/tephro#readme",
