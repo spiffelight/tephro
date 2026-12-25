@@ -645,13 +645,14 @@ impl Bm25 {
             .min()
             .unwrap_or(0);
 
-        if n < 1024 || min_df >= n / 12 {
+        if n < 8192 || min_df >= n / 12 {
             let c_dl = K1 * (1.0 - B);
             let b_avg = K1 * B / avg;
             let k1p1 = K1 + 1.0;
 
-            if n >= 32_768 {
-                let n_chunks = 8usize;
+            let threads = rayon::current_num_threads();
+            if n >= 16_384 && threads > 1 {
+                let n_chunks = threads.clamp(4, 16);
                 let chunk_sz = n.div_ceil(n_chunks);
                 let doc_len = &self.doc_len;
                 let postings = &self.postings;
