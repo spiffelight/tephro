@@ -35,7 +35,7 @@ struct Args {
     /// Maximum concurrently open tenant vaults in memory (LRU eviction checkpoints and closes idle vaults).
     #[arg(long, default_value_t = 64)]
     max_open: usize,
-    /// Embedding model directory (defaults to $TEPHRO_MODEL, ./models/potion-base-8M, or OS cache).
+    /// Embedding model directory (defaults to $TEPHRO_MODEL, ./models/ember-v4-q8, or OS cache).
     #[arg(long)]
     model: Option<PathBuf>,
     /// Optional 102 KB pure-Rust Ember-Cross contextual reranker weights (or $TEPHRO_EMBER_CROSS).

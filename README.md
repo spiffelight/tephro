@@ -15,14 +15,14 @@ as git tags (`v0.2.0-baseline`, `archive/cortex-v6.1`,
 | Layer | Import / CLI | What it gives you |
 |---|---|---|
 | **Core engine** | `Memory` / `tephro` CLI, MCP, HTTP | Sub-ms hybrid search (AVX2+FMA IVF-Q8 + inline-length BM25 + token MaxSim), speaker/date dialogue ranking, and parallel batched disk persistence. |
-| **Ember v4 + Ember-Cross** *(opt-in)* | `--model` + `--ember-cross` / `$TEPHRO_EMBER_CROSS` | Drop-in 8M static embedding table + 102 KB pure-Rust AVX2+FMA Stage-2 reranker for higher conversational evidence recall. |
+| **Ember v4 Q8 + `EmberCross` v2** | Zero-config default (`7.32 MiB` INT8) + opt-in `--ember-cross` / `ember_cross=` | `7.32 MiB` quantized default embedding table (`~22 MiB` RAM) + optional `104 KB` pure-Rust AVX2+FMA Stage-2 reranker (`5.6×` less RAM via INT8 streaming). |
 | **Conversation reader** | `ConversationReader`, `plan_question`, `reader_prompt` | Cross-chat speaker, date, and reply linking with calendar hints and query planning (formerly *Cortex*). |
 | **History & event index** | `Synapse`, `EvidenceSelector`, `DialogueTurn` | Structured subject/relation timeline tracking across changing facts (formerly *Synapse*). |
 | **Bounded memory** | `Prism` | Fixed-byte compressed, self-contained conversation snapshot with date/count grounding (formerly *Prism*). |
 
-## Performance (v0.3.1 — Turbo v6.2, CPU-only)
+## Performance (v0.3.2 — Turbo v6.2 + Zero-Config `ember-v4-q8`, CPU-only)
 
-Measured on a local desktop CPU with streaming `INT8` `StaticEmbedder` (`7.32 MiB` native `I8` model or streamed `F32`/`F16`), 4-way AVX2 MaxSim, and optional core `EmberCross`:
+Measured on a local desktop CPU with zero-config `7.32 MiB` native `INT8` `ember-v4-q8` (streamed row-by-row with zero 30 MiB peak spike), 4-way AVX2 MaxSim, and optional INT8 `EmberCross` v1/v2:
 
 | Scale / Operation | Hybrid | Hybrid + Core `EmberCross` | Notes |
 |---|---:|---:|---|
@@ -42,6 +42,17 @@ Measured on a local desktop CPU with streaming `INT8` `StaticEmbedder` (`7.32 Mi
 | `cortex_context(max_bytes=16000)` | ~3,991 | **0.634 / 0.819 ms** | **98.31% / 91.60%** | Beats **Counterparts** (`3,868` tok, `98.11% / 91.47%ˢ`, `211 ms`) |
 | `cortex_context(max_bytes=32000)` | **~7,987** | **0.858 / 1.037 ms** | **99.61% / 95.70%** | Beats **AI-Memory-Book** (`11,060` tok, `98.24% / 94.14%`, `103 ms`, `43.7 MiB` RAM) |
 | `cortex_context(max_bytes=44000)` | ~10,525 | **0.924 / 1.122 ms** | **99.74% / 96.68%** | `1,532 / 1,536` any · `1,485 / 1,536` complete |
+
+### End-to-End Fixed-Reader QA (`Qwen3.5-4B-Q4_0`, model-agnostic, zero tuning)
+
+| Benchmark | Model / Mode | Prompt Tokens | Search p50 | **4B QA Accuracy ↑** |
+|---|---|---:|---:|---:|
+| LoCoMo-10 (120 balanced, 30/cat) | `potion-base-8M` (30.2 MiB, 12 KB) | `2,226` | `0.631 ms` | `56.67%` (68/120) |
+| LoCoMo-10 (120 balanced, 30/cat) | `ember-v4-q8` (`prepare_compact`, 7.32 MiB) | **`1,622`** (`-27%`) | `0.627 ms` | **`56.67%`** (68/120) |
+| LoCoMo-10 (120 balanced, 30/cat) | `ember-v4-q8` (7.32 MiB, 12 KB) | `2,186` | `0.630 ms` | **`58.33%`** (70/120, `+1.66 pp`) |
+| LoCoMo-10 (120 balanced, 30/cat) | `ember-v4-q8 + Cross v2` (opt-in, 12 KB) | `2,204` | `1.164 ms` | **`60.00%`** (72/120, `+3.33 pp`) |
+| LongMemEval-S (100 stratified) | `potion-base-8M` (30.2 MiB) | `2,807` | `2.253 ms` | `45.0%` (45/100) |
+| LongMemEval-S (100 stratified) | `ember-v4-q8` (7.32 MiB) | `2,802` | **`2.244 ms`** | **`49.0%`** (49/100, `+4.00 pp`) |
 
 ## Memory search compared
 
@@ -101,23 +112,27 @@ store.add("2025-03-01", [("user", "I moved to Lisbon.")])
 print(store.context("Where did I live?", as_of="2025-02-01"))
 ```
 
-### Opt-in Ember v4 + `EmberCross`
+### Default `ember-v4-q8` + Opt-in `EmberCross` v2
 
-Download the `ember-v4` bundle from GitHub Releases (`model.safetensors`, `tokenizer.json`, `config.json`, `ember-cross.bin`) and pass it to any entry point:
+On first run (unless `--model`, `$TEPHRO_MODEL`, or `TEPHRO_OFFLINE=1` is set), Tephro automatically downloads the **`7.32 MiB` native `INT8` `ember-v4-q8`** model (~22 MiB peak RAM, with automatic fallback to `minishlab/potion-base-8M`).
+
+For optional Stage-2 contextual reranking (`104 KB` pure-Rust AVX2+FMA, `+12.2 MiB` RAM via INT8 streaming), download `ember-cross-v2.bin` (or `ember-cross.bin`) from GitHub Releases and pass it to any entry point:
 
 ```bash
 # CLI
 tephro recall ./my-vault "Where is Sam going?" \
-  --model ./ember-v4 --ember-cross ./ember-v4/ember-cross.bin
+  --ember-cross ./ember-cross-v2.bin
 
 # MCP server / HTTP server (or set TEPHRO_EMBER_CROSS)
-tephro-mcp ./my-vault --model ./ember-v4 --ember-cross ./ember-v4/ember-cross.bin
-tephro-server ./my-vault --port 7701 --model ./ember-v4 --ember-cross ./ember-v4/ember-cross.bin
+tephro-mcp ./my-vault --ember-cross ./ember-cross-v2.bin
+tephro-server ./my-vault --port 7701 --ember-cross ./ember-cross-v2.bin
 ```
 
 ```python
-import os
-os.environ["TEPHRO_EMBER_CROSS"] = "/path/to/ember-v4/ember-cross.bin"
+from tephro import Memory
+with Memory("my-vault", ember_cross="/path/to/ember-cross-v2.bin") as db:
+    print(db.recall("Where is Sam going?"))
+```
 from tephro import Memory
 with Memory("my-vault", model="/path/to/ember-v4") as db:
     print(db.recall("Where is Sam going?"))

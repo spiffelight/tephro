@@ -4,6 +4,30 @@ All notable changes to Tephro. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-25
+
+### Added
+- Zero-config **`ember-v4-q8` (`7.32 MiB` native INT8)** default model download in both Rust (`resolve_model_dir` / `download_model_from_url`) and Python (`ensure_model`), with automatic fallback to `minishlab/potion-base-8M` and full preservation of existing local/cached models.
+- **`EmberCross` v2 (`EMBX0002`)** engine support: dilated Block-2 depthwise conv (`k=5, dilation=2`), vault-adaptive per-query-token IDF weighting, 18 domain-independent late-interaction features, and backward compatibility with `EMBX0001` weights.
+- Python `Memory(..., ember_cross=..., ember_cross_alpha=...)` keyword forwarding to the Rust core.
+
+### Changed
+- **5.6× lower `EmberCross` RAM** (`+68.9 MiB → +12.2 MiB` RSS overhead): replaced duplicate `f32` vocab tables with streaming `INT8` `emb_q8` + `proj_q8` and fused AVX2 `i8×i16` scoring, plus zero-allocation reuse of cached `note_toks`.
+
+## [0.3.1] - 2026-12-25
+
+### Added
+- Streaming row-by-row `INT8` `StaticEmbedder` (`F32`/`F16`/`I8` + `row_scales` safetensors support) cutting model load RAM by **4×** (`~22 MiB` peak RSS on LoCoMo).
+- `ConversationReader.prepare_compact(question, ranked, *, max_tokens=1450)` and optional `max_bytes` deep budget on `context()` / `cortex_context()`.
+
+### Changed
+- 4-way AVX2 `i8×i16` MaxSim + SSE2 horizontal max reduction, `skip_why` fast path, `Candidate.idx` lookup elimination, and parallel cold tokenization: LoCoMo `cortex_context` p50 `0.574 ms` / p95 `0.726 ms`, LongMemEval-S (500 histories) p50 `2.045 ms`.
+
+## [0.3.0] - 2026-12-25
+
+### Added
+- Unified **Reflex** (inline-length BM25), **Cortex** (`ConversationReader`, query planning), **Synapse** (`Synapse`, `EvidenceSelector`, `DialogueTurn`), **Prism** (`Prism` bounded memory), Turbo v6.1 (`rayon::join(vec, bm25)`, AVX2+FMA IVF-Q8, core `EmberCross`), and parallel batched `RecordLog` persistence into single `main`.
+
 ## [0.2.0] - 2026-12-07
 
 First public release.

@@ -22,7 +22,7 @@ use tephro::{api, Config, Embedder, HashEmbedder, Tephro, NewNote, Note, QueryOp
 #[derive(Parser)]
 #[command(name = "tephro", version, about = "Tephro CLI: inspect, query, benchmark, and evaluate local memory vaults")]
 struct Cli {
-    /// Embedding model directory (defaults to $TEPHRO_MODEL, ./models/potion-base-8M, or OS cache).
+    /// Embedding model directory (defaults to $TEPHRO_MODEL, ./models/ember-v4-q8, or OS cache).
     #[arg(long, global = true)]
     model: Option<PathBuf>,
     /// Decision parameters (JSON) to override vault/default parameters during evaluation.

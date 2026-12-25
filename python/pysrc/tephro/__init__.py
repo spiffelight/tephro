@@ -41,6 +41,8 @@ from .prism import Prism
 
 __all__ = ["Prism", "ConversationReader", "reader_prompt", "reader_limit", "Synapse", "EvidenceSelector", "MemoryFact", "EventRole", "GroundedAnswer", "DialogueTurn", "Evidence", "Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "TephroError"]
 
+DEFAULT_MODEL_NAME = "ember-v4-q8"
+DEFAULT_MODEL_BASE_URL = "https://github.com/spiffelight/tephro/releases/download/v0.3.1"
 MODEL_REPO = "minishlab/potion-base-8M"
 MODEL_FILES = ("config.json", "tokenizer.json", "model.safetensors")
 
@@ -57,29 +59,46 @@ def _cache_dir() -> Path:
     return Path(base)
 
 
+def _download_files(base_url: str, dest: Path, quiet: bool) -> None:
+    base = base_url.rstrip("/")
+    dest.mkdir(parents=True, exist_ok=True)
+    for f in MODEL_FILES:
+        if (dest / f).exists():
+            continue
+        url = f"{base}/{f}"
+        if not quiet:
+            print(f"tephro: downloading {url} (first run only)", file=sys.stderr)
+        tmp = dest / (f + ".part")
+        with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as out:
+            while chunk := r.read(1 << 20):
+                out.write(chunk)
+        tmp.replace(dest / f)
+
+
 def ensure_model(path: Optional[Union[str, Path]] = None, quiet: bool = False) -> Path:
-    """The embedding model directory: `path`, $TEPHRO_MODEL, or a cached copy of
-    potion-base-8M (about 30 MB, downloaded once from Hugging Face on first use)."""
+    """The embedding model directory: `path`, $TEPHRO_MODEL, local `./models/`, or a cached
+    copy of `ember-v4-q8` (7.32 MiB INT8, downloaded once on first use with `potion-base-8M` fallback)."""
     if path:
         return Path(path)
     if os.environ.get("TEPHRO_MODEL"):
         return Path(os.environ["TEPHRO_MODEL"])
-    d = _cache_dir() / "potion-base-8M"
-    if all((d / f).exists() for f in MODEL_FILES):
+    for root in (Path("models"), _cache_dir()):
+        for name in (DEFAULT_MODEL_NAME, "potion-base-8M"):
+            d = root / name
+            if all((d / f).exists() for f in MODEL_FILES):
+                return d
+    d = _cache_dir() / DEFAULT_MODEL_NAME
+    if os.environ.get("TEPHRO_OFFLINE", "").strip() not in ("", "0"):
         return d
-    d.mkdir(parents=True, exist_ok=True)
-    for f in MODEL_FILES:
-        if (d / f).exists():
-            continue
-        url = f"https://huggingface.co/{MODEL_REPO}/resolve/main/{f}"
+    try:
+        _download_files(DEFAULT_MODEL_BASE_URL, d, quiet)
+        return d
+    except Exception as exc:
         if not quiet:
-            print(f"tephro: downloading {url} (first run only)", file=sys.stderr)
-        tmp = d / (f + ".part")
-        with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as out:
-            while chunk := r.read(1 << 20):
-                out.write(chunk)
-        tmp.replace(d / f)
-    return d
+            print(f"tephro: could not download {DEFAULT_MODEL_NAME} ({exc}); falling back to {MODEL_REPO}", file=sys.stderr)
+        fallback = _cache_dir() / "potion-base-8M"
+        _download_files(f"https://huggingface.co/{MODEL_REPO}/resolve/main", fallback, quiet)
+        return fallback
 
 
 _STAMP = re.compile(r"^\[(\d{4}-\d\d-\d\d)(?: \d\d:\d\d)?\] ", re.MULTILINE)
