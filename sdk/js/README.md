@@ -14,7 +14,17 @@ Add this to your MCP client config (Claude Desktop, Cursor, Windsurf, ...):
 }
 ```
 
-The vault is a normal folder, empty or an existing Obsidian vault. The first run downloads the Tephro binary (about 10 MB) and the embedding model (about 30 MB) once.
+The vault is a normal folder, empty or an existing Obsidian vault. The first run downloads the Tephro binary (about 10 MB) and the `ember-v4-q8` embedding model (`7.3 MiB`) once.
+
+For federated project + global memory across workspaces, add `--global`:
+
+```json
+{
+  "mcpServers": {
+    "tephro": { "command": "npx", "args": ["-y", "tephro", "mcp", "/path/to/project-vault", "--global", "/path/to/global-vault"] }
+  }
+}
+```
 
 ## Use it from code
 
@@ -42,14 +52,15 @@ import { TephroClient } from "tephro";
 const mem = new TephroClient({ url: "http://127.0.0.1:7701" });
 ```
 
-Other client calls: `recall`, `remember`, `get`, `forget`, `tools` and `handleToolCall` (memory as LLM tools), `forTenant` (one vault per user). Types are included.
+Other client calls: `recall`, `explain`, `remember`, `get`, `forget`, `consolidate`, `undoConsolidate`, `ingestDir`, `ingestGit`, `doctor`, `tools` and `handleToolCall` (memory as LLM tools), `forTenant` (one vault per user). Types are included.
 
 ## Command line
 
 ```bash
-npx tephro mcp ./vault        # MCP server over stdio
-npx tephro server ./vault     # HTTP server on 127.0.0.1:7701
-npx tephro --help             # CLI: recall, import, stats, ...
+npx tephro mcp ./vault        # MCP server over stdio (add --global ./global-vault)
+npx tephro server ./vault     # HTTP server + local /ui inspector on 127.0.0.1:7701
+npx tephro init-mcp ./vault   # Print ready-to-paste MCP client config
+npx tephro --help             # CLI: recall, explain, ingest, ingest-git, doctor, ...
 ```
 
 ## Settings

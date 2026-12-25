@@ -30,22 +30,22 @@ snapshots remain available as git tags (`v0.2.0-baseline`,
 | **History & event index** | `Synapse`, `EvidenceSelector`, `DialogueTurn` | Structured subject/relation timeline tracking across changing facts (formerly *Synapse*). |
 | **Bounded memory** | `Prism` | Fixed-byte compressed, self-contained conversation snapshot with date/count grounding (formerly *Prism*). |
 
-## Performance (v0.4.1 — `Ember-Neural-Cross-L6`, AVX2 `u7×i8` `EMBX0003`, `consolidate`, & Vault Hardening, CPU-only)
+## Performance (`v0.6.0` — `mmap` Slabs, `Ember-Neural-Cross-L6`, AVX2 `u7×i8` `EMBX0003`, & Vault Hardening, CPU-only)
 
-Measured on a local desktop CPU with zero-config `7.32 MiB` native `INT8` `ember-v4-q8` (streamed row-by-row with zero 30 MiB peak spike), 4-way AVX2 MaxSim, and optional INT8 `EmberCross` v1/v2:
+Measured on a local desktop CPU with zero-config `7.32 MiB` native `INT8` `ember-v4-q8` (streamed row-by-row with zero 30 MiB peak spike), zero-copy `mmap` vector + IVF slabs (`TPVSLAB1`), 4-way AVX2 MaxSim, and optional INT8 `EmberCross` v1/v2:
 
 | Scale / Operation | Hybrid | Hybrid + Core `EmberCross` | Notes |
 |---|---:|---:|---|
 | **LoCoMo-10 (1,536 Qs, default 12 KB)** | **0.574 ms** p50 / **0.726 ms** p95 | — | Faster than old v0.2 Stock (`0.630 ms`), **`~22 MiB` peak RAM** |
 | **LongMemEval-S (all 500 histories)** | **2.465 ms** p50 / **3.760 ms** p95 | — | **`95.6%` Any / `86.4%` All** (`+5.2 pp` complete via query-centered excerpt capping), **7× faster** than v0.2 |
 | **10,000 notes** (p50 search) | **0.472 ms** (`965 ms` build) | **0.696 ms** (`75%` top-1) | `7.32 MiB` `ember-v4-q8` stays hot in L3 cache |
+| **25,000 notes (`mmap` cold open)** | **376.5 ms** open / **0.893 ms** p50 | — | **1.54× faster** cold open via zero-copy `TPVSLAB1` (`12.8 MB` off-heap, `100/100` bit-exact Top-1) |
 | **100,000 notes** (p50 search) | **0.94 ms** | **1.22 ms** (`37%` top-1) | Sub-millisecond at 100k, `52 µs` slot write |
 | **1,000,000 notes** (p50 / p95) | **2.77 ms** / 3.19 ms | **2.97 ms** / 3.39 ms | `256 MB` int8 vectors, `85 µs` slot write |
-| **25,000-note vault cold open** | **7.24 s** (down from 80.6 s) | — | **11.1× faster** via parallel reads + batched `RecordLog` |
 
 ### Budget Pareto Frontier on LoCoMo-10 (1,536 Qs, CPU-only, 0 LLM at ingest)
 
-| Tephro v0.3.1 Mode | Tokens | Search p50 / p95 | Evidence Any / All ↑ | Matched Competitor #1 |
+| Tephro Mode | Tokens | Search p50 / p95 | Evidence Any / All ↑ | Matched Competitor #1 |
 |---|---:|---:|---:|---|
 | `ConversationReader.prepare_compact()` | **1,499** | **0.574 / 0.726 ms** | **92.64% / 81.25%** | Beats **Maasv** (`1,551` tok, `91.47% / 79.56%`, `237 ms`) |
 | `cortex_context` (default `12 KB`) | ~2,814 *(reader: 1,851–2,001)* | **0.574 / 0.726 ms** | **97.85% / 89.45%** | `~22 MiB` peak RAM, `0.93 MiB` vault, `7.32 MiB` I8 model |
@@ -125,41 +125,47 @@ store.add("2025-03-01", [("user", "I moved to Lisbon.")])
 print(store.context("Where did I live?", as_of="2025-02-01"))
 ```
 
-### Default `ember-v4-q8` + Opt-in `EmberCross` v2
+### Default `ember-v4-q8` + Opt-in Rerankers & Agent Workflows
 
 On first run (unless `--model`, `$TEPHRO_MODEL`, or `TEPHRO_OFFLINE=1` is set), Tephro automatically downloads the **`7.32 MiB` native `INT8` `ember-v4-q8`** model (~22 MiB peak RAM, with automatic fallback to `minishlab/potion-base-8M`).
 
-For optional Stage-2 contextual reranking (`104 KB` pure-Rust AVX2+FMA, only `+5.5 MiB` RAM via shared INT8 vocab), download `ember-cross-v2.bin` (or `ember-cross.bin`) from GitHub Releases and pass it to any entry point:
+For higher reranking accuracy, opt in to either the `104 KB` `EmberCross` v2 reranker or one-flag auto-downloaded pure-Rust INT8 neural cross-encoders (`l2` 16.3 MB fast tier, `l6` 23.2 MB flagship — SHA-256 verified):
 
 ```bash
-# CLI
-tephro recall ./my-vault "Where is Sam going?" \
-  --ember-cross ./ember-cross-v2.bin
+# CLI recall & 14-feature ranking explanation
+tephro recall ./my-vault "Where is Sam going?" --neural-cross l2
+tephro explain ./my-vault "Where is Sam going?" --compare
 
-# MCP server / HTTP server (or set TEPHRO_EMBER_CROSS)
-tephro-mcp ./my-vault --ember-cross ./ember-cross-v2.bin
-tephro-server ./my-vault --port 7701 --ember-cross ./ember-cross-v2.bin
+# Codebase & git ingestion + vault health checks / repair
+tephro ingest ./my-vault ./my-repo
+tephro ingest-git ./my-vault ./my-repo --limit 500
+tephro doctor ./my-vault --repair
+
+# Local HTTP server + built-in /ui vault inspector (open http://127.0.0.1:7701/ui)
+tephro-server ./my-vault --port 7701 --neural-cross l2
+
+# Federated project + global MCP server & instant client config
+tephro-mcp ./project-vault --global ~/.tephro/global-vault
+tephro init-mcp ./project-vault --global ~/.tephro/global-vault --client claude-desktop
 ```
 
 ```python
 from tephro import Memory
-with Memory("my-vault", ember_cross="/path/to/ember-cross-v2.bin") as db:
+
+with Memory("my-vault", neural_cross="l2") as db:
     print(db.recall("Where is Sam going?"))
-```
-from tephro import Memory
-with Memory("my-vault", model="/path/to/ember-v4") as db:
-    print(db.recall("Where is Sam going?"))
+    print(db.explain("Where is Sam going?"))
 ```
 
 ### Integrations
 
 | Integration | Starting point |
 |---|---|
-| Python | [Chat example](examples/companion.py) and [API](python/pysrc/tephro/__init__.py) |
+| Obsidian Plugin | [Tephro for Obsidian](https://github.com/spiffelight/tephro-obsidian) — zero-setup built-in search for desktop & mobile, with optional external desktop server mode |
+| Python | [Chat example](examples/companion.py) and [API](python/pysrc/tephro/__init__.py) (`pip install tephro`) |
 | JavaScript and HTTP | [SDK](sdk/js/README.md) and [client example](examples/http_client.js) |
-| MCP | `npx -y tephro mcp /path/to/vault` |
-| Obsidian | Point `Memory` at a vault containing `.obsidian/` |
-| Import | `tephro import ./my-vault /path/to/chatgpt-export.zip` |
+| MCP | `tephro init-mcp ./vault` or `npx -y tephro mcp /path/to/vault` |
+| Import | `tephro import ./my-vault /path/to/chatgpt-export.zip` · `tephro ingest` · `tephro ingest-git` |
 | Rust | `cargo add tephro` or [build from source](Cargo.toml) |
 
 Use one owning process per vault. To share a vault across clients, run
