@@ -120,7 +120,45 @@ export interface ConsolidateReport {
 
 export interface UndoConsolidateReport {
   op_id: string;
-  restored: number;
+  restored_notes: number;
+}
+
+export interface IngestDirOptions {
+  extensions?: string[];
+  max_file_bytes?: number;
+  respect_gitignore?: boolean;
+}
+
+export interface IngestDirReport {
+  scanned: number;
+  ingested: number;
+  updated: number;
+  skipped_unchanged: number;
+  skipped_ignored: number;
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  live_notes: number;
+  current_notes: number;
+  superseded_notes: number;
+  contradicted_notes: number;
+  tombstones: number;
+  passages: number;
+  vector_bytes: number;
+  int8: boolean;
+  embedder: string;
+  embedder_dim: number;
+  ember_cross: boolean;
+  neural_cross: string | null;
+  journal_batches: number;
+  watermark_entries: number;
+  orphaned_marks: number;
+  dangling_refs: number;
+  stale_tmp_files: string[];
+  verified_model_files: number;
+  warnings: string[];
+  errors: string[];
 }
 
 export interface StatsResult {
@@ -193,6 +231,8 @@ export class TephroClient {
   compact(): Promise<{ compacted: boolean; stats: StatsResult }>;
   consolidate(opts?: ConsolidateOptions): Promise<ConsolidateReport>;
   undoConsolidate(opId: string): Promise<UndoConsolidateReport>;
+  ingestDir(path: string, opts?: IngestDirOptions): Promise<IngestDirReport>;
+  doctor(opts?: { model_dir?: string }): Promise<DoctorReport>;
   checkpoint(): Promise<{ index_written: number; compacted: string[]; ms: number }>;
   stats(): Promise<StatsResult>;
   tools(format?: "openai" | "mcp"): Promise<any[]>;

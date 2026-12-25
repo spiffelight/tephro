@@ -41,17 +41,15 @@ fn shared_ember_cross(
 }
 
 fn shared_neural_cross(weights: &PathBuf) -> Result<Arc<tephro::neural_cross::NeuralCross>, String> {
-    if !weights.exists() {
-        return Err(format!("neural-cross weights not found: {}", weights.display()));
-    }
+    let resolved = tephro::api::resolve_neural_cross(weights).map_err(|e| format!("{e:#}"))?;
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<tephro::neural_cross::NeuralCross>>>> = OnceLock::new();
-    let wk = std::fs::canonicalize(weights).unwrap_or_else(|_| weights.clone());
+    let wk = std::fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
     let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = map.lock().unwrap();
     if let Some(arc) = guard.get(&wk) {
         return Ok(Arc::clone(arc));
     }
-    let nc = tephro::neural_cross::NeuralCross::load(weights).map_err(|e| format!("{e:#}"))?;
+    let nc = tephro::neural_cross::NeuralCross::load(&resolved).map_err(|e| format!("{e:#}"))?;
     let arc = Arc::new(nc);
     guard.insert(wk, Arc::clone(&arc));
     Ok(arc)

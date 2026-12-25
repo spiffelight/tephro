@@ -1,5 +1,6 @@
 mod chat;
 mod consolidate;
+mod doctor;
 mod evidence;
 mod learn;
 pub mod pack;
@@ -18,6 +19,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 pub use consolidate::{ConsolidateAction, ConsolidateKind, ConsolidateOpts, ConsolidateReport, UndoReport};
+pub use doctor::DoctorReport;
 pub use sync::load_dir;
 pub use types::*;
 
@@ -505,7 +507,8 @@ impl Tephro {
     }
 
     pub fn load_neural_cross(&mut self, weights_path: &Path, alpha: f32, top_n: usize) -> Result<()> {
-        let nc = crate::neural_cross::NeuralCross::load(weights_path)?;
+        let resolved = crate::api::resolve_neural_cross(weights_path)?;
+        let nc = crate::neural_cross::NeuralCross::load(&resolved)?;
         self.neural_cross = Some((Arc::new(nc), alpha, top_n.max(2)));
         Ok(())
     }

@@ -1,6 +1,6 @@
 [package]
 name = "tephro"
-version = "0.4.2"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.80"
 description = "Fast, local long-term memory for AI assistants, agents, and apps"
@@ -17,6 +17,7 @@ anyhow = "1"
 aho-corasick = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 clap = { version = "4", features = ["derive"] }
+ignore = "0.4"
 notify = "8"
 tiny_http = "0.12"
 rand = "0.8"
@@ -45,7 +46,6 @@ download = ["dep:ureq"]
 transformer = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers"]
 
 [dev-dependencies]
-ignore = "0.4"
 tempfile = "3"
 
 [profile.release]

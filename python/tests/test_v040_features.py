@@ -146,10 +146,53 @@ def test_consolidate_state_write_failure_recovers_cleanly_on_reopen(tmp_path: Pa
         assert undo["restored_notes"] == 1
 
 
-def test_neural_cross_missing_weights_raises_clean_error(tmp_path: Path) -> None:
+def test_ingest_dir_and_doctor_python_api(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+    (repo / "src").mkdir()
+    (repo / "ignored").mkdir()
+    (repo / "src" / "payments.py").write_text(
+        "class LedgerWriter:\n    pass\n\ndef compute_settlement_fee(amount: float) -> float:\n    return amount * 0.01\n",
+        encoding="utf-8",
+    )
+    (repo / "ignored" / "skip.py").write_text("def should_not_appear(): pass\n", encoding="utf-8")
+
+    vault = tmp_path / "vault_ingest"
+    model_arg = str(tmp_path / "no-model")
+    with tephro.Memory(vault, model=model_arg, watch=False) as mem:
+        r1 = mem.ingest_dir(repo)
+        assert r1["ingested"] == 1
+        assert r1["skipped_unchanged"] == 0
+        hits = mem.recall("compute settlement fee LedgerWriter", k=5)["items"]
+        assert hits and hits[0]["title"] == "src/payments.py"
+
+        # Second call skips unchanged files cleanly.
+        r2 = mem.ingest_dir(repo)
+        assert r2["ingested"] == 0
+        assert r2["skipped_unchanged"] == 1
+
+        # Doctor passes cleanly on healthy vault and flags stale `.tmp`.
+        doc = mem.doctor()
+        assert doc["ok"] is True
+        assert doc["live_notes"] >= 1
+        assert doc["stale_tmp_files"] == []
+
+        tmp_marker = vault / ".tephro" / "leftover.tmp"
+        tmp_marker.write_text("x", encoding="utf-8")
+        doc2 = mem.doctor()
+        assert doc2["ok"] is True
+        assert "leftover.tmp" in doc2["stale_tmp_files"]
+
+
+def test_neural_cross_missing_weights_raises_clean_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises((RuntimeError, tephro.TephroError), match="neural-cross weights not found"):
         tephro.Memory(
             ":memory:",
             model=str(tmp_path / "no-model"),
             neural_cross=tmp_path / "does-not-exist.bin",
         )
+    monkeypatch.setenv("TEPHRO_HOME", str(tmp_path / "empty_cache"))
+    monkeypatch.setenv("TEPHRO_OFFLINE", "1")
+    with pytest.raises(tephro.TephroError, match="TEPHRO_OFFLINE"):
+        tephro.ensure_neural_cross("l2")

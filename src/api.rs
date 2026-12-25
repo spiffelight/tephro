@@ -201,6 +201,158 @@ pub fn download_model_from_url(base_url: &str, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Pure-Rust FIPS 180-4 SHA-256 returning lowercase 64-character hex (zero external dependencies).
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let pad_len = ((data.len() + 9 + 63) / 64) * 64;
+    let mut buf = Vec::with_capacity(pad_len);
+    buf.extend_from_slice(data);
+    buf.push(0x80);
+    buf.resize(pad_len - 8, 0);
+    buf.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut w = [0u32; 64];
+    for chunk in buf.chunks_exact(64) {
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+    let mut out = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write;
+        let _ = write!(out, "{word:08x}");
+    }
+    out
+}
+
+/// Default release base URL hosting prebuilt `EMBX0003` neural cross-encoder binaries.
+pub const DEFAULT_NEURAL_CROSS_BASE_URL: &str =
+    "https://github.com/spiffelight/tephro/releases/latest/download";
+
+/// Known built-in neural cross-encoder aliases (`"l2"` fast tier, `"l6"` flagship tier):
+/// `(filename, expected_sha256)`.
+pub const NEURAL_CROSS_L2_SHA256: &str =
+    "9532b572e0a7e3d5f39569eabd39903f9a018795b92661dd51dbad22f262fd76";
+pub const NEURAL_CROSS_L6_SHA256: &str =
+    "a34cbdb3cd4f5bb38b16e4342d95cbd8cf1bff9c88d25077cbec432163751eb3";
+
+fn neural_cross_alias(spec: &Path) -> Option<(&'static str, &'static str)> {
+    let s = spec.to_str()?.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "l2" | "ember-neural-cross-l2" => Some(("ember-neural-cross-l2.bin", NEURAL_CROSS_L2_SHA256)),
+        "l6" | "ember-neural-cross-l6" => Some(("ember-neural-cross-l6.bin", NEURAL_CROSS_L6_SHA256)),
+        _ => None,
+    }
+}
+
+/// Resolve a neural cross-encoder specification: either a direct file path or a built-in shorthand
+/// alias (`"l2"` / `"l6"` / `"ember-neural-cross-l2"` / `"ember-neural-cross-l6"`).
+///
+/// For built-in aliases, checks `./models/<file>` and `<cache_dir>/neural_cross/<file>`, and with
+/// the `download` feature (unless `TEPHRO_OFFLINE=1`) downloads atomically from GitHub Releases
+/// (or `$TEPHRO_NEURAL_CROSS_URL`), verifying the `EMBX0003` magic header and SHA-256 digest.
+pub fn resolve_neural_cross(spec: &Path) -> Result<PathBuf> {
+    let Some((filename, expected_sha)) = neural_cross_alias(spec) else {
+        if !spec.exists() {
+            bail!("neural-cross weights not found: {}", spec.display());
+        }
+        return Ok(spec.to_path_buf());
+    };
+    let local = PathBuf::from("models").join(filename);
+    if local.exists() {
+        return Ok(local);
+    }
+    let cached = cache_dir().join("neural_cross").join(filename);
+    if cached.exists() {
+        return Ok(cached);
+    }
+    #[cfg(feature = "download")]
+    {
+        if std::env::var_os("TEPHRO_OFFLINE").filter(|s| !s.is_empty() && s != "0").is_some() {
+            bail!(
+                "neural-cross '{filename}' not cached and TEPHRO_OFFLINE is set; expected at {}",
+                cached.display()
+            );
+        }
+        let custom_url = std::env::var("TEPHRO_NEURAL_CROSS_URL").ok().filter(|s| !s.trim().is_empty());
+        let base = custom_url
+            .as_deref()
+            .unwrap_or(DEFAULT_NEURAL_CROSS_BASE_URL)
+            .trim_end_matches('/');
+        let url = format!("{base}/{filename}");
+        if let Some(parent) = cached.parent() {
+            std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+        }
+        eprintln!("tephro: downloading {url} (first run only)");
+        let resp = ureq::get(&url).call().with_context(|| format!("GET {url}"))?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut resp.into_body().into_reader(), &mut bytes)
+            .with_context(|| format!("read {url}"))?;
+        if bytes.len() < 8 || &bytes[..8] != b"EMBX0003" {
+            bail!("downloaded {url} is not a valid EMBX0003 neural cross-encoder binary");
+        }
+        if custom_url.is_none() && !expected_sha.is_empty() {
+            let actual = sha256_hex(&bytes);
+            if !actual.eq_ignore_ascii_case(expected_sha) {
+                bail!(
+                    "SHA-256 verification failed for {filename}: expected {expected_sha}, got {actual}"
+                );
+            }
+        }
+        let tmp = cached.with_extension("bin.part");
+        std::fs::write(&tmp, &bytes).with_context(|| format!("write {}", tmp.display()))?;
+        std::fs::rename(&tmp, &cached).with_context(|| format!("move {} into place", cached.display()))?;
+        Ok(cached)
+    }
+    #[cfg(not(feature = "download"))]
+    {
+        let _ = expected_sha;
+        bail!(
+            "neural-cross '{filename}' not found locally ({}) and Tephro was built without the `download` feature; download from {DEFAULT_NEURAL_CROSS_BASE_URL}/{filename}",
+            cached.display()
+        );
+    }
+}
+
 /// Download a Model2Vec model from Hugging Face into `dir` (skips files already there).
 /// Progress goes to stderr only, so stdio protocols such as MCP stay clean.
 #[cfg(feature = "download")]
@@ -550,6 +702,22 @@ pub fn call(m: &mut Tephro, name: &str, a: &Value) -> Result<Value> {
         "undo_consolidate" => {
             let op_id = a["op_id"].as_str().context("op_id is required")?;
             serde_json::to_value(m.undo_consolidate(op_id)?)?
+        }
+        "ingest_dir" => {
+            let dir = Path::new(a["path"].as_str().context("path is required")?);
+            let opts: crate::import::IngestDirOpts = if a.get("extensions").is_none()
+                && a.get("max_file_bytes").is_none()
+                && a.get("respect_gitignore").is_none()
+            {
+                Default::default()
+            } else {
+                serde_json::from_value(a.clone()).context("invalid ingest_dir options")?
+            };
+            serde_json::to_value(crate::import::ingest_dir(m, dir, &opts)?)?
+        }
+        "doctor" => {
+            let model_dir = a["model_dir"].as_str().map(Path::new);
+            serde_json::to_value(m.doctor(model_dir))?
         }
         "import" => {
             let rep = if !a["data"].is_null() {
@@ -1235,4 +1403,34 @@ fn apply_extraction(m: &mut Tephro, a: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"stored": out}))
+}
+
+#[cfg(test)]
+mod api_crypto_tests {
+    use super::*;
+
+    #[test]
+    fn sha256_hex_matches_nist_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[test]
+    fn resolve_neural_cross_recognizes_aliases_and_errors_cleanly_on_missing_path() {
+        assert_eq!(neural_cross_alias(Path::new("l2")).map(|x| x.0), Some("ember-neural-cross-l2.bin"));
+        assert_eq!(neural_cross_alias(Path::new("L6")).map(|x| x.0), Some("ember-neural-cross-l6.bin"));
+        assert!(neural_cross_alias(Path::new("custom/model.bin")).is_none());
+        let err = resolve_neural_cross(Path::new("nonexistent-neural-cross-path.bin")).unwrap_err();
+        assert!(err.to_string().contains("neural-cross weights not found"));
+    }
 }

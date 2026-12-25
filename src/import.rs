@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::api::sha256_hex;
 use crate::embed::fnv1a;
-use crate::note::{parse_note, parse_time, NoteType, Source};
+use crate::note::{parse_note, parse_time, NoteType, Slot, Source};
 use crate::{Tephro, NewNote, Relation, Role};
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
@@ -499,5 +500,291 @@ pub fn supported_formats() -> HashMap<&'static str, &'static str> {
         ("claude", "Claude conversations.json export (chat_messages)"),
         ("openai_jsonl", "OpenAI / ShareGPT JSON or JSONL messages"),
         ("text_markdown", "Plain .txt and .md files or directories"),
+        ("code_dir", ".gitignore-aware source/documentation directory ingestion"),
     ])
+}
+
+/// Default text and source-code extensions indexed by `ingest_dir`.
+pub const DEFAULT_INGEST_EXTENSIONS: &[&str] = &[
+    "rs", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "go", "c", "cc", "cpp", "h", "hpp",
+    "java", "kt", "cs", "rb", "php", "swift", "sh", "ps1", "sql", "md", "txt", "toml", "yaml",
+    "yml", "json",
+];
+
+const CODE_EXTENSIONS: &[&str] = &[
+    "rs", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "go", "c", "cc", "cpp", "h", "hpp",
+    "java", "kt", "cs", "rb", "php", "swift", "sh", "ps1", "sql",
+];
+
+/// Options for `.gitignore`-aware repository/directory ingestion.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct IngestDirOpts {
+    /// Allowed lowercase file extensions (without leading dot). Empty uses `DEFAULT_INGEST_EXTENSIONS`.
+    pub extensions: Vec<String>,
+    /// Skip files larger than this many bytes (default `262_144` = 256 KiB).
+    pub max_file_bytes: usize,
+    /// Respect `.gitignore` / `.ignore` / `.git/info/exclude` (default `true`).
+    pub respect_gitignore: bool,
+}
+
+impl Default for IngestDirOpts {
+    fn default() -> Self {
+        Self {
+            extensions: Vec::new(),
+            max_file_bytes: 262_144,
+            respect_gitignore: true,
+        }
+    }
+}
+
+/// Summary report from `ingest_dir`.
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct IngestDirReport {
+    pub scanned: usize,
+    pub ingested: usize,
+    pub updated: usize,
+    pub skipped_unchanged: usize,
+    pub skipped_ignored: usize,
+}
+
+/// Extract a compact list of top-level symbol declarations from source code so natural-language
+/// queries match functions, structs, classes, and interfaces immediately.
+fn extract_code_symbols(content: &str, max_symbols: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw_line in content.lines().take(600) {
+        let line = raw_line.trim_start();
+        if line.is_empty() || line.starts_with("//") || line.starts_with('#') || line.starts_with("/*") {
+            continue;
+        }
+        // Strip common visibility / async / export modifiers.
+        let mut s = line;
+        loop {
+            let next = s
+                .strip_prefix("pub(crate) ")
+                .or_else(|| s.strip_prefix("pub(super) "))
+                .or_else(|| s.strip_prefix("pub "))
+                .or_else(|| s.strip_prefix("export "))
+                .or_else(|| s.strip_prefix("default "))
+                .or_else(|| s.strip_prefix("async "))
+                .or_else(|| s.strip_prefix("unsafe "))
+                .or_else(|| s.strip_prefix("const "))
+                .or_else(|| s.strip_prefix("static "));
+            match next {
+                Some(rest) => s = rest.trim_start(),
+                None => break,
+            }
+        }
+        let decl = [
+            "fn ", "struct ", "enum ", "trait ", "impl ", "def ", "class ", "function ",
+            "interface ", "type ", "func ",
+        ]
+        .iter()
+        .find_map(|kw| s.strip_prefix(kw).map(|rest| (*kw, rest)));
+        if let Some((kw, rest)) = decl {
+            let rest = rest.trim_start();
+            // For `impl<T> Foo`, skip leading generic parameter list.
+            let rest = if kw == "impl " && rest.starts_with('<') {
+                rest.find('>').map(|i| rest[i + 1..].trim_start()).unwrap_or(rest)
+            } else {
+                rest
+            };
+            let ident: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if ident.len() >= 2 && seen.insert(ident.clone()) {
+                out.push(format!("{}{ident}", kw));
+                if out.len() >= max_symbols {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Incrementally ingest a repository or folder into `m`, respecting `.gitignore`, skipping binary
+/// and oversized files, enriching code files with a compact symbol header, and skipping unchanged
+/// files via deterministic per-path content hashes (edited files supersede prior versions cleanly).
+pub fn ingest_dir(m: &mut Tephro, root: &Path, opts: &IngestDirOpts) -> Result<IngestDirReport> {
+    if !root.is_dir() {
+        bail!("ingest_dir path is not a directory: {}", root.display());
+    }
+    let allowed: std::collections::HashSet<String> = if opts.extensions.is_empty() {
+        DEFAULT_INGEST_EXTENSIONS.iter().map(|s| (*s).to_string()).collect()
+    } else {
+        opts.extensions
+            .iter()
+            .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+
+    // Index currently live `file:<rel_path>` notes so unchanged files skip re-embedding in O(1).
+    let mut existing: HashMap<String, String> = HashMap::new();
+    for n in m.notes() {
+        if n.valid_to.is_none() && n.superseded_by.is_none() {
+            if let Some(ref sl) = n.slot {
+                if sl.subject == "file" {
+                    existing.insert(sl.attribute.clone(), sl.value.clone());
+                }
+            }
+        }
+    }
+
+    let mut wb = ignore::WalkBuilder::new(root);
+    wb.hidden(true)
+        .git_ignore(opts.respect_gitignore)
+        .git_global(opts.respect_gitignore)
+        .git_exclude(opts.respect_gitignore)
+        .ignore(opts.respect_gitignore)
+        .parents(opts.respect_gitignore)
+        .sort_by_file_path(|a, b| a.cmp(b));
+
+    let mut report = IngestDirReport::default();
+    for dent in wb.build() {
+        let Ok(entry) = dent else {
+            report.skipped_ignored += 1;
+            continue;
+        };
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.starts_with(".tephro/") || rel.contains("/.tephro/") || rel.starts_with(".git/") {
+            report.skipped_ignored += 1;
+            continue;
+        }
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if !allowed.contains(&ext) {
+            report.skipped_ignored += 1;
+            continue;
+        }
+        let meta = match entry.metadata() {
+            Ok(md) => md,
+            Err(_) => {
+                report.skipped_ignored += 1;
+                continue;
+            }
+        };
+        if meta.len() == 0 || meta.len() as usize > opts.max_file_bytes {
+            report.skipped_ignored += 1;
+            continue;
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(_) => {
+                report.skipped_ignored += 1;
+                continue;
+            }
+        };
+        if bytes.iter().take(4096).any(|&b| b == 0) {
+            report.skipped_ignored += 1;
+            continue;
+        }
+        let Ok(raw) = String::from_utf8(bytes) else {
+            report.skipped_ignored += 1;
+            continue;
+        };
+        report.scanned += 1;
+
+        let hash_val = format!("sha256:{}", &sha256_hex(raw.as_bytes())[..16]);
+        if let Some(prev_hash) = existing.get(&rel) {
+            if prev_hash == &hash_val {
+                report.skipped_unchanged += 1;
+                continue;
+            }
+        }
+
+        let is_code = CODE_EXTENSIONS.contains(&ext.as_str());
+        let body = if is_code {
+            let syms = extract_code_symbols(&raw, 16);
+            if syms.is_empty() {
+                format!("[File: {rel}]\n\n{raw}")
+            } else {
+                format!("[File: {rel} | Symbols: {}]\n\n{raw}", syms.join(", "))
+            }
+        } else {
+            raw
+        };
+
+        let mut note = NewNote::new(&rel, body);
+        note.note_type = NoteType::Fact;
+        note.source = Source::Imported;
+        note.slot = Some(Slot {
+            subject: "file".into(),
+            attribute: rel.clone(),
+            value: hash_val.clone(),
+        });
+        note.op_id = Some(format!("ingest:{rel}:{hash_val}"));
+        let outcome = m.remember(note)?;
+        if existing.contains_key(&rel) || outcome.relation == Relation::Supersedes {
+            report.updated += 1;
+        } else {
+            report.ingested += 1;
+        }
+        existing.insert(rel, hash_val);
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod ingest_tests {
+    use super::*;
+    use crate::embed::HashEmbedder;
+    use crate::Config;
+
+    #[test]
+    fn ingest_dir_respects_gitignore_extracts_symbols_and_is_incremental() {
+        let repo = tempfile::tempdir().unwrap();
+        // Initialize a `.git` marker so `ignore::WalkBuilder` honors `.gitignore`.
+        std::fs::create_dir(repo.path().join(".git")).unwrap();
+        std::fs::write(repo.path().join(".gitignore"), "ignored_dir/\n*.log\n").unwrap();
+        std::fs::create_dir_all(repo.path().join("src")).unwrap();
+        std::fs::create_dir_all(repo.path().join("ignored_dir")).unwrap();
+        std::fs::write(
+            repo.path().join("src/auth.rs"),
+            "pub struct TokenCache { ttl: u64 }\npub fn verifyJwtSignature(tok: &str) -> bool { !tok.is_empty() }\n",
+        )
+        .unwrap();
+        std::fs::write(repo.path().join("ignored_dir/secret.rs"), "pub fn ignored_fn() {}\n").unwrap();
+        std::fs::write(repo.path().join("debug.log"), "noisy log\n").unwrap();
+        std::fs::write(repo.path().join("bin.rs"), b"\x00\x01\x02binary").unwrap();
+
+        let mut m = Tephro::new(Box::new(HashEmbedder::new(128)), Config::default());
+        let r1 = ingest_dir(&mut m, repo.path(), &IngestDirOpts::default()).unwrap();
+        assert_eq!(r1.ingested, 1);
+        assert_eq!(r1.updated, 0);
+        assert_eq!(r1.skipped_unchanged, 0);
+
+        // Symbol header enrichment + camelCase query hits `src/auth.rs`.
+        let hits = m.recall("verify jwt signature TokenCache", &Default::default());
+        assert_eq!(hits.items[0].title, "src/auth.rs");
+
+        // Second run skips unchanged files with zero re-indexing.
+        let r2 = ingest_dir(&mut m, repo.path(), &IngestDirOpts::default()).unwrap();
+        assert_eq!(r2.ingested, 0);
+        assert_eq!(r2.updated, 0);
+        assert_eq!(r2.skipped_unchanged, 1);
+
+        // Editing the file updates it cleanly (superseding the old version).
+        std::fs::write(
+            repo.path().join("src/auth.rs"),
+            "pub struct TokenCache { ttl: u64 }\npub fn verifyJwtSignature(tok: &str) -> bool { tok.len() > 10 }\n",
+        )
+        .unwrap();
+        let r3 = ingest_dir(&mut m, repo.path(), &IngestDirOpts::default()).unwrap();
+        assert_eq!(r3.updated, 1);
+        assert_eq!(r3.skipped_unchanged, 0);
+    }
 }

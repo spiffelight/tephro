@@ -21,6 +21,7 @@ what you send to your own LLM.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import date, timedelta
 from collections import Counter
@@ -39,10 +40,17 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Union
 from ._tephro import INSTRUCTIONS, Core
 from .prism import Prism
 
-__all__ = ["Prism", "ConversationReader", "reader_prompt", "reader_limit", "Synapse", "EvidenceSelector", "MemoryFact", "EventRole", "GroundedAnswer", "DialogueTurn", "Evidence", "Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "TephroError"]
+__all__ = ["Prism", "ConversationReader", "reader_prompt", "reader_limit", "Synapse", "EvidenceSelector", "MemoryFact", "EventRole", "GroundedAnswer", "DialogueTurn", "Evidence", "Memory", "Context", "QueryPlan", "plan_question", "INSTRUCTIONS", "ensure_model", "ensure_neural_cross", "TephroError"]
 
 DEFAULT_MODEL_NAME = "ember-v4-q8"
 DEFAULT_MODEL_BASE_URL = "https://github.com/spiffelight/tephro/releases/download/v0.3.1"
+DEFAULT_NEURAL_CROSS_BASE_URL = "https://github.com/spiffelight/tephro/releases/latest/download"
+NEURAL_CROSS_ALIASES = {
+    "l2": ("ember-neural-cross-l2.bin", "9532b572e0a7e3d5f39569eabd39903f9a018795b92661dd51dbad22f262fd76"),
+    "ember-neural-cross-l2": ("ember-neural-cross-l2.bin", "9532b572e0a7e3d5f39569eabd39903f9a018795b92661dd51dbad22f262fd76"),
+    "l6": ("ember-neural-cross-l6.bin", "a34cbdb3cd4f5bb38b16e4342d95cbd8cf1bff9c88d25077cbec432163751eb3"),
+    "ember-neural-cross-l6": ("ember-neural-cross-l6.bin", "a34cbdb3cd4f5bb38b16e4342d95cbd8cf1bff9c88d25077cbec432163751eb3"),
+}
 MODEL_REPO = "minishlab/potion-base-8M"
 MODEL_FILES = ("config.json", "tokenizer.json", "model.safetensors")
 
@@ -99,6 +107,49 @@ def ensure_model(path: Optional[Union[str, Path]] = None, quiet: bool = False) -
         fallback = _cache_dir() / "potion-base-8M"
         _download_files(f"https://huggingface.co/{MODEL_REPO}/resolve/main", fallback, quiet)
         return fallback
+
+
+def ensure_neural_cross(spec: Union[str, Path], quiet: bool = False) -> Path:
+    """Resolve an EMBX0003 neural cross-encoder path or built-in shorthand (`"l2"` or `"l6"`).
+
+    For `"l2"` / `"l6"`, checks `./models/` and the OS cache directory, downloading once from
+    GitHub Releases (or `$TEPHRO_NEURAL_CROSS_URL`) with `EMBX0003` magic & SHA-256 verification.
+    """
+    key = str(spec).strip().lower()
+    if key not in NEURAL_CROSS_ALIASES:
+        return Path(spec)
+    filename, expected_sha = NEURAL_CROSS_ALIASES[key]
+    local = Path("models") / filename
+    if local.exists():
+        return local
+    cached = _cache_dir() / "neural_cross" / filename
+    if cached.exists():
+        return cached
+    if os.environ.get("TEPHRO_OFFLINE", "").strip() not in ("", "0"):
+        raise TephroError(f"neural-cross '{filename}' not cached and TEPHRO_OFFLINE is set: {cached}")
+    custom_url = os.environ.get("TEPHRO_NEURAL_CROSS_URL", "").strip()
+    base = (custom_url or DEFAULT_NEURAL_CROSS_BASE_URL).rstrip("/")
+    url = f"{base}/{filename}"
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    if not quiet:
+        print(f"tephro: downloading {url} (first run only)", file=sys.stderr)
+    tmp = cached.with_suffix(".bin.part")
+    h = hashlib.sha256()
+    head = b""
+    with urllib.request.urlopen(url, timeout=180) as r, open(tmp, "wb") as out:
+        while chunk := r.read(1 << 20):
+            if len(head) < 8:
+                head += chunk[: 8 - len(head)]
+            h.update(chunk)
+            out.write(chunk)
+    if head != b"EMBX0003":
+        tmp.unlink(missing_ok=True)
+        raise TephroError(f"downloaded {url} is not a valid EMBX0003 neural cross-encoder binary")
+    if not custom_url and expected_sha and h.hexdigest().lower() != expected_sha.lower():
+        tmp.unlink(missing_ok=True)
+        raise TephroError(f"SHA-256 mismatch for {filename}: expected {expected_sha}, got {h.hexdigest()}")
+    tmp.replace(cached)
+    return cached
 
 
 from .reader import (
@@ -374,7 +425,7 @@ class Memory:
             json.dumps(config) if config is not None else None,
             str(ember_cross) if ember_cross is not None else None,
             float(ember_cross_alpha),
-            str(neural_cross) if neural_cross is not None else None,
+            str(ensure_neural_cross(neural_cross)) if neural_cross is not None else None,
             float(neural_cross_alpha),
             int(neural_cross_top_n),
         )
@@ -620,6 +671,29 @@ class Memory:
     def undo_consolidate(self, op_id: str) -> dict:
         """Atomically roll back a previous `consolidate()` batch by its `op_id`."""
         return self.call("undo_consolidate", op_id=op_id)
+
+    def ingest_dir(
+        self,
+        path: Union[str, Path],
+        *,
+        extensions: Optional[list[str]] = None,
+        max_file_bytes: int = 262_144,
+        respect_gitignore: bool = True,
+    ) -> dict:
+        """Incrementally ingest a code repository or folder, respecting `.gitignore`,
+        extracting top-level code symbols, and skipping unchanged files via SHA-256."""
+        return self.call(
+            "ingest_dir",
+            path=str(path),
+            extensions=list(extensions) if extensions else [],
+            max_file_bytes=int(max_file_bytes),
+            respect_gitignore=bool(respect_gitignore),
+        )
+
+    def doctor(self, model_dir: Optional[Union[str, Path]] = None) -> dict:
+        """Run non-destructive vault, marks/journal, `.tmp` hygiene, and model SHA-256 diagnostics."""
+        kw = {"model_dir": str(model_dir)} if model_dir is not None else {}
+        return self.call("doctor", **kw)
 
     def import_export(self, source: Union[str, Path, dict, list]) -> dict:
         """Import ChatGPT (`conversations.json` or `.zip`), Claude (`conversations.json` or `.zip`),

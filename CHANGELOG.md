@@ -4,6 +4,22 @@ All notable changes to Tephro. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25
+
+### Added
+- **One-Flag Neural Cross-Encoder Auto-Download (`l2` / `l6`)** ([src/api.rs](src/api.rs), [python/pysrc/tephro/__init__.py](python/pysrc/tephro/__init__.py)):
+  - Pass `--neural-cross l2` or `--neural-cross l6` (CLI, `tephro-server`, `tephro-mcp`, `TEPHRO_NEURAL_CROSS`) or `Memory(..., neural_cross="l2"|"l6")` in Python to auto-download `ember-neural-cross-l2.bin` (`16.3 MB`) or `ember-neural-cross-l6.bin` (`23.2 MB`) once into the OS cache with pure-Rust FIPS 180-4 SHA-256 and `EMBX0003` magic verification (supports `TEPHRO_OFFLINE=1` and `TEPHRO_NEURAL_CROSS_URL`).
+  - Added global `--neural-cross`, `--neural-cross-alpha`, and `--neural-cross-top-n` flags to the `tephro` CLI binary.
+- **`.gitignore`-Aware Repository & Folder Ingestion (`tephro ingest` / `ingest_dir`)** ([src/import.rs](src/import.rs)):
+  - Incrementally walks code repositories and doc folders via `ignore::WalkBuilder` (honoring `.gitignore` / `.ignore`, skipping binaries and oversized files), enriches source files with compact top-level symbol headers (`[File: ... | Symbols: ...]`), skips unchanged files via deterministic per-path SHA-256 slots, and cleanly supersedes edited files.
+  - Exposed across Rust (`tephro::import::ingest_dir`), CLI (`tephro ingest <vault> <dir>`), HTTP/MCP (`ingest_dir`), Python (`Memory.ingest_dir()`), and `sdk/js` (`client.ingestDir()`).
+- **Non-Destructive Vault & Model Diagnostics (`tephro doctor`)** ([src/memory/doctor.rs](src/memory/doctor.rs)):
+  - Checks live/superseded/contradicted counts, orphaned marks, dangling `superseded_by`/`contradicts` references, stale `.tmp`/`.part` artifacts in `.tephro/`, `consolidate_state.json` integrity, active embedder/reranker status, and `SHA256SUMS.txt` model checksum verification.
+  - Exposed across Rust (`Tephro::doctor`), CLI (`tephro doctor <vault>`), HTTP/MCP (`doctor`), Python (`Memory.doctor()`), and `sdk/js` (`client.doctor()`).
+
+### Changed
+- **Updated `ember-neural-cross-l2.bin` (`16.28 MB` reply-chain v2)**: retrained with synthetic `[Prev speaker: ...]` reply-chain data (`dev_top1` `60.24% → 80.72%`), raising General English-130 (`41 → 46` Hit@1, `0.481 → 0.499` MRR), LongMemEval-S-100 Full All (`96% → 97%`, `78.9 ms` p50), and LoCoMo Cat-1 Multi-Hop (`177 → 178`, `53.0 ms` p50).
+
 ## [0.4.2] - 2026-12-25
 
 ### Fixed

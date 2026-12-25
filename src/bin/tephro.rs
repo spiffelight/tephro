@@ -37,6 +37,15 @@ struct Cli {
     /// Fusion weight for Ember-Cross reranker logits.
     #[arg(long, global = true, default_value_t = 0.25)]
     ember_cross_alpha: f32,
+    /// Optional pure-Rust INT8 neural cross-encoder (`l2`, `l6`, or path to `EMBX0003` .bin) or $TEPHRO_NEURAL_CROSS.
+    #[arg(long, global = true)]
+    neural_cross: Option<PathBuf>,
+    /// Fusion weight for `--neural-cross` logits.
+    #[arg(long, global = true, default_value_t = 0.65)]
+    neural_cross_alpha: f32,
+    /// Number of Stage-1 candidates rescored by `--neural-cross`.
+    #[arg(long, global = true, default_value_t = 32)]
+    neural_cross_top_n: usize,
     /// How many first-stage notes the reranker re-scores.
     #[arg(long, global = true, default_value_t = 300)]
     rerank_depth: usize,
@@ -89,6 +98,22 @@ enum Cmd {
     },
     /// Permanently forget a memory by ID across the vault, logs, and caches.
     Forget { vault: PathBuf, id: String },
+    /// Incrementally ingest a code repository or folder (respecting `.gitignore`, extracting code symbols).
+    Ingest {
+        vault: PathBuf,
+        dir: PathBuf,
+        /// Comma-separated file extensions to include (default: common code & doc formats).
+        #[arg(long)]
+        ext: Option<String>,
+        /// Maximum file size in bytes (default 262144).
+        #[arg(long, default_value_t = 262_144)]
+        max_bytes: usize,
+        /// Do not apply `.gitignore` / `.ignore` rules.
+        #[arg(long)]
+        no_gitignore: bool,
+    },
+    /// Verify vault health, marks/journal consistency, stale `.tmp` artifacts, and model SHA-256 sums.
+    Doctor { vault: PathBuf },
     /// Import chat exports (ChatGPT/Claude `conversations.json`, OpenAI/ShareGPT JSON/JSONL)
     /// or `.txt` / `.md` files and folders into a vault (idempotent on re-runs).
     Import {
@@ -451,6 +476,13 @@ fn open_live_vault(cli: &Cli, vault: &Path) -> Result<Tephro> {
     if let Some(wp) = cross_path {
         m.load_ember_cross(&wp, &model_dir, cli.ember_cross_alpha)?;
     }
+    let neural_path = cli
+        .neural_cross
+        .clone()
+        .or_else(|| std::env::var_os("TEPHRO_NEURAL_CROSS").map(PathBuf::from));
+    if let Some(np) = neural_path {
+        m.load_neural_cross(&np, cli.neural_cross_alpha, cli.neural_cross_top_n)?;
+    }
     Ok(m)
 }
 
@@ -547,6 +579,30 @@ fn main() -> Result<()> {
             let mut m = open_live_vault(&cli, vault)?;
             let v = api::call(&mut m, "forget", &json!({"id": id}))?;
             println!("{}", serde_json::to_string_pretty(&v)?);
+        }
+        Cmd::Ingest { vault, dir, ext, max_bytes, no_gitignore } => {
+            let mut m = open_live_vault(&cli, vault)?;
+            let extensions = ext
+                .as_deref()
+                .map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
+                .unwrap_or_default();
+            let opts = tephro::import::IngestDirOpts {
+                extensions,
+                max_file_bytes: *max_bytes,
+                respect_gitignore: !*no_gitignore,
+            };
+            let rep = tephro::import::ingest_dir(&mut m, dir, &opts)?;
+            m.checkpoint()?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+        }
+        Cmd::Doctor { vault } => {
+            let model_dir = api::resolve_model_dir(cli.model.as_deref());
+            let m = open_live_vault(&cli, vault)?;
+            let rep = m.doctor(Some(&model_dir));
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+            if !rep.ok {
+                std::process::exit(1);
+            }
         }
         Cmd::Import { vault, source, user, assistant } => {
             std::fs::create_dir_all(vault)?;

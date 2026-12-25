@@ -4,10 +4,12 @@ Search notes and chat history on your own computer. Tephro combines
 keyword, vector, and optional neural reranking without a GPU or a hosted
 database. You decide which results, if any, go to a language model.
 
-**Tephro 0.4** unifies the former experimental editions (**Reflex**,
+**Tephro 0.5** unifies the former experimental editions (**Reflex**,
 **Cortex**, **Synapse**, and **Prism**) into this single `main` engine
-and Python package, and adds **code/Markdown vault hardening**,
-**reversible zero-LLM `tephro consolidate`**, and an **opt-in pure-Rust
+and Python package, and adds **one-flag neural cross-encoder auto-download
+(`l2` / `l6`)**, **`.gitignore`-aware repository ingestion (`tephro ingest`)**,
+**non-destructive `tephro doctor` diagnostics**, **code/Markdown vault hardening**,
+**crash-safe reversible zero-LLM `tephro consolidate`**, and an **opt-in pure-Rust
 INT8 neural cross-encoder tier (`EMBX0003`)**. Historical pre-unification
 snapshots remain available as git tags (`v0.2.0-baseline`,
 `archive/cortex-v6.1`, `archive/reflex-v6.1`, `archive/synapse-v6.1`).
@@ -18,7 +20,8 @@ snapshots remain available as git tags (`v0.2.0-baseline`,
 |---|---|---|
 | **Core engine** | `Memory` / `tephro` CLI, MCP, HTTP | Sub-ms hybrid search (AVX2+FMA IVF-Q8 + inline-length BM25 + token MaxSim), dual-granularity `camelCase`/`snake_case` & Markdown heading-breadcrumb chunking, speaker/date dialogue ranking, and parallel batched disk persistence. |
 | **Ember v4 Q8 + `EmberCross` v2** | Zero-config default (`7.32 MiB` INT8) + opt-in `--ember-cross` / `ember_cross=` | `7.32 MiB` quantized default embedding table (`~22 MiB` RAM) + optional `104 KB` pure-Rust AVX2+FMA Stage-2 reranker (`+5.5 MiB` shared INT8 vocab). |
-| **Neural Cross-Encoder (`EMBX0003`)** | Opt-in `--neural-cross` / `neural_cross=` (`16.3–23.2 MB` single-file INT8) | Zero-dependency AVX2+FMA pure-Rust BERT cross-encoder (`ember-neural-cross-l2.bin` fast tier or `ember-neural-cross-l6.bin` flagship): pushes LoCoMo to **`97.40%` Any / `89.65%` All (`827` Top-1)**, LongMemEval-S Hit@10 All to **`90.0%`**, and General English-130 to **`69/130` Hit@1 (`10` misses, `0.663` MRR)**. |
+| **Neural Cross-Encoder (`EMBX0003`)** | Opt-in `--neural-cross l2\|l6` / `neural_cross="l2"\|"l6"` (`16.3–23.2 MB` auto-downloaded & SHA-256 verified) | Zero-dependency AVX2+FMA pure-Rust BERT cross-encoder (`l2` fast tier at `53 ms`, `l6` flagship): pushes LoCoMo to **`97.27%` Any / `89.65%` All (`827` Top-1)**, LongMemEval-S Hit@10 All to **`90.0%`**, and General English-130 to **`69/130` Hit@1 (`10` misses, `0.663` MRR)**. |
+| **Repo ingestion & diagnostics** | `tephro ingest` / `mem.ingest_dir()` & `tephro doctor` / `mem.doctor()` | `.gitignore`-aware incremental code/doc folder ingestion with symbol headers, plus non-destructive vault, journal, `.tmp`, and `SHA256SUMS.txt` health checks. |
 | **Memory hygiene** | `tephro consolidate` / `mem.consolidate()` / `undo_consolidate()` | Non-destructive, reversible (`op_id` undo journal), watermark-incremental zero-LLM duplicate merging, temporal supersession, and conflict surfacing. |
 | **Conversation reader** | `ConversationReader`, `plan_question`, `reader_prompt` | Cross-chat speaker, date, and reply linking with calendar hints and query planning (formerly *Cortex*). |
 | **History & event index** | `Synapse`, `EvidenceSelector`, `DialogueTurn` | Structured subject/relation timeline tracking across changing facts (formerly *Synapse*). |

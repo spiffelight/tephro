@@ -27,7 +27,11 @@ test("TephroClient handles single-vault, tenant routing, afterTurn, and errors",
       } else if (req.url.endsWith("/consolidate")) {
         res.end(JSON.stringify({ op_id: "cons-1", dry_run: !!parsed?.dry_run, scanned: 5, duplicates: 1, superseded: 1, contradictions: 0, elapsed_ms: 1.2 }));
       } else if (req.url.endsWith("/undo_consolidate")) {
-        res.end(JSON.stringify({ op_id: parsed?.op_id, restored: 2 }));
+        res.end(JSON.stringify({ op_id: parsed?.op_id, restored_notes: 2 }));
+      } else if (req.url.endsWith("/ingest_dir")) {
+        res.end(JSON.stringify({ scanned: 3, ingested: 2, updated: 0, skipped_unchanged: 1, skipped_ignored: 0 }));
+      } else if (req.url.endsWith("/doctor")) {
+        res.end(JSON.stringify({ ok: true, live_notes: 2, warnings: [], errors: [] }));
       } else {
         res.statusCode = 400;
         res.end(JSON.stringify({ error: "bad op" }));
@@ -61,7 +65,12 @@ test("TephroClient handles single-vault, tenant routing, afterTurn, and errors",
     assert.equal(cons.op_id, "cons-1");
     assert.equal(cons.dry_run, true);
     const undone = await alice.undoConsolidate("cons-1");
-    assert.equal(undone.restored, 2);
+    assert.equal(undone.restored_notes, 2);
+
+    const ing = await alice.ingestDir("/repo", { extensions: ["rs", "md"] });
+    assert.equal(ing.ingested, 2);
+    const doc = await alice.doctor();
+    assert.equal(doc.ok, true);
 
     await assert.rejects(() => alice.call("nope"), TephroError);
   } finally {

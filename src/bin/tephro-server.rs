@@ -383,7 +383,8 @@ fn main() -> Result<()> {
         .or_else(|| std::env::var_os("TEPHRO_NEURAL_CROSS").map(PathBuf::from));
     let neural = neural_path
         .map(|np| {
-            let nc = tephro::neural_cross::NeuralCross::load(&np)?;
+            let resolved = tephro::api::resolve_neural_cross(&np)?;
+            let nc = tephro::neural_cross::NeuralCross::load(&resolved)?;
             eprintln!("tephro-server: neural-cross enabled ({}, alpha={}, top_n={})", nc.summary(), args.neural_cross_alpha, args.neural_cross_top_n);
             Ok::<_, anyhow::Error>((Arc::new(nc), args.neural_cross_alpha, args.neural_cross_top_n))
         })

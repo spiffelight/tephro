@@ -244,6 +244,16 @@ export class TephroClient {
     return this.call("undo_consolidate", { op_id: opId });
   }
 
+  /** Incrementally ingest a repository or folder (respecting `.gitignore`, extracting symbols). */
+  async ingestDir(path, opts = {}) {
+    return this.call("ingest_dir", { path, ...opts });
+  }
+
+  /** Run non-destructive vault, marks/journal, and model SHA-256 diagnostics. */
+  async doctor(opts = {}) {
+    return this.call("doctor", opts);
+  }
+
   async checkpoint() {
     return this.call("checkpoint");
   }
