@@ -575,6 +575,15 @@ impl Tephro {
             links_out: Vec::new(),
             links_in: Vec::new(),
         });
+        // Pre-warm compact MaxSim token cache at ingest time for short notes so hot recall() pays 0 µs!
+        if (self.cfg.maxsim_weight > 0.0 || self.cfg.speaker_weight > 0.0) && self.notes[idx as usize].note.body.len() <= 512 {
+            let nt = self.build_note_tokens(&self.notes[idx as usize].note);
+            let mut cache = self.note_toks.lock().unwrap();
+            if cache.len() <= idx as usize {
+                cache.resize_with(idx as usize + 1, || None);
+            }
+            cache[idx as usize] = Some(nt);
+        }
         idx
     }
 
@@ -1195,6 +1204,7 @@ impl Tephro {
         }
         prof.mark("merge/alias/recency");
         // Notes found only by BM25, aliases, spreading, or recency still need an exact cosine.
+        let scorer = semantic.then(|| self.vecs.prep_scorer(eff_qvec));
         for (idx, a) in agg.iter_mut() {
             if !semantic {
                 if a.bm_rank.is_none() { a.best_row = self.notes[*idx as usize].rows[0]; }
@@ -1202,11 +1212,7 @@ impl Tephro {
             }
             if a.cos.is_none() {
                 let rec = &self.notes[*idx as usize];
-                let (row, s) = rec
-                    .rows
-                    .iter()
-                    .map(|r| (*r, self.vecs.score_row(eff_qvec, *r as usize)))
-                    .fold((rec.rows[0], f32::NEG_INFINITY), |b, x| if x.1 > b.1 { x } else { b });
+                let (row, s) = scorer.as_ref().unwrap().best_of(&rec.rows);
                 a.cos = Some(s);
                 a.best_row = row;
             }
@@ -2812,15 +2818,15 @@ impl Tephro {
         let mut related: Vec<String> = Vec::new();
         let mut similar: Vec<Similar> = Vec::new();
         let probe = self.embedder.embed(&format!("{}\n\n{}", note.title, note.body));
-        let s = self.vecs.scan(&probe, 12, &self.dead);
+        let s = self.vecs.scan_near_dup(&probe, 20, &self.dead);
         let body_norm = text::normalize(note.body.trim());
-        for (row, cos) in s.top {
-            let i = self.row_note[row as usize];
+        for (row, cos) in &s.top {
+            let i = self.row_note[*row as usize];
             let rec = &self.notes[i as usize];
             if !rec.is_live_current() || to_close.contains(&i) || contradicted.contains(&i) {
                 continue;
             }
-            if n.slot.is_none() && rec.note.note_type == n.note_type && cos >= self.cfg.near_duplicate {
+            if n.slot.is_none() && rec.note.note_type == n.note_type && *cos >= self.cfg.near_duplicate {
                 if text::normalize(rec.note.body.trim()) == body_norm {
                     return Ok(Remembered {
                         id: rec.note.id.clone(),
@@ -2837,13 +2843,30 @@ impl Tephro {
         if !related.is_empty() && relation == Relation::New {
             relation = Relation::NeedsDecision;
         }
-        similar.extend(
-            self.similar_rows(&probe, 3 + to_close.len() + contradicted.len() + related.len())
-                .into_iter()
-                .filter(|(i, s)| !to_close.contains(i) && !contradicted.contains(i) && !related.contains(&s.id))
-                .map(|(_, s)| s)
-                .take(3),
-        );
+        // Reuse the single `scan_near_dup` result for `similar` notes (eliminates 2nd full scan per insert!).
+        {
+            let mut seen_sim: Vec<u32> = Vec::with_capacity(4);
+            for (row, cos) in &s.top {
+                if *cos < 0.30 {
+                    continue;
+                }
+                let i = self.row_note[*row as usize];
+                let rec = &self.notes[i as usize];
+                if !rec.is_live_current()
+                    || to_close.contains(&i)
+                    || contradicted.contains(&i)
+                    || related.contains(&rec.note.id)
+                    || seen_sim.contains(&i)
+                {
+                    continue;
+                }
+                seen_sim.push(i);
+                similar.push(Similar { id: rec.note.id.clone(), title: rec.note.title.clone(), score: *cos });
+                if similar.len() == 3 {
+                    break;
+                }
+            }
+        }
         note.note_type = n.note_type;
         note.source = n.source;
         note.confidence = n.confidence;
@@ -2931,7 +2954,7 @@ impl Tephro {
     }
 
     fn similar_rows(&self, probe: &[f32], k: usize) -> Vec<(u32, Similar)> {
-        let s = self.vecs.scan_centered(probe, 64, &self.dead);
+        let s = self.vecs.scan_centered_near_dup(probe, 24, &self.dead);
         let (mu, live) = self.vecs.mean();
         let centre = |v: &[f32]| -> (Vec<f32>, f32) {
             let c: Vec<f32> = v.iter().zip(&mu).map(|(a, m)| a - m).collect();

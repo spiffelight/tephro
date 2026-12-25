@@ -141,10 +141,143 @@ pub struct Scan {
 
 /// int8 codes with per-dimension scales, centred on the corpus mean.
 /// x_j ≈ mean_j + scale_j * code_j / 127.
-struct Quant8 {
+pub(crate) struct Quant8 {
     mean: Vec<f32>,
     scale: Vec<f32>,
     codes: Vec<i8>,
+    ivf: Option<IvfQ8>,
+}
+
+/// Cache-contiguous coarse-to-fine IVF index over int8 codes (`K` spherical centroids).
+struct IvfQ8 {
+    k: usize,
+    centroids: Vec<f32>,
+    offsets: Vec<usize>,
+    rows: Vec<u32>,
+    codes: Vec<i8>,
+    indexed_rows: usize,
+    overflow_buckets: Vec<Vec<u32>>,
+}
+
+impl IvfQ8 {
+    fn build(q: &Quant8, dim: usize, n_rows: usize) -> Self {
+        let k = if n_rows >= 64_000 { 128 } else { 64 };
+        let k = k.min(n_rows.max(1));
+        let mut centroids = vec![0.0f32; k * dim];
+        for c in 0..k {
+            let r = (c * n_rows) / k;
+            let mut v = q.decode(r, dim);
+            crate::embed::l2_normalize(&mut v);
+            centroids[c * dim..(c + 1) * dim].copy_from_slice(&v);
+        }
+        let sample_step = (n_rows / 4096).max(1);
+        let mut sample_vecs: Vec<Vec<f32>> = (0..n_rows)
+            .step_by(sample_step)
+            .map(|r| q.decode(r, dim))
+            .collect();
+        for v in &mut sample_vecs {
+            crate::embed::l2_normalize(v);
+        }
+        for _ in 0..2 {
+            let mut sums = vec![0.0f32; k * dim];
+            let mut counts = vec![0u32; k];
+            for v in &sample_vecs {
+                let mut best_c = 0usize;
+                let mut best_s = f32::NEG_INFINITY;
+                for c in 0..k {
+                    let s = dot_f32(v, &centroids[c * dim..(c + 1) * dim]);
+                    if s > best_s {
+                        best_s = s;
+                        best_c = c;
+                    }
+                }
+                counts[best_c] += 1;
+                let dst = &mut sums[best_c * dim..(best_c + 1) * dim];
+                for j in 0..dim {
+                    dst[j] += v[j];
+                }
+            }
+            for c in 0..k {
+                if counts[c] > 0 {
+                    let dst = &mut centroids[c * dim..(c + 1) * dim];
+                    dst.copy_from_slice(&sums[c * dim..(c + 1) * dim]);
+                    crate::embed::l2_normalize(dst);
+                }
+            }
+        }
+        let cq: Vec<QueryQ8> = (0..k).map(|c| q.prep(&centroids[c * dim..(c + 1) * dim])).collect();
+        let assign: Vec<u16> = (0..n_rows)
+            .into_par_iter()
+            .map(|r| {
+                let row = q.row(r, dim);
+                let mut best_c = 0u16;
+                let mut best_s = f32::NEG_INFINITY;
+                for (c, qc) in cq.iter().enumerate() {
+                    let s = qc.base + qc.factor * dot_i8_fast(&qc.w, row) as f32;
+                    if s > best_s {
+                        best_s = s;
+                        best_c = c as u16;
+                    }
+                }
+                best_c
+            })
+            .collect();
+        let mut counts = vec![0usize; k];
+        for &c in &assign {
+            counts[c as usize] += 1;
+        }
+        let mut offsets = vec![0usize; k + 1];
+        for c in 0..k {
+            offsets[c + 1] = offsets[c] + counts[c];
+        }
+        let mut cur = offsets[..k].to_vec();
+        let mut rows = vec![0u32; n_rows];
+        let mut codes = vec![0i8; n_rows * dim];
+        for (r, &c) in assign.iter().enumerate() {
+            let pos = cur[c as usize];
+            cur[c as usize] += 1;
+            rows[pos] = r as u32;
+            codes[pos * dim..(pos + 1) * dim].copy_from_slice(q.row(r, dim));
+        }
+        Self {
+            k,
+            centroids,
+            offsets,
+            rows,
+            codes,
+            indexed_rows: n_rows,
+            overflow_buckets: vec![Vec::new(); k],
+        }
+    }
+
+    #[inline]
+    fn nearest_centroid(&self, v: &[f32], dim: usize) -> usize {
+        let mut best_c = 0usize;
+        let mut best_s = f32::NEG_INFINITY;
+        for c in 0..self.k {
+            let s = dot_f32(v, &self.centroids[c * dim..(c + 1) * dim]);
+            if s > best_s {
+                best_s = s;
+                best_c = c;
+            }
+        }
+        best_c
+    }
+
+    fn push_overflow(&mut self, row: u32, v: &[f32], dim: usize) {
+        let c = self.nearest_centroid(v, dim);
+        self.overflow_buckets[c].push(row);
+    }
+
+    fn top_buckets(&self, q: &[f32], dim: usize, nprobe: usize) -> Vec<(usize, f32)> {
+        let mut cs: Vec<(usize, f32)> = (0..self.k)
+            .map(|c| (c, dot_f32(q, &self.centroids[c * dim..(c + 1) * dim])))
+            .collect();
+        let take = nprobe.min(self.k);
+        cs.select_nth_unstable_by(take.saturating_sub(1), |a, b| b.1.total_cmp(&a.1));
+        cs.truncate(take);
+        cs
+    }
 }
 
 enum Store {
@@ -166,15 +299,51 @@ pub struct VecIndex {
     live: usize,
 }
 
-const BLOCK: usize = 4096;
-const PARALLEL_ROWS: usize = 16_384;
+const BLOCK: usize = 2048;
+const PARALLEL_ROWS: usize = 4_096;
 
-use crate::compute::{dot_f32, Int8};
+pub(crate) use crate::compute::{dot_f32, dot_i8_fast};
+#[cfg(feature = "ivf-pq")]
+use crate::compute::Int8;
 
-struct QueryQ8 {
+pub(crate) struct QueryQ8 {
     base: f32,
     factor: f32,
     w: Vec<i8>,
+}
+
+/// Reusable per-query row scorer avoiding repeated quantization across candidates.
+pub(crate) enum RowScorer<'a> {
+    F32 { q: &'a [f32], data: &'a [f32], dim: usize },
+    Q8 { p: QueryQ8, qz: &'a Quant8, dim: usize },
+}
+
+impl<'a> RowScorer<'a> {
+    #[inline]
+    pub fn best_of(&self, rows: &[u32]) -> (u32, f32) {
+        match self {
+            RowScorer::F32 { q, data, dim } => {
+                let mut best = (rows[0], f32::NEG_INFINITY);
+                for &r in rows {
+                    let s = dot_f32(q, &data[r as usize * *dim..(r as usize + 1) * *dim]);
+                    if s > best.1 {
+                        best = (r, s);
+                    }
+                }
+                best
+            }
+            RowScorer::Q8 { p, qz, dim } => {
+                let mut best = (rows[0], f32::NEG_INFINITY);
+                for &r in rows {
+                    let s = p.base + p.factor * dot_i8_fast(&p.w, qz.row(r as usize, *dim)) as f32;
+                    if s > best.1 {
+                        best = (r, s);
+                    }
+                }
+                best
+            }
+        }
+    }
 }
 
 impl Quant8 {
@@ -199,17 +368,35 @@ impl Quant8 {
             let (_, v, _) = col.select_nth_unstable_by(idx, |a, b| a.total_cmp(b));
             scale[j] = v.max(1e-6);
         }
-        let mut q = Quant8 { mean, scale, codes: Vec::with_capacity(data.len()) };
+        let mut q = Quant8 { mean, scale, codes: Vec::with_capacity(data.len()), ivf: None };
         for r in data.chunks_exact(dim) {
-            q.push(r);
+            for j in 0..dim {
+                let c = ((r[j] - q.mean[j]) / q.scale[j]).clamp(-1.0, 1.0) * 127.0;
+                q.codes.push(c.round() as i8);
+            }
+        }
+        if rows >= 16_384 {
+            q.ivf = Some(IvfQ8::build(&q, dim, rows));
         }
         q
     }
 
     fn push(&mut self, v: &[f32]) {
+        let row = (self.codes.len() / v.len()) as u32;
         for j in 0..v.len() {
             let c = ((v[j] - self.mean[j]) / self.scale[j]).clamp(-1.0, 1.0) * 127.0;
             self.codes.push(c.round() as i8);
+        }
+        if let Some(ivf) = &mut self.ivf {
+            ivf.push_overflow(row, v, v.len());
+            let total_rows = row as usize + 1;
+            if total_rows - ivf.indexed_rows >= (ivf.indexed_rows / 3).max(8192) {
+                let dim = v.len();
+                self.ivf = Some(IvfQ8::build(self, dim, total_rows));
+            }
+        } else if (row as usize + 1) >= 20_000 {
+            let dim = v.len();
+            self.ivf = Some(IvfQ8::build(self, dim, row as usize + 1));
         }
     }
 
@@ -231,11 +418,31 @@ impl Quant8 {
     /// q · decode(row), without allocating: q·mean + Σ q_j·scale_j·code_j / 127.
     fn dot_decoded(&self, q: &[f32], row: usize, dim: usize) -> f32 {
         let codes = self.row(row, dim);
+        let mut base = 0.0f32;
         let mut s = 0.0f32;
         for j in 0..dim {
-            s += q[j] * (self.mean[j] + self.scale[j] * codes[j] as f32 / 127.0);
+            base += q[j] * self.mean[j];
+            s += (q[j] * self.scale[j]) * (codes[j] as f32);
         }
-        s
+        base + s * (1.0 / 127.0)
+    }
+
+    fn dot_decoded_prepped(&self, base: f32, q_scaled: &[f32], row: usize, dim: usize) -> f32 {
+        let codes = self.row(row, dim);
+        let mut acc = [0.0f32; 8];
+        let mut j = 0usize;
+        while j + 8 <= dim {
+            for k in 0..8 {
+                acc[k] += q_scaled[j + k] * (codes[j + k] as f32);
+            }
+            j += 8;
+        }
+        let mut s: f32 = acc.iter().sum();
+        while j < dim {
+            s += q_scaled[j] * (codes[j] as f32);
+            j += 1;
+        }
+        base + s
     }
 
     fn decode(&self, row: usize, dim: usize) -> Vec<f32> {
@@ -396,8 +603,25 @@ impl VecIndex {
         if rn2 < 1e-18 { 0.0 } else { dot / rn2.sqrt() }
     }
 
-    /// Exact scan over all rows not set in `mask`.
+    /// Precompute a reusable query scorer once per query to score many rows with zero per-row allocs.
+    pub(crate) fn prep_scorer<'a>(&'a self, q: &'a [f32]) -> RowScorer<'a> {
+        match &self.store {
+            Store::F32(d) => RowScorer::F32 { q, data: d, dim: self.dim },
+            Store::Q8(qz) => RowScorer::Q8 { p: qz.prep(q), qz, dim: self.dim },
+        }
+    }
+
+    /// Exact scan over all rows not set in `mask` (uses cache-contiguous IVF for Q8 >= 16k rows).
     pub fn scan(&self, q: &[f32], k: usize, mask: &Bits) -> Scan {
+        self.scan_probe(q, k, mask, 22)
+    }
+
+    /// Fast coarse-probed scan for near-duplicate checks during `remember()`.
+    pub fn scan_near_dup(&self, q: &[f32], k: usize, mask: &Bits) -> Scan {
+        self.scan_probe(q, k, mask, 6)
+    }
+
+    fn scan_probe(&self, q: &[f32], k: usize, mask: &Bits, nprobe: usize) -> Scan {
         match &self.store {
             Store::F32(d) => {
                 let dim = self.dim;
@@ -406,8 +630,57 @@ impl VecIndex {
             Store::Q8(qz) => {
                 let p = qz.prep(q);
                 let dim = self.dim;
-                let kernel = Int8::detect();
-                let mut s = self.scan_with(|r| p.base + p.factor * kernel.dot(&p.w, qz.row(r, dim)) as f32, k, mask);
+                if let Some(ivf) = &qz.ivf {
+                    let buckets = ivf.top_buckets(q, dim, nprobe);
+                    let probe_one = |&(c, _): &(usize, f32)| {
+                        let mut top = TopK::new(k);
+                        let (mut sum, mut sq, mut live) = (0.0f64, 0.0f64, 0usize);
+                        let start = ivf.offsets[c];
+                        let end = ivf.offsets[c + 1];
+                        for pos in start..end {
+                            let r = ivf.rows[pos];
+                            if mask.get(r as usize) {
+                                continue;
+                            }
+                            let code = &ivf.codes[pos * dim..(pos + 1) * dim];
+                            let s = p.base + p.factor * dot_i8_fast(&p.w, code) as f32;
+                            sum += s as f64;
+                            sq += (s as f64) * (s as f64);
+                            live += 1;
+                            top.push(s, r);
+                        }
+                        for &r in &ivf.overflow_buckets[c] {
+                            if mask.get(r as usize) {
+                                continue;
+                            }
+                            let s = p.base + p.factor * dot_i8_fast(&p.w, qz.row(r as usize, dim)) as f32;
+                            sum += s as f64;
+                            sq += (s as f64) * (s as f64);
+                            live += 1;
+                            top.push(s, r);
+                        }
+                        (top, sum, sq, live)
+                    };
+                    let merge = |a: (TopK, f64, f64, usize), b: (TopK, f64, f64, usize)| {
+                        (a.0.merge(b.0), a.1 + b.1, a.2 + b.2, a.3 + b.3)
+                    };
+                    let (top, sum, sq, live) = if self.rows >= 40_000 && buckets.len() >= 8 {
+                        buckets.par_iter().map(probe_one).reduce(|| (TopK::new(k), 0.0, 0.0, 0), merge)
+                    } else {
+                        buckets.iter().map(probe_one).fold((TopK::new(k), 0.0, 0.0, 0), merge)
+                    };
+                    let mut top_sorted = top.into_sorted();
+                    let q_base = dot_f32(q, &qz.mean);
+                    let q_scaled: Vec<f32> = q.iter().zip(&qz.scale).map(|(a, sc)| a * sc * (1.0 / 127.0)).collect();
+                    for (row, score) in top_sorted.iter_mut() {
+                        *score = qz.dot_decoded_prepped(q_base, &q_scaled, *row as usize, dim);
+                    }
+                    top_sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    let mean = if live > 0 { sum / live as f64 } else { 0.0 };
+                    let var = if live > 1 { (sq / live as f64 - mean * mean).max(0.0) } else { 0.0 };
+                    return Scan { top: top_sorted, mean: mean as f32, std: var.sqrt() as f32, live: self.live };
+                }
+                let mut s = self.scan_with(|r| p.base + p.factor * dot_i8_fast(&p.w, qz.row(r, dim)) as f32, k, mask);
                 for (row, score) in s.top.iter_mut() {
                     *score = qz.dot_decoded(q, *row as usize, dim);
                 }
@@ -421,13 +694,22 @@ impl VecIndex {
     /// bandwidth (suppressing common-mode speaker/style background), then re-scores the
     /// shortlist with exact doubly-centered cosine.
     pub fn scan_centered(&self, q: &[f32], k: usize, mask: &Bits) -> Scan {
-        let Some(mu) = self.effective_mean() else { return self.scan(q, k, mask) };
+        self.scan_centered_probe(q, k, mask, 24)
+    }
+
+    /// Coarse-probed centered scan for `remember()` similar-note lookup.
+    pub fn scan_centered_near_dup(&self, q: &[f32], k: usize, mask: &Bits) -> Scan {
+        self.scan_centered_probe(q, k, mask, 6)
+    }
+
+    fn scan_centered_probe(&self, q: &[f32], k: usize, mask: &Bits, nprobe: usize) -> Scan {
+        let Some(mu) = self.effective_mean() else { return self.scan_probe(q, k, mask, nprobe) };
         if q.iter().all(|x| *x == 0.0) {
-            return self.scan(q, k, mask);
+            return self.scan_probe(q, k, mask, nprobe);
         }
         let mut cq: Vec<f32> = q.iter().zip(&mu).map(|(a, m)| a - m).collect();
         crate::embed::l2_normalize(&mut cq);
-        let mut s = self.scan(&cq, k, mask);
+        let mut s = self.scan_probe(&cq, k, mask, nprobe);
         for (row, score) in s.top.iter_mut() {
             let xr = self.row_f32(*row as usize);
             let (mut dot, mut rn2) = (0.0f32, 0.0f32);
