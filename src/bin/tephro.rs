@@ -1250,37 +1250,37 @@ fn bench(cli: &Cli, sizes: &[usize], queries: usize) -> Result<()> {
             let q: Vec<&str> = words.choose_multiple(&mut rng, 6.min(words.len())).copied().collect();
             let q_str = q.join(" ");
             let t = Instant::now();
-            let ex = m.explain_recall(&q_str, &QueryOpts { k: if cross.is_some() { 10 } else { 8 }, ..Default::default() });
+            let ex = m.explain_recall(&q_str, &QueryOpts { k: if cross.is_some() { 20 } else { 8 }, ..Default::default() });
             let top_title = if let Some((cx, se)) = cross.as_ref() {
-                let cands = &ex.candidates[..ex.candidates.len().min(8)];
-                let p0 = cands.first().map_or(0.0, |c| c.p);
-                let p1 = cands.get(1).map_or(0.0, |c| c.p);
-                // Margin-gated cascade: skip Ember-Cross on slam-dunk Stage-1 hits (0 µs overhead),
-                // invoke AVX2 top-8 Ember-Cross on ambiguous / contextual / close-margin queries!
-                if cands.len() < 2 || (p0 >= 0.88 && (p0 - p1) >= 0.45) {
-                    cands.first().map(|c| c.title.clone())
+                let cands = &ex.candidates[..ex.candidates.len().min(20)];
+                if cands.is_empty() {
+                    None
                 } else {
+                    use rayon::prelude::*;
                     let qs = cx.prepare_query(&se.tokenize(&q_str));
                     let lps: Vec<f32> = cands.iter().map(|c| c.p.max(1e-6).ln()).collect();
                     let s_max = lps.iter().copied().fold(f32::NEG_INFINITY, f32::max);
                     let s_min = lps.iter().copied().fold(f32::INFINITY, f32::min);
                     let span = (s_max - s_min).max(1e-6);
-                    let mut best_score = f32::NEG_INFINITY;
-                    let mut best_title = None;
-                    for (c, lp) in cands.iter().zip(lps) {
-                        let body = c.title.strip_prefix("note ")
-                            .and_then(|s| s.parse::<usize>().ok())
-                            .and_then(|idx| texts.get(idx))
-                            .map(String::as_str)
-                            .unwrap_or(&c.title);
-                        let sc = cx.score_windowed_prepared(&qs, &se.tokenize(body), 2);
-                        let fused = (lp - s_min) / span + cli.ember_cross_alpha * sc;
-                        if fused > best_score {
-                            best_score = fused;
-                            best_title = Some(c.title.clone());
-                        }
-                    }
-                    best_title
+                    let alpha = cli.ember_cross_alpha;
+                    let scores: Vec<f32> = cands
+                        .par_iter()
+                        .zip(lps.par_iter())
+                        .map(|(c, &lp)| {
+                            let body = c.title.strip_prefix("note ")
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .and_then(|idx| texts.get(idx))
+                                .map(String::as_str)
+                                .unwrap_or(&c.title);
+                            let sc = cx.score_windowed_prepared(&qs, &se.tokenize(body), 2);
+                            (lp - s_min) / span + alpha * sc
+                        })
+                        .collect();
+                    scores
+                        .iter()
+                        .enumerate()
+                        .max_by(|a, b| a.1.total_cmp(b.1))
+                        .map(|(idx, _)| cands[idx].title.clone())
                 }
             } else {
                 ex.candidates.first().map(|c| c.title.clone())
