@@ -135,6 +135,47 @@ def build_in_memory(item):
     return mem, note2sid, ingest_ms, n_turns
 
 
+def prism_offline(data, output):
+    """Measure serialized memory and evidence assembly without a remote model."""
+    import statistics
+    from tephro import Prism
+
+    if len(data) != 500 or len({x["question_id"] for x in data}) != 500:
+        raise ValueError("Prism replay requires 500 distinct histories")
+    records = []
+    for item in data:
+        if len(item["haystack_dates"]) != len(item["haystack_sessions"]):
+            raise ValueError("missing session date")
+        start = time.perf_counter()
+        store = Prism()
+        evictions = store.extend(
+            (parse_lme_date(stamp)[:10], [(t["role"], t["content"]) for t in turns])
+            for stamp, turns in zip(item["haystack_dates"], item["haystack_sessions"])
+        )
+        payload = store.dump()
+        built = time.perf_counter()
+        if len(payload) > store.capacity:
+            raise RuntimeError("snapshot capacity exceeded")
+        restored = Prism.load(payload)
+        at = parse_lme_date(item["question_date"])[:10]
+        start_query = time.perf_counter()
+        block = restored.context(item["question"], as_of=at)
+        elapsed = time.perf_counter() - start_query
+        if len(block) > 6100:
+            raise RuntimeError("context limit exceeded")
+        records.append(dict(id=item["question_id"], size=len(payload), evictions=evictions,
+                            ingest_ms=(built-start)*1000, query_ms=elapsed*1000,
+                            characters=len(block), empty=not block))
+    summary = dict(histories=len(records), skipped=0, max_bytes=max(x["size"] for x in records),
+                   median_query_ms=statistics.median(x["query_ms"] for x in records),
+                   empty=sum(x["empty"] for x in records),
+                   evictions=sum(x["evictions"] for x in records))
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "prism-offline.json").write_text(
+        json.dumps(dict(summary=summary, records=records), indent=2), encoding="utf-8")
+    print(summary)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", type=Path, default=DEFAULT_DATA)
@@ -144,7 +185,12 @@ def main():
     ap.add_argument("--judge-model", default=None, help="defaults to --model")
     ap.add_argument("--limit", type=int, default=500)
     ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--prism-offline", action="store_true", help="500 histories, no API or answer calls")
     args = ap.parse_args()
+    if args.prism_offline:
+        if args.limit != 500:
+            ap.error("--prism-offline requires all 500 histories")
+        return prism_offline(json.loads(args.data.read_text(encoding="utf-8")), args.out)
 
     judge_model = args.judge_model or args.model
     key = L.load_key(None, ROOT / ".secrets" / "deepseek.key")

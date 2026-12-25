@@ -14,6 +14,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release --no-default-features
+      - run: cargo test --release --no-default-features --examples
+      - run: cargo test --release --manifest-path minimal/Cargo.toml --locked
+      - run: cargo test --release --no-default-features --features simd,ivf-pq --lib
       - run: cargo check --all-targets
   python:
     strategy:
@@ -35,7 +38,9 @@ jobs:
           source .venv/bin/activate || source .venv/Scripts/activate
           pip install maturin pytest
           cd python && maturin develop --release
-          cd .. && pytest python/tests -q
+          cd ..
+          TEPHRO_OFFLINE=1 python -m pytest python/tests -q -rs
+          python eval/benchmark.py report --archive
   js-sdk:
     runs-on: ubuntu-latest
     steps:

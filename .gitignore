@@ -35,3 +35,6 @@ showcase/onetake/
 showcase/frames/
 showcase/mockups/
 showcase/*.render.json
+
+# Private benchmark inputs, review records and answer checkpoints
+.benchmarks/

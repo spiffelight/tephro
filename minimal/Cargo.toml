@@ -1,0 +1,11 @@
+[package]
+name = "tephro-lexical"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.80"
+license = "Apache-2.0"
+publish = false
+
+# Local dependency path for hosts that only need the in-memory lexical API.
+[lib]
+path = "../src/search.rs"

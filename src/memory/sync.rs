@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
+use rayon::prelude::*;
 
 use super::learn::Session;
 use super::types::{CheckpointReport, Config, OpenReport, SyncReport};
@@ -92,17 +93,47 @@ impl Tephro {
             }
         }
         self.alias.build();
+        // The in-memory constructor has no persisted vectors to reconcile. Bound
+        // temporary embeddings without splitting alias discovery or changing row order.
+        if self.backend.path().is_none() && hashes.is_empty() && cached.is_empty() && notes.len() > 4096 {
+            let count = notes.len();
+            self.notes.reserve(count);
+            self.bulk_loading = true;
+            self.vecs.set_defer_ivf(true);
+            let mut iter = notes.into_iter();
+            loop {
+                let batch: Vec<_> = iter.by_ref().take(4096).collect();
+                if batch.is_empty() { break; }
+                let parts: Vec<_> = batch.par_iter().map(|n| self.passages_of(n)).collect();
+                let mut vectors = self.embed_passages(&batch, &parts).into_iter();
+                let mut secondary = self.rerank.as_ref().map(|(r, _)|
+                    r.embed_batch(&parts.iter().flatten().cloned().collect::<Vec<_>>()).into_iter());
+                for (note, passages) in batch.into_iter().zip(parts) {
+                    if let (Some((_, index)), Some(rows)) = (&mut self.rerank, &mut secondary) {
+                        for row in rows.by_ref().take(passages.len()) { index.push(&row); }
+                    }
+                    let rows = vectors.by_ref().take(passages.len()).collect();
+                    self.index_note_with(note, false, &passages, rows, None);
+                }
+            }
+            self.bulk_loading = false;
+            self.by_created.sort_unstable_by_key(|&(t, _)| t);
+            self.vecs.finalize_ivf();
+            if self.obsidian { self.resolve_all_obsidian_links(); }
+            return (0, count);
+        }
         let model = self.index_model();
         let pc = self.cfg.effective_index_passage_chars() as u32;
-        let parts: Vec<Vec<String>> = notes.iter().map(|n| self.passages_of(n)).collect();
+        let dim = self.embedder.dim();
+        let parts: Vec<Vec<String>> = notes.par_iter().map(|n| self.passages_of(n)).collect();
         let reuse: Vec<Option<IndexRecord>> = notes
-            .iter()
+            .par_iter()
             .zip(&parts)
             .enumerate()
             .map(|(k, (n, p))| {
                 let rel = self.rel_of(n)?;
                 let r = IndexRecord::decode(cached.get(&rel)?)?;
-                let dim_ok = r.passages.iter().all(|x| x.2.len() == self.embedder.dim());
+                let dim_ok = r.passages.iter().all(|x| x.2.len() == dim);
                 (r.hash == hashes.get(k).copied()? && r.model == model && r.passage_chars == pc && r.passages.len() == p.len() && dim_ok)
                     .then_some(r)
             })
@@ -115,6 +146,9 @@ impl Tephro {
             None => Vec::new().into_iter(),
         };
         let (mut reused, mut reindexed) = (0, 0);
+        self.notes.reserve(notes.len());
+        self.bulk_loading = true;
+        self.vecs.set_defer_ivf(true);
         for (k, ((n, p), rec)) in notes.into_iter().zip(parts).zip(reuse).enumerate() {
             if let Some((_, rv)) = &mut self.rerank {
                 for x in rvecs.by_ref().take(p.len()) {
@@ -140,6 +174,9 @@ impl Tephro {
             };
             self.notes[idx as usize].src_hash = hashes.get(k).copied().unwrap_or(0);
         }
+        self.bulk_loading = false;
+        self.by_created.sort_unstable_by_key(|&(t, _)| t);
+        self.vecs.finalize_ivf();
         if self.obsidian {
             self.resolve_all_obsidian_links();
         }
@@ -166,35 +203,36 @@ impl Tephro {
             return Ok(report);
         }
         let model = self.index_model();
+        let pc = self.cfg.effective_index_passage_chars() as u32;
+        let stem_bm25 = self.cfg.stem_bm25;
         let dirty: Vec<String> = self.dirty.drain().collect();
         let Some((vault, store)) = self.backend.open_parts() else { unreachable!() };
-        for rel in dirty {
-            let Some(&idx) = self.by_path.get(&vault.join(&rel)) else { continue };
-            let rec = &self.notes[idx as usize];
-            if !rec.is_live() || rec.src_hash == 0 {
-                continue;
-            }
-            let parts = self.passages_of(&rec.note);
-            if parts.len() != rec.rows.len() {
-                continue;
-            }
-            let passages = parts
-                .iter()
-                .zip(&rec.rows)
-                .map(|(p, row)| {
-                    let (tokens, counts) = crate::bm25::passage_term_counts(p, self.cfg.stem_bm25);
-                    (tokens, counts, self.vecs.row_f32(*row as usize))
-                })
-                .collect();
-            let ir = IndexRecord {
-                hash: rec.src_hash,
-                model: model.clone(),
-                passage_chars: self.cfg.effective_index_passage_chars() as u32,
-                passages,
-            };
-            store.index_put(&rel, &ir.encode())?;
-            report.index_written += 1;
-        }
+        let encoded: Vec<(String, Vec<u8>)> = dirty
+            .par_iter()
+            .filter_map(|rel| {
+                let &idx = self.by_path.get(&vault.join(rel))?;
+                let rec = &self.notes[idx as usize];
+                if !rec.is_live() || rec.src_hash == 0 {
+                    return None;
+                }
+                let parts = self.passages_of(&rec.note);
+                if parts.len() != rec.rows.len() {
+                    return None;
+                }
+                let passages = parts
+                    .iter()
+                    .zip(&rec.rows)
+                    .map(|(p, row)| {
+                        let (tokens, counts) = crate::bm25::passage_term_counts(p, stem_bm25);
+                        (tokens, counts, self.vecs.row_f32(*row as usize))
+                    })
+                    .collect();
+                let ir = IndexRecord { hash: rec.src_hash, model: model.clone(), passage_chars: pc, passages };
+                Some((rel.clone(), ir.encode()))
+            })
+            .collect();
+        report.index_written = encoded.len();
+        store.index_put_batch(&encoded)?;
         report.compacted.extend(store.checkpoint()?);
         report.ms = t.elapsed().as_secs_f64() * 1000.0;
         Ok(report)
@@ -428,8 +466,8 @@ impl Tephro {
         self.dead = Bits::default();
         self.type_rows = Default::default();
         self.tx_rows = Bits::default();
+        self.dialogue_turns.clear();
         self.chats.clear();
-        self.has_dialogue = false;
         self.slots.clear();
         self.by_created.clear();
         self.by_path.clear();
@@ -541,22 +579,38 @@ fn load_vault_snapshot(root: &Path, store: &Store) -> Result<(Vec<Note>, Vec<u64
     let mut snap = store.load_snapshot()?;
     let files = stat_walk(root)?;
     let mut report = OpenReport { files: files.len(), ..Default::default() };
-    let mut entries = Vec::with_capacity(files.len());
-    for (path, size, mtime) in &files {
+    let mut cached_slots: Vec<Option<SnapEntry>> = Vec::with_capacity(files.len());
+    let mut to_read: Vec<(usize, &PathBuf, String, u64, u64)> = Vec::new();
+    for (i, (path, size, mtime)) in files.iter().enumerate() {
         let rel = rel_path(root, path);
         match snap.remove(&rel) {
             Some(e) if e.size == *size && e.mtime_ns == *mtime => {
                 report.from_snapshot += 1;
-                entries.push(e);
+                cached_slots.push(Some(e));
             }
             _ => {
                 report.read += 1;
-                let e = SnapEntry { rel, size: *size, mtime_ns: *mtime, bytes: std::fs::read(path)? };
-                store.snapshot_put(&e)?;
-                entries.push(e);
+                cached_slots.push(None);
+                to_read.push((i, path, rel, *size, *mtime));
             }
         }
     }
+    if !to_read.is_empty() {
+        let freshly_read: Result<Vec<(usize, SnapEntry)>> = to_read
+            .into_par_iter()
+            .map(|(i, path, rel, size, mtime_ns)| {
+                let bytes = std::fs::read(path)?;
+                Ok((i, SnapEntry { rel, size, mtime_ns, bytes }))
+            })
+            .collect();
+        let freshly_read = freshly_read?;
+        let batch_refs: Vec<&SnapEntry> = freshly_read.iter().map(|(_, e)| e).collect();
+        store.snapshot_put_batch(&batch_refs)?;
+        for (i, e) in freshly_read {
+            cached_slots[i] = Some(e);
+        }
+    }
+    let entries: Vec<SnapEntry> = cached_slots.into_iter().map(Option::unwrap).collect();
     report.removed = snap.len();
     for rel in snap.keys() {
         store.snapshot_remove(rel)?;
@@ -564,13 +618,16 @@ fn load_vault_snapshot(root: &Path, store: &Store) -> Result<(Vec<Note>, Vec<u64
     if report.read > 0 || report.removed > 0 {
         store.flush()?;
     }
-    let mut notes = Vec::with_capacity(entries.len());
-    let mut hashes = Vec::with_capacity(entries.len());
-    for e in &entries {
-        let path = root.join(&e.rel);
-        notes.push(parse_note(&String::from_utf8_lossy(&e.bytes), Some(&path), &fallback_id(&e.rel)));
-        hashes.push(fnv1a(&e.bytes));
-    }
+    let parsed: Vec<(Note, u64)> = entries
+        .par_iter()
+        .map(|e| {
+            let path = root.join(&e.rel);
+            let note = parse_note(&String::from_utf8_lossy(&e.bytes), Some(&path), &fallback_id(&e.rel));
+            let h = fnv1a(&e.bytes);
+            (note, h)
+        })
+        .collect();
+    let (notes, hashes): (Vec<Note>, Vec<u64>) = parsed.into_iter().unzip();
     Ok((notes, hashes, report))
 }
 

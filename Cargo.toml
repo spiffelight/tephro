@@ -1,6 +1,6 @@
 [package]
 name = "tephro"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.80"
 description = "Fast, local long-term memory for AI assistants, agents, and apps"
@@ -35,12 +35,17 @@ ureq = { version = "3", optional = true }
 
 [features]
 default = ["transformer", "download"]
+# Experimental runtime dispatch. The standard build retains the original portable kernel.
+simd = []
+# Optional, lazy IVF with residual product quantization for INT8 vectors.
+ivf-pq = []
 # Download the default embedding model (potion-base-8M, ~30 MB) on first run when none is found.
 download = ["dep:ureq"]
 # Small transformer embedders (bge-small, MiniLM) on CPU, pure Rust via candle.
 transformer = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers"]
 
 [dev-dependencies]
+ignore = "0.4"
 tempfile = "3"
 
 [profile.release]

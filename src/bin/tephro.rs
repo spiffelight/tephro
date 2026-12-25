@@ -31,6 +31,12 @@ struct Cli {
     /// Optional second, stronger embedder (e.g. models/all-MiniLM-L6-v2) that re-scores the deep pool.
     #[arg(long, global = true)]
     rerank: Option<PathBuf>,
+    /// Optional 102 KB pure-Rust Ember-Cross contextual reranker weights (ember-cross.bin).
+    #[arg(long, global = true)]
+    ember_cross: Option<PathBuf>,
+    /// Fusion weight for Ember-Cross reranker logits.
+    #[arg(long, global = true, default_value_t = 0.25)]
+    ember_cross_alpha: f32,
     /// How many first-stage notes the reranker re-scores.
     #[arg(long, global = true, default_value_t = 300)]
     rerank_depth: usize,
@@ -408,7 +414,16 @@ fn base_cfg(cli: &Cli) -> Result<Config> {
 
 fn open_live_vault(cli: &Cli, vault: &Path) -> Result<Tephro> {
     std::fs::create_dir_all(vault)?;
-    Tephro::open(vault, api::embedder(&api::resolve_model_dir(cli.model.as_deref())), base_cfg(cli)?)
+    let model_dir = api::resolve_model_dir(cli.model.as_deref());
+    let mut m = Tephro::open(vault, api::embedder(&model_dir), base_cfg(cli)?)?;
+    let cross_path = cli
+        .ember_cross
+        .clone()
+        .or_else(|| std::env::var_os("TEPHRO_EMBER_CROSS").map(PathBuf::from));
+    if let Some(wp) = cross_path {
+        m.load_ember_cross(&wp, &model_dir, cli.ember_cross_alpha)?;
+    }
+    Ok(m)
 }
 
 fn distractors(notes: &[Note], n: usize) -> Vec<Note> {
@@ -1229,16 +1244,22 @@ fn bench(cli: &Cli, sizes: &[usize], queries: usize) -> Result<()> {
         let p = |v: &[f64], q: f64| v[((v.len() as f64 - 1.0) * q) as usize];
         println!("n={n:<7} remember p50={:>6.0} µs p95={:>6.0} µs   slot remember p50={:>6.0} µs p95={:>6.0} µs",
             p(&wr, 0.5), p(&wr, 0.95), p(&ws, 0.5), p(&ws, 0.95));
+        if let Some(wp) = cli.ember_cross.as_deref() {
+            let mdir = cli.model.as_deref().expect("--ember-cross requires --model");
+            m.load_ember_cross(wp, mdir, cli.ember_cross_alpha)?;
+        }
         let mut lat = Vec::with_capacity(queries);
         let mut hits = 0;
         for _ in 0..queries {
             let target = rng.gen_range(0..n);
             let words: Vec<&str> = texts[target].split(' ').collect();
             let q: Vec<&str> = words.choose_multiple(&mut rng, 6.min(words.len())).copied().collect();
+            let q_str = q.join(" ");
             let t = Instant::now();
-            let ex = m.explain_recall(&q.join(" "), &QueryOpts::default());
+            let ex = m.explain_recall(&q_str, &QueryOpts { k: if cli.ember_cross.is_some() { 20 } else { 8 }, ..Default::default() });
+            let top_title = ex.candidates.first().map(|c| c.title.clone());
             lat.push(t.elapsed().as_secs_f64() * 1e6);
-            if ex.candidates.first().is_some_and(|c| c.title == format!("note {target}")) {
+            if top_title.as_deref() == Some(format!("note {target}").as_str()) {
                 hits += 1;
             }
         }

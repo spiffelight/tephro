@@ -7,14 +7,17 @@ pub mod api;
 #[cfg(feature = "transformer")]
 pub mod bert;
 pub mod bm25;
+mod compute;
 pub mod decision;
 pub mod embed;
+pub mod ember_cross;
 pub mod import;
 pub mod index;
 pub mod memory;
 pub mod note;
 pub mod obsidian;
 pub mod reclog;
+pub mod search;
 pub mod store;
 pub mod text;
 pub mod timeparse;

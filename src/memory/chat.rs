@@ -14,12 +14,27 @@ pub(super) struct LogTurn {
     pub at: DateTime<Utc>,
 }
 
+/// Ephemeral provenance for the caller that ingested the turns. Offsets
+/// address the rendered note body, after relative-date annotation.
+#[derive(Serialize)]
+pub(crate) struct TurnSpan {
+    id: String,
+    role: Role,
+    at: DateTime<Utc>,
+    start: usize,
+    end: usize,
+}
+
 impl Tephro {
     /// Add one chat turn to the conversation's log. Turns are buffered (and persisted to
     /// `.tephro/log-buffer.json`, so a crash loses nothing) until about `passage_chars` of
     /// text has gathered; then they become one `episode` note with source `transcript`,
     /// dated by its turns, under `chat/`. Returns the note's id when one was written.
     pub fn log_turn(&mut self, conv: &str, role: Role, text: &str, at: Option<DateTime<Utc>>) -> Result<Option<String>> {
+        self.log_traced(conv, role, text, at, None)
+    }
+
+    pub(crate) fn log_traced(&mut self, conv: &str, role: Role, text: &str, at: Option<DateTime<Utc>>, spans: Option<&mut Vec<TurnSpan>>) -> Result<Option<String>> {
         let text = text.trim();
         if text.is_empty() {
             return Ok(None);
@@ -29,7 +44,7 @@ impl Tephro {
         let buf = self.log.entry(conv.to_string()).or_default();
         buf.push(LogTurn { role, text, at });
         let full = buf.iter().map(|t| t.text.len()).sum::<usize>() >= self.cfg.passage_chars;
-        let id = if full { self.flush_log(conv)? } else { None };
+        let id = if full { self.flush_log(conv, spans)? } else { None };
         self.save_log_buffer()?;
         Ok(id)
     }
@@ -64,23 +79,39 @@ impl Tephro {
 
     /// Write every buffered conversation log out as notes. Returns the new ids.
     pub fn flush_logs(&mut self) -> Result<Vec<String>> {
+        self.flush_traced(None)
+    }
+
+    pub(crate) fn flush_traced(&mut self, mut spans: Option<&mut Vec<TurnSpan>>) -> Result<Vec<String>> {
         let convs: Vec<String> = self.log.keys().cloned().collect();
         let mut ids = Vec::new();
         for c in convs {
-            ids.extend(self.flush_log(&c)?);
+            ids.extend(self.flush_log(&c, spans.as_deref_mut())?);
         }
         self.save_log_buffer()?;
         Ok(ids)
     }
 
-    fn flush_log(&mut self, conv: &str) -> Result<Option<String>> {
+    fn flush_log(&mut self, conv: &str, mut spans: Option<&mut Vec<TurnSpan>>) -> Result<Option<String>> {
         let Some(turns) = self.log.remove(conv) else { return Ok(None) };
         let (Some(first), Some(last)) = (turns.first(), turns.last()) else { return Ok(None) };
         let name = |r: Role| if r == Role::User { self.cfg.log_user_name.as_str() } else { self.cfg.log_assistant_name.as_str() };
         let opener = turns.iter().find(|t| t.role == Role::User).unwrap_or(first);
         let title = format!("Chat {}: {}", first.at.format("%Y-%m-%d %H:%M"), text::snippet(&opener.text, 70));
-        let body = turns.iter().map(|t| format!("{}: {}", name(t.role), t.text)).collect::<Vec<_>>().join("\n\n");
         let id = ulid::Ulid::new().to_string();
+        let mut body = String::new();
+        for t in &turns {
+            if !body.is_empty() {
+                body.push_str("\n\n");
+            }
+            let start = body.len();
+            body.push_str(name(t.role));
+            body.push_str(": ");
+            body.push_str(&t.text);
+            if let Some(out) = &mut spans {
+                out.push(TurnSpan { id: id.clone(), role: t.role, at: t.at, start, end: body.len() });
+            }
+        }
         let mut note = Note::new(id.clone(), title, body);
         note.note_type = NoteType::Episode;
         note.source = Source::Transcript;

@@ -6,6 +6,10 @@ use crate::note::{NoteType, Slot, Source, TimeSpan};
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// Optional bounded, versioned dialogue model. Only evaluated on request.
+    pub dialogue_ranker: Option<std::sync::Arc<DialogueRanker>>,
+    /// Optional defaults for the JSON recall, resolve and context operations.
+    pub request_defaults: Option<serde_json::Value>,
     /// Target chat-log chunk size in bytes (and default passage size when `index_passage_chars == 0`).
     pub passage_chars: usize,
     /// Fine-grained sub-passage size in bytes used for vector and BM25 indexing (`0` uses
@@ -32,6 +36,9 @@ pub struct Config {
     pub scan_k: usize,
     /// Notes scored by the decision.
     pub max_candidates: usize,
+    /// Optional preselection limit for static token reranking. Zero preserves
+    /// the original adaptive depth. Never trims below max_candidates.
+    pub maxsim_depth: usize,
     /// Notes written within this many hours join the pool without a text match...
     pub recent_hours: i64,
     /// ...at most this many, newest first.
@@ -69,6 +76,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             passage_chars: 800,
+            dialogue_ranker: None,
+            request_defaults: None,
             index_passage_chars: 0,
             stem_bm25: true,
             scaffolding_downweight: true,
@@ -78,6 +87,7 @@ impl Default for Config {
             int8_threshold: 20_000,
             scan_k: 96,
             max_candidates: 48,
+            maxsim_depth: 0,
             recent_hours: 12,
             recent_max: 8,
             max_research: 2,
@@ -110,6 +120,19 @@ impl Config {
     /// Apply optional JSON overrides (used by Python/CLI/benchmark callers).
     pub fn apply_json(&mut self, v: &serde_json::Value) -> anyhow::Result<()> {
         let Some(obj) = v.as_object() else { return Ok(()) };
+        if let Some(model) = obj.get("dialogue_ranker") {
+            let ranker: DialogueRanker = serde_json::from_value(model.clone())?;
+            ranker.validate()?;
+            self.dialogue_ranker = Some(std::sync::Arc::new(ranker));
+        }
+        if obj.contains_key("profile") || obj.contains_key("features") {
+            let mut defaults = self.request_defaults.clone().unwrap_or_else(|| serde_json::json!({}));
+            for key in ["profile", "features"] {
+                if let Some(value) = obj.get(key) { defaults[key] = value.clone(); }
+            }
+            crate::api::validate_profile(&defaults)?;
+            self.request_defaults = Some(defaults);
+        }
         if let Some(x) = obj.get("passage_chars").and_then(|x| x.as_u64()) {
             self.passage_chars = x as usize;
         }
@@ -141,6 +164,9 @@ impl Config {
         }
         if let Some(x) = obj.get("max_candidates").and_then(|x| x.as_u64()) {
             self.max_candidates = x as usize;
+        }
+        if let Some(x) = obj.get("maxsim_depth").and_then(|x| x.as_u64()) {
+            self.maxsim_depth = usize::try_from(x)?;
         }
         if let Some(x) = obj.get("recent_hours").and_then(|x| x.as_i64()) {
             self.recent_hours = x;
@@ -272,8 +298,78 @@ pub struct Filters {
     pub transcript: Option<bool>,
 }
 
+/// Version 1 nodes store feature, threshold, left, right and leaf contribution.
+/// Both children are zero on leaves. Forward edges bound evaluation time.
+#[derive(Debug, Deserialize)]
+pub struct DialogueRanker {
+    version: u8,
+    bias: f64,
+    #[serde(default)]
+    lower: Option<[f64; 4]>,
+    #[serde(default)]
+    minimum: Option<f64>,
+    trees: Vec<Vec<(usize, f64, usize, usize, f64)>>,
+}
+
+impl DialogueRanker {
+    fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(self.version == 1 && self.bias.abs() <= 100.0 && (1..=64).contains(&self.trees.len()), "invalid dialogue model");
+        anyhow::ensure!(self.lower.iter().flatten().chain(&self.minimum).all(|p| (0.0..=1.0).contains(p)), "invalid sufficiency bounds");
+        for tree in &self.trees {
+            anyhow::ensure!((1..=31).contains(&tree.len()), "invalid dialogue tree size");
+            for (i, &(f, t, l, r, value)) in tree.iter().enumerate() {
+                let edge = |child| child > i && child < tree.len();
+                anyhow::ensure!(f < 16 && t.is_finite() && value.abs() <= 100.0 &&
+                    ((l == 0 && r == 0) || (edge(l) && edge(r))), "invalid dialogue node");
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn enough(&self, peak: f64, sum: f64) -> anyhow::Result<bool> {
+        let lower = self.lower.as_ref().ok_or_else(|| anyhow::anyhow!("sufficiency calibration required"))?;
+        let bin = [0.15, 0.30, 0.50].partition_point(|p| *p * sum <= peak);
+        Ok(sum > 0.0 && lower[bin] >= self.minimum.unwrap_or(0.98))
+    }
+
+    pub(super) fn predict(&self, x: &[usize; 16]) -> f64 {
+        let mut logit = self.bias;
+        for tree in &self.trees {
+            let mut i = 0;
+            loop {
+                let (feature, threshold, left, right, value) = tree[i];
+                if left == 0 { logit += value; break; }
+                i = if x[feature] as f64 <= threshold { left } else { right };
+            }
+        }
+        1.0 / (1.0 + (-logit).exp())
+    }
+}
+
+/// Request-local retrieval controls. None preserves the vault's tuning.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Retrieval {
+    /// Rerank eligible dialogue turns using nearby replies.
+    pub dialogue: bool,
+    /// Select informative document terms before scoring candidate vectors.
+    pub documents: bool,
+    #[cfg(feature = "ivf-pq")]
+    pub ivf_pq: bool,
+    /// Rerank only the lexical shortlist when it contains an all-term match.
+    pub shortlist_vectors: bool,
+    pub term_coverage: bool,
+    pub semantic_search: Option<bool>,
+    pub keyword_search: Option<bool>,
+    pub reranking: Option<bool>,
+    pub typo_tolerance: Option<bool>,
+    pub temporal_reasoning: Option<bool>,
+    pub depth: Option<usize>,
+    pub candidates: Option<usize>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct QueryOpts {
+    pub retrieval: Retrieval,
     /// "Now" for relative time expressions; defaults to the clock.
     pub now: Option<DateTime<Utc>>,
     /// Hide notes created after this moment (evaluation on past turns).
