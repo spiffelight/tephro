@@ -92,8 +92,10 @@ impl RecordLog {
         }
         let me = Self { path: path.to_path_buf(), magic, file, end, live, dead, unsynced: false };
         // A key superseded inside the file but not scrubbed (crash between append and
-        // scrub) is found by the walk above: scrub it now.
-        me.scrub_shadowed(&bytes)?;
+        // scrub) is found by the walk above: scrub it now (skipped when dead == 0).
+        if me.dead > 0 {
+            me.scrub_shadowed(&bytes)?;
+        }
         Ok((me, payloads))
     }
 
@@ -151,6 +153,43 @@ impl RecordLog {
         if let Some((off, kl, pl)) = self.live.insert(key.to_string(), (at, key.len() as u32, payload.len() as u32)) {
             scrub_at(&mut self.file, off, kl, pl)?;
             self.dead += rec_len(kl, pl);
+        }
+        self.unsynced = true;
+        Ok(())
+    }
+
+    /// Write or replace many keys in a single contiguous write syscall, scrubbing any
+    /// superseded records in place afterwards.
+    pub fn put_batch<K: AsRef<str>, P: AsRef<[u8]>>(&mut self, items: &[(K, P)]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let total: usize = items
+            .iter()
+            .map(|(k, p)| rec_len(k.as_ref().len() as u32, p.as_ref().len() as u32) as usize)
+            .sum();
+        let mut buf = Vec::with_capacity(total);
+        let mut offsets = Vec::with_capacity(items.len());
+        let mut cur = self.end;
+        for (k, p) in items {
+            let kb = k.as_ref().as_bytes();
+            let pb = p.as_ref();
+            offsets.push((cur, kb.len() as u32, pb.len() as u32));
+            buf.push(RecordKind::Live as u8);
+            buf.extend_from_slice(&(kb.len() as u32).to_le_bytes());
+            buf.extend_from_slice(kb);
+            buf.extend_from_slice(&(pb.len() as u32).to_le_bytes());
+            buf.extend_from_slice(pb);
+            cur += rec_len(kb.len() as u32, pb.len() as u32);
+        }
+        self.file.seek(SeekFrom::Start(self.end))?;
+        self.file.write_all(&buf)?;
+        self.end = cur;
+        for ((k, _), (at, kl, pl)) in items.iter().zip(offsets) {
+            if let Some((off, okl, opl)) = self.live.insert(k.as_ref().to_string(), (at, kl, pl)) {
+                scrub_at(&mut self.file, off, okl, opl)?;
+                self.dead += rec_len(okl, opl);
+            }
         }
         self.unsynced = true;
         Ok(())

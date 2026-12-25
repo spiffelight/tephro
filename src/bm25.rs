@@ -813,7 +813,6 @@ impl Bm25 {
                     sc.exact_hit.resize(n, 0);
                 }
                 sc.touched.clear();
-                let doc_len = &self.doc_len;
 
                 for g in &groups {
                     sc.word_gen = sc.word_gen.wrapping_add(1);

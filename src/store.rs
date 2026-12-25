@@ -243,6 +243,24 @@ impl Store {
         with_log(&self.snap, |l| l.put(&e.rel, &payload))
     }
 
+    /// Insert or replace many files in one batched write syscall.
+    pub fn snapshot_put_batch(&self, entries: &[&SnapEntry]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let items: Vec<(&str, Vec<u8>)> = entries
+            .iter()
+            .map(|e| {
+                let mut payload = Vec::with_capacity(16 + e.bytes.len());
+                payload.extend_from_slice(&e.size.to_le_bytes());
+                payload.extend_from_slice(&e.mtime_ns.to_le_bytes());
+                payload.extend_from_slice(&e.bytes);
+                (e.rel.as_str(), payload)
+            })
+            .collect();
+        with_log(&self.snap, |l| l.put_batch(&items))
+    }
+
     /// Drop one file from the snapshot, scrubbing its bytes in place.
     pub fn snapshot_remove(&self, rel: &str) -> Result<bool> {
         with_log(&self.snap, |l| l.remove(rel))
@@ -257,6 +275,10 @@ impl Store {
 
     pub fn index_put(&self, rel: &str, payload: &[u8]) -> Result<()> {
         with_log(&self.index, |l| l.put(rel, payload))
+    }
+
+    pub fn index_put_batch(&self, entries: &[(String, Vec<u8>)]) -> Result<()> {
+        with_log(&self.index, |l| l.put_batch(entries))
     }
 
     pub fn index_remove(&self, rel: &str) -> Result<bool> {

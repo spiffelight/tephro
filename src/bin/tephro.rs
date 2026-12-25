@@ -414,7 +414,16 @@ fn base_cfg(cli: &Cli) -> Result<Config> {
 
 fn open_live_vault(cli: &Cli, vault: &Path) -> Result<Tephro> {
     std::fs::create_dir_all(vault)?;
-    Tephro::open(vault, api::embedder(&api::resolve_model_dir(cli.model.as_deref())), base_cfg(cli)?)
+    let model_dir = api::resolve_model_dir(cli.model.as_deref());
+    let mut m = Tephro::open(vault, api::embedder(&model_dir), base_cfg(cli)?)?;
+    let cross_path = cli
+        .ember_cross
+        .clone()
+        .or_else(|| std::env::var_os("TEPHRO_EMBER_CROSS").map(PathBuf::from));
+    if let Some(wp) = cross_path {
+        m.load_ember_cross(&wp, &model_dir, cli.ember_cross_alpha)?;
+    }
+    Ok(m)
 }
 
 fn distractors(notes: &[Note], n: usize) -> Vec<Note> {
@@ -1235,13 +1244,10 @@ fn bench(cli: &Cli, sizes: &[usize], queries: usize) -> Result<()> {
         let p = |v: &[f64], q: f64| v[((v.len() as f64 - 1.0) * q) as usize];
         println!("n={n:<7} remember p50={:>6.0} µs p95={:>6.0} µs   slot remember p50={:>6.0} µs p95={:>6.0} µs",
             p(&wr, 0.5), p(&wr, 0.95), p(&ws, 0.5), p(&ws, 0.95));
-        let cross = cli.ember_cross.as_deref().map(|wp| {
+        if let Some(wp) = cli.ember_cross.as_deref() {
             let mdir = cli.model.as_deref().expect("--ember-cross requires --model");
-            (
-                tephro::ember_cross::EmberCross::load(wp, mdir),
-                StaticEmbedder::load(mdir).unwrap(),
-            )
-        });
+            m.load_ember_cross(wp, mdir, cli.ember_cross_alpha)?;
+        }
         let mut lat = Vec::with_capacity(queries);
         let mut hits = 0;
         for _ in 0..queries {
@@ -1250,41 +1256,8 @@ fn bench(cli: &Cli, sizes: &[usize], queries: usize) -> Result<()> {
             let q: Vec<&str> = words.choose_multiple(&mut rng, 6.min(words.len())).copied().collect();
             let q_str = q.join(" ");
             let t = Instant::now();
-            let ex = m.explain_recall(&q_str, &QueryOpts { k: if cross.is_some() { 20 } else { 8 }, ..Default::default() });
-            let top_title = if let Some((cx, se)) = cross.as_ref() {
-                let cands = &ex.candidates[..ex.candidates.len().min(20)];
-                if cands.is_empty() {
-                    None
-                } else {
-                    use rayon::prelude::*;
-                    let qs = cx.prepare_query(&se.tokenize(&q_str));
-                    let lps: Vec<f32> = cands.iter().map(|c| c.p.max(1e-6).ln()).collect();
-                    let s_max = lps.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                    let s_min = lps.iter().copied().fold(f32::INFINITY, f32::min);
-                    let span = (s_max - s_min).max(1e-6);
-                    let alpha = cli.ember_cross_alpha;
-                    let scores: Vec<f32> = cands
-                        .par_iter()
-                        .zip(lps.par_iter())
-                        .map(|(c, &lp)| {
-                            let body = c.title.strip_prefix("note ")
-                                .and_then(|s| s.parse::<usize>().ok())
-                                .and_then(|idx| texts.get(idx))
-                                .map(String::as_str)
-                                .unwrap_or(&c.title);
-                            let sc = cx.score_windowed_prepared(&qs, &se.tokenize(body), 2);
-                            (lp - s_min) / span + alpha * sc
-                        })
-                        .collect();
-                    scores
-                        .iter()
-                        .enumerate()
-                        .max_by(|a, b| a.1.total_cmp(b.1))
-                        .map(|(idx, _)| cands[idx].title.clone())
-                }
-            } else {
-                ex.candidates.first().map(|c| c.title.clone())
-            };
+            let ex = m.explain_recall(&q_str, &QueryOpts { k: if cli.ember_cross.is_some() { 20 } else { 8 }, ..Default::default() });
+            let top_title = ex.candidates.first().map(|c| c.title.clone());
             lat.push(t.elapsed().as_secs_f64() * 1e6);
             if top_title.as_deref() == Some(format!("note {target}").as_str()) {
                 hits += 1;

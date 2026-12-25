@@ -20,6 +20,22 @@ fn shared_embedder(model: &PathBuf) -> Box<dyn Embedder> {
     Box::new(arc)
 }
 
+fn shared_ember_cross(weights: &PathBuf, model: &PathBuf) -> Result<Arc<tephro::ember_cross::EmberCross>, String> {
+    if !weights.exists() {
+        return Err(format!("ember-cross weights not found: {}", weights.display()));
+    }
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, PathBuf), Arc<tephro::ember_cross::EmberCross>>>> = OnceLock::new();
+    let wk = std::fs::canonicalize(weights).unwrap_or_else(|_| weights.clone());
+    let mk = std::fs::canonicalize(model).unwrap_or_else(|_| model.clone());
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap();
+    let arc = guard
+        .entry((wk, mk))
+        .or_insert_with(|| Arc::new(tephro::ember_cross::EmberCross::load(weights, model)))
+        .clone();
+    Ok(arc)
+}
+
 #[pyclass]
 struct Core {
     m: Mutex<Option<Tephro>>,
@@ -32,7 +48,7 @@ fn err(e: impl std::fmt::Display) -> PyErr {
 #[pymethods]
 impl Core {
     #[new]
-    #[pyo3(signature = (vault, model, user_name = "User", assistant_name = "Assistant", watch = true, obsidian = None, tephro_folder = "Tephro", config_json = None))]
+    #[pyo3(signature = (vault, model, user_name = "User", assistant_name = "Assistant", watch = true, obsidian = None, tephro_folder = "Tephro", config_json = None, ember_cross = None, ember_cross_alpha = 0.25))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -44,6 +60,8 @@ impl Core {
         obsidian: Option<bool>,
         tephro_folder: &str,
         config_json: Option<&str>,
+        ember_cross: Option<PathBuf>,
+        ember_cross_alpha: f32,
     ) -> PyResult<Self> {
         let user = user_name.to_string();
         let assistant = assistant_name.to_string();
@@ -63,17 +81,23 @@ impl Core {
                     cfg.apply_json(&val).map_err(|e| format!("{e:#}"))?;
                 }
                 let emb = shared_embedder(&model);
-                match vault {
+                let mut mem = match vault {
                     Some(v) if v.as_os_str() != ":memory:" => {
                         std::fs::create_dir_all(&v).map_err(|e| e.to_string())?;
                         let mut m = Tephro::open(&v, emb, cfg).map_err(|e| format!("{e:#}"))?;
                         if watch {
                             let _ = m.watch();
                         }
-                        Ok(m)
+                        m
                     }
-                    _ => Ok(Tephro::new(emb, cfg)),
+                    _ => Tephro::new(emb, cfg),
+                };
+                let cross_path = ember_cross.or_else(|| std::env::var_os("TEPHRO_EMBER_CROSS").map(PathBuf::from));
+                if let Some(wp) = cross_path {
+                    let cx = shared_ember_cross(&wp, &model)?;
+                    mem.set_ember_cross(cx, ember_cross_alpha);
                 }
+                Ok(mem)
             })
             .map_err(err)?;
         Ok(Core { m: Mutex::new(Some(m)) })

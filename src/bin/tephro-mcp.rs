@@ -16,21 +16,31 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mut vault = None;
     let mut model = None;
+    let mut ember_cross = std::env::var_os("TEPHRO_EMBER_CROSS").map(PathBuf::from);
+    let mut ember_cross_alpha = 0.25f32;
     let mut user_name = String::from("User");
     let mut assistant_name = String::from("Assistant");
     while let Some(a) = args.next() {
         match a.as_str() {
             "--model" => model = args.next().map(PathBuf::from),
+            "--ember-cross" => ember_cross = args.next().map(PathBuf::from),
+            "--ember-cross-alpha" => {
+                ember_cross_alpha = args.next().context("--ember-cross-alpha needs a value")?.parse()?;
+            }
             "--user-name" => user_name = args.next().context("--user-name needs a value")?,
             "--assistant-name" => assistant_name = args.next().context("--assistant-name needs a value")?,
             _ => vault = Some(PathBuf::from(a)),
         }
     }
-    let vault = vault.context("usage: tephro-mcp <vault-dir> [--model <dir>] [--user-name <name>] [--assistant-name <name>]")?;
+    let vault = vault.context("usage: tephro-mcp <vault-dir> [--model <dir>] [--ember-cross <weights.bin>] [--user-name <name>] [--assistant-name <name>]")?;
     std::fs::create_dir_all(&vault)?;
     let model = api::resolve_model_dir(model.as_deref());
     let cfg = Config { log_user_name: user_name, log_assistant_name: assistant_name, ..Config::default() };
     let mut m = Tephro::open(&vault, api::embedder(&model), cfg)?;
+    if let Some(wp) = ember_cross.as_deref() {
+        m.load_ember_cross(wp, &model, ember_cross_alpha)?;
+        eprintln!("tephro-mcp: ember-cross enabled ({}, alpha={ember_cross_alpha})", wp.display());
+    }
     eprintln!("tephro-mcp: {:?} {:?}", m.stats(), m.open_report());
     if let Err(e) = m.watch() {
         eprintln!("tephro-mcp: file watching unavailable ({e:#}); restart to see external edits");
