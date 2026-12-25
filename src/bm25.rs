@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use rayon::prelude::*;
+
 use crate::index::{Bits, TopK};
 use crate::text;
 
@@ -61,6 +63,7 @@ struct BlockSummary {
 
 /// Reusable generation-stamped sparse accumulator scratchpad: zero heap allocations and
 /// zero full-vault `memset`s per query.
+#[allow(dead_code)]
 #[derive(Default)]
 struct Scratch {
     // Term id -> (number of postings already packed, membership bitmap).
@@ -624,124 +627,398 @@ impl Bm25 {
             return Vec::new();
         }
         groups.sort_by(|a, b| b.upper.total_cmp(&a.upper));
-        let mut rem_upper: f32 = groups.iter().map(|g| g.upper).sum();
 
-        let mut guard = self.scratch.lock().unwrap();
-        let sc = &mut *guard;
-        sc.gen = sc.gen.wrapping_add(1);
-        if sc.gen == 0 {
-            sc.acc.fill((0, 0.0));
-            sc.doc_block_gen.fill(0);
-            sc.gen = 1;
-        }
-        let gen = sc.gen;
-        if sc.acc.len() < n {
-            sc.acc.resize(n, (0, 0.0));
-        }
-        if sc.exact_hit.len() < n {
-            sc.exact_hit.resize(n, 0);
-        }
-        let doc_blocks = n.div_ceil(BM_BLOCK);
-        if sc.doc_block_gen.len() < doc_blocks {
-            sc.doc_block_gen.resize(doc_blocks, 0);
-        }
-        sc.touched.clear();
+        // Adaptive exact BM25 dispatch (Turbo v5.1):
+        // - Zipfian / selective queries (min_df < n / 12 and n >= 1024): exact Block-Max WAND.
+        // - Small vaults or ultra-dense uniform postings: lock-free branchless Flat TAAT / L2 parallel TAAT.
+        let min_df = groups
+            .iter()
+            .filter_map(|g| {
+                let e = g.exact.map(|(t, _, _)| self.postings[t].len());
+                let s = g.stem.map(|(t, _, _)| self.postings[t].len());
+                match (e, s) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (Some(a), None) | (None, Some(a)) => Some(a),
+                    (None, None) => None,
+                }
+            })
+            .min()
+            .unwrap_or(0);
 
-        let mut lb_heap = TopK::new(k);
+        if n < 1024 || min_df >= n / 12 {
+            let c_dl = K1 * (1.0 - B);
+            let b_avg = K1 * B / avg;
+            let k1p1 = K1 + 1.0;
 
-        for g in &groups {
-            rem_upper = (rem_upper - g.upper).max(0.0);
-            sc.word_gen = sc.word_gen.wrapping_add(1);
-            if sc.word_gen == 0 {
-                sc.exact_hit.fill(0);
-                sc.word_gen = 1;
+            if n >= 32_768 {
+                let n_chunks = 8usize;
+                let chunk_sz = n.div_ceil(n_chunks);
+                let doc_len = &self.doc_len;
+                let postings = &self.postings;
+                let merged = (0..n_chunks)
+                    .into_par_iter()
+                    .map(|ci| {
+                        let lo = (ci * chunk_sz) as u32;
+                        let hi = ((ci + 1) * chunk_sz).min(n) as u32;
+                        let len = (hi - lo) as usize;
+                        if len == 0 {
+                            return TopK::new(k);
+                        }
+                        let mut acc = vec![0.0f32; len];
+                        let mut exact_hit = vec![0u16; len];
+                        let mut wgen = 0u16;
+                        for g in &groups {
+                            wgen = wgen.wrapping_add(1);
+                            let has_stem = g.stem.is_some();
+                            if let Some((t, idf, _)) = g.exact {
+                                let plist = &postings[t];
+                                let start = plist.partition_point(|&(r, _)| r < lo);
+                                let end = plist[start..].partition_point(|&(r, _)| r < hi) + start;
+                                let scale = idf * k1p1;
+                                for &(row, tf) in &plist[start..end] {
+                                    let r = row as usize;
+                                    if mask.get(r) {
+                                        continue;
+                                    }
+                                    let off = (row - lo) as usize;
+                                    if has_stem {
+                                        exact_hit[off] = wgen;
+                                    }
+                                    let tff = tf as f32;
+                                    acc[off] += scale * tff / (tff + c_dl + b_avg * (doc_len[r] as f32));
+                                }
+                            }
+                            if let Some((t, idf, _)) = g.stem {
+                                let plist = &postings[t];
+                                let start = plist.partition_point(|&(r, _)| r < lo);
+                                let end = plist[start..].partition_point(|&(r, _)| r < hi) + start;
+                                let scale = idf * k1p1;
+                                for &(row, tf) in &plist[start..end] {
+                                    let r = row as usize;
+                                    let off = (row - lo) as usize;
+                                    if mask.get(r) || exact_hit[off] == wgen {
+                                        continue;
+                                    }
+                                    let tff = tf as f32;
+                                    acc[off] += scale * tff / (tff + c_dl + b_avg * (doc_len[r] as f32));
+                                }
+                            }
+                        }
+                        let mut top = TopK::new(k);
+                        for (off, &sc) in acc.iter().enumerate() {
+                            if sc > 0.0 {
+                                top.push(sc, lo + off as u32);
+                            }
+                        }
+                        top
+                    })
+                    .reduce(|| TopK::new(k), TopK::merge);
+                return merged.into_sorted();
             }
-            let wgen = sc.word_gen;
-            let thresh = lb_heap.threshold();
 
-            if let Some((t, idf, _)) = g.exact {
-                let plist = &self.postings[t];
-                let bsums = &self.blocks[t];
-                for (bi, chunk) in plist.chunks(BM_BLOCK).enumerate() {
-                    if thresh > 0.0 {
-                        let bs = bsums[bi];
-                        let block_upper = idf * bm25_tf_norm(bs.max_tf as f32, bs.min_dl as f32, avg);
-                        if block_upper + rem_upper <= thresh {
-                            let first_db = chunk[0].0 as usize / BM_BLOCK;
-                            let last_db = chunk[chunk.len() - 1].0 as usize / BM_BLOCK;
-                            if sc.doc_block_gen[first_db..=last_db].iter().all(|&bg| bg != gen) {
+            thread_local! {
+                static TLS_BM25: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch::default());
+            }
+            return TLS_BM25.with(|cell| {
+                let mut sc = cell.borrow_mut();
+                sc.gen = sc.gen.wrapping_add(1);
+                if sc.gen == 0 {
+                    sc.acc.fill((0, 0.0));
+                    sc.gen = 1;
+                }
+                let gen = sc.gen;
+                if sc.acc.len() < n {
+                    sc.acc.resize(n, (0, 0.0));
+                }
+                if sc.exact_hit.len() < n {
+                    sc.exact_hit.resize(n, 0);
+                }
+                sc.touched.clear();
+                let doc_len = &self.doc_len;
+
+                for g in &groups {
+                    sc.word_gen = sc.word_gen.wrapping_add(1);
+                    if sc.word_gen == 0 {
+                        sc.exact_hit.fill(0);
+                        sc.word_gen = 1;
+                    }
+                    let wgen = sc.word_gen;
+                    let has_stem = g.stem.is_some();
+
+                    if let Some((t, idf, _)) = g.exact {
+                        let scale = idf * k1p1;
+                        for &(row, tf) in &self.postings[t] {
+                            let r = row as usize;
+                            if mask.get(r) {
                                 continue;
+                            }
+                            if has_stem {
+                                sc.exact_hit[r] = wgen;
+                            }
+                            let tff = tf as f32;
+                            let add = scale * tff / (tff + c_dl + b_avg * (doc_len[r] as f32));
+                            let entry = &mut sc.acc[r];
+                            if entry.0 == gen {
+                                entry.1 += add;
+                            } else {
+                                entry.0 = gen;
+                                entry.1 = add;
+                                sc.touched.push(row);
                             }
                         }
                     }
-                    for &(row, tf) in chunk {
-                        let r = row as usize;
-                        if mask.get(r) {
-                            continue;
-                        }
-                        sc.exact_hit[r] = wgen;
-                        let add = idf * bm25_tf_norm(tf as f32, self.doc_len[r] as f32, avg);
-                        let entry = &mut sc.acc[r];
-                        let new_score = if entry.0 == gen {
-                            entry.1 + add
-                        } else {
-                            entry.0 = gen;
-                            sc.doc_block_gen[r / BM_BLOCK] = gen;
-                            sc.touched.push(row);
-                            add
-                        };
-                        entry.1 = new_score;
-                        if new_score > lb_heap.threshold() {
-                            lb_heap.push(new_score, row);
-                        }
-                    }
-                }
-            }
-
-            if let Some((t, idf, _)) = g.stem {
-                let plist = &self.postings[t];
-                let bsums = &self.blocks[t];
-                let thresh = lb_heap.threshold();
-                for (bi, chunk) in plist.chunks(BM_BLOCK).enumerate() {
-                    if thresh > 0.0 {
-                        let bs = bsums[bi];
-                        let block_upper = idf * bm25_tf_norm(bs.max_tf as f32, bs.min_dl as f32, avg);
-                        if block_upper + rem_upper <= thresh {
-                            let first_db = chunk[0].0 as usize / BM_BLOCK;
-                            let last_db = chunk[chunk.len() - 1].0 as usize / BM_BLOCK;
-                            if sc.doc_block_gen[first_db..=last_db].iter().all(|&bg| bg != gen) {
+                    if let Some((t, idf, _)) = g.stem {
+                        let scale = idf * k1p1;
+                        for &(row, tf) in &self.postings[t] {
+                            let r = row as usize;
+                            if mask.get(r) || sc.exact_hit[r] == wgen {
                                 continue;
+                            }
+                            let tff = tf as f32;
+                            let add = scale * tff / (tff + c_dl + b_avg * (doc_len[r] as f32));
+                            let entry = &mut sc.acc[r];
+                            if entry.0 == gen {
+                                entry.1 += add;
+                            } else {
+                                entry.0 = gen;
+                                entry.1 = add;
+                                sc.touched.push(row);
                             }
                         }
                     }
-                    for &(row, tf) in chunk {
-                        let r = row as usize;
-                        if mask.get(r) || sc.exact_hit[r] == wgen {
-                            continue; // already scored via exact surface match
-                        }
-                        let add = idf * bm25_tf_norm(tf as f32, self.doc_len[r] as f32, avg);
-                        let entry = &mut sc.acc[r];
-                        let new_score = if entry.0 == gen {
-                            entry.1 + add
-                        } else {
-                            entry.0 = gen;
-                            sc.doc_block_gen[r / BM_BLOCK] = gen;
-                            sc.touched.push(row);
-                            add
-                        };
-                        entry.1 = new_score;
-                        if new_score > lb_heap.threshold() {
-                            lb_heap.push(new_score, row);
+                }
+                let mut top = TopK::new(k);
+                if sc.touched.len() * 2 > n {
+                    for (r, &(g_stamp, score)) in sc.acc[..n].iter().enumerate() {
+                        if g_stamp == gen {
+                            top.push(score, r as u32);
                         }
                     }
+                } else {
+                    for &row in &sc.touched {
+                        top.push(sc.acc[row as usize].1, row);
+                    }
                 }
+                top.into_sorted()
+            });
+        }
+
+        #[inline]
+        fn gallop_advance(plist: &[(u32, u16)], mut pos: usize, target: u32) -> usize {
+            let len = plist.len();
+            if pos >= len || plist[pos].0 >= target {
+                return pos;
+            }
+            let mut step = 1usize;
+            while pos + step < len && plist[pos + step].0 < target {
+                pos += step;
+                step <<= 1;
+            }
+            let hi = (pos + step + 1).min(len);
+            let sub = &plist[pos..hi];
+            pos + sub.partition_point(|&(r, _)| r < target)
+        }
+
+        struct SubCursor<'a> {
+            plist: &'a [(u32, u16)],
+            blocks: &'a [BlockSummary],
+            idf: f32,
+            pos: usize,
+        }
+        impl<'a> SubCursor<'a> {
+            #[inline]
+            fn doc(&self) -> u32 {
+                self.plist.get(self.pos).map_or(u32::MAX, |&(r, _)| r)
+            }
+            #[inline]
+            fn advance_to(&mut self, target: u32) {
+                self.pos = gallop_advance(self.plist, self.pos, target);
+            }
+            #[inline]
+            fn block_info(&self, target: u32, avg: f32) -> (f32, u32) {
+                if self.pos >= self.plist.len() {
+                    return (0.0, u32::MAX);
+                }
+                let p = gallop_advance(self.plist, self.pos, target);
+                if p >= self.plist.len() {
+                    return (0.0, u32::MAX);
+                }
+                let bi = p / BM_BLOCK;
+                let end_idx = ((bi + 1) * BM_BLOCK).min(self.plist.len()) - 1;
+                let end_doc = self.plist[end_idx].0;
+                if self.plist[bi * BM_BLOCK].0 > target {
+                    return (0.0, self.plist[p].0.saturating_sub(1));
+                }
+                let bs = self.blocks[bi];
+                let ub = self.idf * bm25_tf_norm(bs.max_tf as f32, bs.min_dl as f32, avg);
+                (ub, end_doc)
             }
         }
+
+        struct GroupCursor<'a> {
+            exact: Option<SubCursor<'a>>,
+            stem: Option<SubCursor<'a>>,
+            upper: f32,
+            cur_doc: u32,
+        }
+        impl<'a> GroupCursor<'a> {
+            #[inline]
+            fn refresh(&mut self) {
+                let ed = self.exact.as_ref().map_or(u32::MAX, SubCursor::doc);
+                let sd = self.stem.as_ref().map_or(u32::MAX, SubCursor::doc);
+                self.cur_doc = ed.min(sd);
+            }
+            #[inline]
+            fn advance_to(&mut self, target: u32) {
+                if let Some(e) = &mut self.exact {
+                    e.advance_to(target);
+                }
+                if let Some(s) = &mut self.stem {
+                    s.advance_to(target);
+                }
+                self.refresh();
+            }
+            #[inline]
+            fn block_info(&self, target: u32, avg: f32) -> (f32, u32) {
+                let (eu, eend) = self
+                    .exact
+                    .as_ref()
+                    .map_or((0.0, u32::MAX), |e| e.block_info(target, avg));
+                let (su, send) = self
+                    .stem
+                    .as_ref()
+                    .map_or((0.0, u32::MAX), |s| s.block_info(target, avg));
+                (eu.max(su), eend.min(send))
+            }
+            #[inline]
+            fn score_and_advance(&mut self, doc: u32, dl: f32, avg: f32) -> f32 {
+                let mut sc = 0.0f32;
+                let mut hit_exact = false;
+                if let Some(e) = &mut self.exact {
+                    if e.doc() == doc {
+                        let tf = e.plist[e.pos].1 as f32;
+                        sc = e.idf * bm25_tf_norm(tf, dl, avg);
+                        e.pos += 1;
+                        hit_exact = true;
+                    }
+                }
+                if let Some(s) = &mut self.stem {
+                    if s.doc() == doc {
+                        if !hit_exact {
+                            let tf = s.plist[s.pos].1 as f32;
+                            sc = s.idf * bm25_tf_norm(tf, dl, avg);
+                        }
+                        s.pos += 1;
+                    }
+                }
+                self.refresh();
+                sc
+            }
+        }
+
+        let mut cursors: Vec<GroupCursor<'_>> = groups
+            .into_iter()
+            .map(|g| {
+                let mut gc = GroupCursor {
+                    exact: g.exact.map(|(t, idf, _)| SubCursor {
+                        plist: &self.postings[t],
+                        blocks: &self.blocks[t],
+                        idf,
+                        pos: 0,
+                    }),
+                    stem: g.stem.map(|(t, idf, _)| SubCursor {
+                        plist: &self.postings[t],
+                        blocks: &self.blocks[t],
+                        idf,
+                        pos: 0,
+                    }),
+                    upper: g.upper,
+                    cur_doc: u32::MAX,
+                };
+                gc.refresh();
+                gc
+            })
+            .filter(|c| c.cur_doc != u32::MAX)
+            .collect();
 
         let mut top = TopK::new(k);
-        for &row in &sc.touched {
-            top.push(sc.acc[row as usize].1, row);
+        let m = cursors.len();
+        if m == 0 {
+            return Vec::new();
         }
+
+        loop {
+            for i in 1..m {
+                let mut j = i;
+                while j > 0 && cursors[j].cur_doc < cursors[j - 1].cur_doc {
+                    cursors.swap(j, j - 1);
+                    j -= 1;
+                }
+            }
+            let thresh = top.threshold();
+            let eps_thresh = if thresh > 0.0 { (thresh - 1e-4).max(0.0) } else { 0.0 };
+            let mut ub = 0.0f32;
+            let mut pivot = m;
+            for (i, c) in cursors.iter().enumerate() {
+                if c.cur_doc == u32::MAX {
+                    break;
+                }
+                ub += c.upper;
+                if ub > eps_thresh {
+                    pivot = i;
+                    break;
+                }
+            }
+            if pivot == m {
+                break;
+            }
+            let pivot_doc = cursors[pivot].cur_doc;
+            if pivot_doc == u32::MAX {
+                break;
+            }
+            while pivot + 1 < m && cursors[pivot + 1].cur_doc == pivot_doc {
+                pivot += 1;
+            }
+
+            if eps_thresh > 0.0 {
+                let mut block_ub = 0.0f32;
+                let mut min_end = u32::MAX;
+                for c in &cursors[..=pivot] {
+                    let (bu, bend) = c.block_info(pivot_doc, avg);
+                    block_ub += bu;
+                    min_end = min_end.min(bend);
+                }
+                if block_ub <= eps_thresh {
+                    let next_after = if pivot + 1 < m { cursors[pivot + 1].cur_doc } else { u32::MAX };
+                    let jump = min_end.saturating_add(1).min(next_after).max(pivot_doc.saturating_add(1));
+                    cursors[0].advance_to(jump);
+                    continue;
+                }
+            }
+
+            if cursors[0].cur_doc == pivot_doc {
+                if mask.get(pivot_doc as usize) {
+                    let next = pivot_doc.saturating_add(1);
+                    for c in &mut cursors[..=pivot] {
+                        if c.cur_doc == pivot_doc {
+                            c.advance_to(next);
+                        }
+                    }
+                } else {
+                    let dl = self.doc_len[pivot_doc as usize] as f32;
+                    let mut score = 0.0f64;
+                    for c in &mut cursors[..=pivot] {
+                        if c.cur_doc == pivot_doc {
+                            score += c.score_and_advance(pivot_doc, dl, avg) as f64;
+                        }
+                    }
+                    top.push(score as f32, pivot_doc);
+                }
+            } else {
+                cursors[0].advance_to(pivot_doc);
+            }
+        }
+
         top.into_sorted()
     }
 }

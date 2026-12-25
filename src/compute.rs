@@ -1,5 +1,51 @@
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn dot_f32_avx2(a: &[f32], b: &[f32]) -> f32 {
+    use std::arch::x86_64::*;
+    let len = a.len().min(b.len());
+    let mut acc0 = _mm256_setzero_ps();
+    let mut acc1 = _mm256_setzero_ps();
+    let mut acc2 = _mm256_setzero_ps();
+    let mut acc3 = _mm256_setzero_ps();
+    let mut i = 0usize;
+    let ap = a.as_ptr();
+    let bp = b.as_ptr();
+    while i + 32 <= len {
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(ap.add(i)), _mm256_loadu_ps(bp.add(i)), acc0);
+        acc1 = _mm256_fmadd_ps(_mm256_loadu_ps(ap.add(i + 8)), _mm256_loadu_ps(bp.add(i + 8)), acc1);
+        acc2 = _mm256_fmadd_ps(_mm256_loadu_ps(ap.add(i + 16)), _mm256_loadu_ps(bp.add(i + 16)), acc2);
+        acc3 = _mm256_fmadd_ps(_mm256_loadu_ps(ap.add(i + 24)), _mm256_loadu_ps(bp.add(i + 24)), acc3);
+        i += 32;
+    }
+    let s01 = _mm256_add_ps(acc0, acc1);
+    let s23 = _mm256_add_ps(acc2, acc3);
+    let mut s = _mm256_add_ps(s01, s23);
+    while i + 8 <= len {
+        s = _mm256_fmadd_ps(_mm256_loadu_ps(ap.add(i)), _mm256_loadu_ps(bp.add(i)), s);
+        i += 8;
+    }
+    let hi = _mm256_extractf128_ps(s, 1);
+    let lo = _mm256_castps256_ps128(s);
+    let v128 = _mm_add_ps(lo, hi);
+    let shuf = _mm_movehdup_ps(v128);
+    let sums = _mm_add_ps(v128, shuf);
+    let shuf2 = _mm_movehl_ps(shuf, sums);
+    let mut total = _mm_cvtss_f32(_mm_add_ss(sums, shuf2));
+    while i < len {
+        total += *ap.add(i) * *bp.add(i);
+        i += 1;
+    }
+    total
+}
+
 #[inline]
 pub(crate) fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            return unsafe { dot_f32_avx2(a, b) };
+        }
+    }
     // Eight independent accumulators so LLVM can vectorize without reassociating floats.
     let mut acc = [0.0f32; 8];
     let ca = a.chunks_exact(8);
@@ -37,17 +83,18 @@ fn portable(a: &[i8], b: &[i8]) -> i32 {
 
 // Each signed product is at most 128² in absolute value. Bound the partial
 // sums too, including a row made entirely of -128.
+#[allow(dead_code)]
 const MAX_I32_DIM: usize = i32::MAX as usize / (128 * 128);
 
 #[derive(Clone, Copy)]
 pub(crate) struct Int8 {
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     avx2: bool,
 }
 
 impl Int8 {
     pub(crate) fn name(self) -> &'static str {
-        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         if self.avx2 {
             return "avx2";
         }
@@ -57,11 +104,12 @@ impl Int8 {
     #[inline]
     pub(crate) fn detect() -> Self {
         Self {
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            #[cfg(target_arch = "x86_64")]
             avx2: std::is_x86_feature_detected!("avx2"),
         }
     }
 
+    #[allow(dead_code)]
     #[inline]
     pub(crate) fn dot(self, a: &[i8], b: &[i8]) -> i64 {
         assert_eq!(a.len(), b.len());
@@ -72,7 +120,7 @@ impl Int8 {
                 .map(|(x, y)| i64::from(portable(x, y)))
                 .sum();
         }
-        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         if self.avx2 {
             // SAFETY: the private flag is set only by runtime feature detection.
             return i64::from(unsafe { avx2(a, b) });
@@ -81,26 +129,53 @@ impl Int8 {
     }
 }
 
+#[inline]
+pub(crate) fn dot_i8_fast(a: &[i8], b: &[i8]) -> i32 {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        return unsafe { avx2(a, b) };
+    }
+    portable(a, b)
+}
+
 // Widen both signed inputs before multiplying. vpmaddwd sums pairs into
-// i32 lanes, avoiding the saturating byte multiply-add. The caller limits
-// the total absolute sum to i32::MAX and checks equal slice lengths.
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+// i32 lanes, avoiding the saturating byte multiply-add. 2-way unrolled 32 bytes/iter.
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn avx2(a: &[i8], b: &[i8]) -> i32 {
     use std::arch::x86_64::*;
-    let mut acc = _mm256_setzero_si256();
-    let mut offset = 0;
-    while offset + 16 <= a.len() {
-        // SAFETY: both slices have at least 16 bytes left. Loads are unaligned.
-        let x = _mm_loadu_si128(a.as_ptr().add(offset).cast());
-        let y = _mm_loadu_si128(b.as_ptr().add(offset).cast());
-        let pairs = _mm256_madd_epi16(_mm256_cvtepi8_epi16(x), _mm256_cvtepi8_epi16(y));
-        acc = _mm256_add_epi32(acc, pairs);
+    let len = a.len().min(b.len());
+    let mut acc0 = _mm256_setzero_si256();
+    let mut acc1 = _mm256_setzero_si256();
+    let mut offset = 0usize;
+    let ap = a.as_ptr();
+    let bp = b.as_ptr();
+    while offset + 32 <= len {
+        let a0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(ap.add(offset).cast()));
+        let b0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(bp.add(offset).cast()));
+        acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(a0, b0));
+        let a1 = _mm256_cvtepi8_epi16(_mm_loadu_si128(ap.add(offset + 16).cast()));
+        let b1 = _mm256_cvtepi8_epi16(_mm_loadu_si128(bp.add(offset + 16).cast()));
+        acc1 = _mm256_add_epi32(acc1, _mm256_madd_epi16(a1, b1));
+        offset += 32;
+    }
+    let mut acc = _mm256_add_epi32(acc0, acc1);
+    while offset + 16 <= len {
+        let a0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(ap.add(offset).cast()));
+        let b0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(bp.add(offset).cast()));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(a0, b0));
         offset += 16;
     }
-    let mut lanes = [0i32; 8];
-    _mm256_storeu_si256(lanes.as_mut_ptr().cast(), acc);
-    lanes.iter().sum::<i32>() + portable(&a[offset..], &b[offset..])
+    let hi = _mm256_extracti128_si256(acc, 1);
+    let lo = _mm256_castsi256_si128(acc);
+    let s1 = _mm_add_epi32(lo, hi);
+    let s2 = _mm_add_epi32(s1, _mm_srli_si128(s1, 8));
+    let s3 = _mm_add_epi32(s2, _mm_srli_si128(s2, 4));
+    let mut total = _mm_cvtsi128_si32(s3);
+    if offset < len {
+        total += portable(&a[offset..len], &b[offset..len]);
+    }
+    total
 }
 
 #[cfg(test)]
