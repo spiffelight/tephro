@@ -5,6 +5,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      only_npm:
+        description: "Publish only sdk/js to npm (skip binary & wheel builds)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -13,6 +18,7 @@ permissions:
 jobs:
   binaries:
     name: CLI & Server Binaries (${{ matrix.target }})
+    if: inputs.only_npm != true
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -63,6 +69,7 @@ jobs:
 
   wheels:
     name: Python abi3 Wheels (${{ matrix.platform.os }}-${{ matrix.platform.target }})
+    if: inputs.only_npm != true
     runs-on: ${{ matrix.platform.os }}
     strategy:
       fail-fast: false
@@ -92,6 +99,7 @@ jobs:
 
   sdist:
     name: Python Source Distribution
+    if: inputs.only_npm != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -140,3 +148,29 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist
+
+  npm:
+    name: Publish to npm
+    needs: [github-release]
+    if: >-
+      (startsWith(github.ref, 'refs/tags/v') && needs.github-release.result == 'success')
+      || (always() && github.event_name == 'workflow_dispatch' && inputs.only_npm == true)
+    runs-on: ubuntu-latest
+    # Trusted publishing (OIDC): npmjs.com/package/tephro/access lists spiffelight/tephro + release.yml.
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - name: Ensure npm supports OIDC trusted publishing
+        run: npm install -g npm@latest && npm --version
+      - name: Test JS SDK
+        working-directory: sdk/js
+        run: npm test
+      - name: Publish tephro to npm with provenance
+        working-directory: sdk/js
+        run: npm publish --provenance --access public
