@@ -1,0 +1,195 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 448" width="960" height="448" role="img" aria-label="Tephro vs ten memory systems on speed, evidence recall, and memory footprint">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="amberBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#fbbf24"/>
+    </linearGradient>
+    <radialGradient id="bestZone" cx="0%" cy="0%" r="100%">
+      <stop offset="0%" stop-color="#f97316" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#f97316" stop-opacity="0.0"/>
+    </radialGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="3.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <style>
+    .font { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .title { font-size: 17px; font-weight: 700; fill: #f8fafc; }
+    .subtitle { font-size: 12px; fill: #94a3b8; }
+    .panel-title { font-size: 13px; font-weight: 700; fill: #e2e8f0; }
+    .axis { font-size: 11px; fill: #94a3b8; }
+    .axis-title { font-size: 11px; font-weight: 600; fill: #cbd5e1; }
+    .lbl-tephro { font-size: 11.5px; font-weight: 700; fill: #fdba74; }
+    .lbl-comp { font-size: 10.5px; fill: #94a3b8; }
+    .bar-name { font-size: 11.5px; fill: #cbd5e1; }
+    .bar-name-hi { font-size: 12px; font-weight: 700; fill: #fdba74; }
+    .bar-val { font-size: 11px; fill: #94a3b8; }
+    .bar-val-hi { font-size: 11.5px; font-weight: 700; fill: #fde68a; }
+    .pill-txt { font-size: 10.5px; font-weight: 600; fill: #fef3c7; }
+    .foot { font-size: 10.5px; fill: #64748b; }
+  </style>
+
+  <!-- Card background -->
+  <rect x="0" y="0" width="960" height="448" rx="14" fill="url(#bg)" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="34" class="font title">Tephro vs. AI Memory Systems — Speed, Accuracy &amp; Footprint</text>
+  <text x="28" y="53" class="font subtitle">CPU-only search on LoCoMo-10 (1,536 queries) · Top-left is faster and more accurate · Smaller bars use less memory</text>
+
+  <!-- Left Panel: Scatter Plot -->
+  <rect x="20" y="68" width="528" height="340" rx="10" fill="#0b1220" stroke="#1e293b"/>
+  <text x="36" y="90" class="font panel-title">Search Speed vs. Evidence Found</text>
+
+  <!-- Best-corner highlight -->
+  <rect x="66" y="102" width="160" height="96" rx="6" fill="url(#bestZone)"/>
+  <text x="74" y="116" class="font" font-size="10" font-weight="700" fill="#fb923c" opacity="0.9">FASTER &amp; HIGHER RECALL</text>
+
+  <!-- Gridlines Y (75%, 80%, 85%, 90%, 95%, 100%) -->
+  <g stroke="#1e293b" stroke-width="1">
+    <line x1="66" y1="112" x2="530" y2="112"/>
+    <line x1="66" y1="157" x2="530" y2="157"/>
+    <line x1="66" y1="202" x2="530" y2="202"/>
+    <line x1="66" y1="247" x2="530" y2="247"/>
+    <line x1="66" y1="292" x2="530" y2="292"/>
+    <line x1="66" y1="337" x2="530" y2="337"/>
+  </g>
+  <g class="font axis" text-anchor="end">
+    <text x="59" y="116">100%</text>
+    <text x="59" y="161">95%</text>
+    <text x="59" y="206">90%</text>
+    <text x="59" y="251">85%</text>
+    <text x="59" y="296">80%</text>
+    <text x="59" y="341">75%</text>
+  </g>
+
+  <!-- Gridlines X (log10 from 0.3 ms to 3000 ms) -->
+  <g stroke="#1e293b" stroke-width="1" stroke-dasharray="3 3">
+    <line x1="92" y1="102" x2="92" y2="364"/>
+    <line x1="127" y1="102" x2="127" y2="364"/>
+    <line x1="243" y1="102" x2="243" y2="364"/>
+    <line x1="359" y1="102" x2="359" y2="364"/>
+    <line x1="475" y1="102" x2="475" y2="364"/>
+  </g>
+  <line x1="66" y1="364" x2="530" y2="364" stroke="#334155" stroke-width="1.2"/>
+  <line x1="66" y1="102" x2="66" y2="364" stroke="#334155" stroke-width="1.2"/>
+
+  <g class="font axis" text-anchor="middle">
+    <text x="92" y="380">0.5 ms</text>
+    <text x="127" y="380">1 ms</text>
+    <text x="243" y="380">10 ms</text>
+    <text x="359" y="380">100 ms</text>
+    <text x="475" y="380">1,000 ms</text>
+  </g>
+  <text x="298" y="398" class="font axis-title" text-anchor="middle">Median Search Latency (log scale — lower is faster)</text>
+
+  <!-- 180x–2500x speed gap callout -->
+  <line x1="130" y1="266" x2="352" y2="266" stroke="#fb923c" stroke-width="1.3" stroke-dasharray="4 3" opacity="0.8"/>
+  <polygon points="126,266 134,262 134,270" fill="#fb923c" opacity="0.85"/>
+  <polygon points="356,266 348,262 348,270" fill="#fb923c" opacity="0.85"/>
+  <rect x="172" y="254" width="144" height="22" rx="11" fill="#1e293b" stroke="#f97316" stroke-opacity="0.6"/>
+  <text x="244" y="269" class="font pill-txt" text-anchor="middle">180× – 2,500× faster</text>
+
+  <!-- Competitor dots (y = 112 + (100 - pct) * 9) -->
+  <!-- AI-Memory-Book: 103 ms (360), 98.2% (128) -->
+  <circle cx="360" cy="128" r="5" fill="#64748b" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="360" y="117" class="font lbl-comp" text-anchor="middle">AI-Memory-Book (103 ms)</text>
+
+  <!-- Counterparts: 211 ms (396), 98.1% (129) -->
+  <circle cx="396" cy="129" r="5" fill="#64748b" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="405" y="141" class="font lbl-comp">Counterparts (211 ms)</text>
+
+  <!-- Cognee: 339 ms (420), 92.8% (177) -->
+  <circle cx="420" cy="177" r="5" fill="#64748b" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="427" y="173" class="font lbl-comp">Cognee (339 ms)</text>
+
+  <!-- MemOS: 784 ms (462), 92.7% (178) -->
+  <circle cx="462" cy="178" r="5" fill="#64748b" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="462" y="195" class="font lbl-comp" text-anchor="middle">MemOS (784 ms)</text>
+
+  <!-- Maasv: 237 ms (402), 91.5% (189) -->
+  <circle cx="402" cy="189" r="5" fill="#64748b" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="394" y="193" class="font lbl-comp" text-anchor="end">Maasv (237 ms)</text>
+
+  <!-- cachly: 1470 ms (494), 89.3% (208) -->
+  <circle cx="494" cy="208" r="5" fill="#64748b" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="524" y="224" class="font lbl-comp" text-anchor="end">cachly (1,470 ms)</text>
+
+  <!-- ThreadAtlas: 499 ms (440), 88.1% (219) -->
+  <circle cx="440" cy="219" r="5" fill="#64748b" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="431" y="225" class="font lbl-comp" text-anchor="end">ThreadAtlas (499 ms)</text>
+
+  <!-- CPersona: 8.45 ms (234), 76.0% (328) -->
+  <circle cx="234" cy="328" r="5" fill="#64748b" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="243" y="332" class="font lbl-comp">CPersona (8.5 ms · 76%)</text>
+
+  <!-- Tephro points (with glow) -->
+  <!-- Tephro extended: 0.86 ms (119), 99.6% (116) -->
+  <circle cx="119" cy="116" r="7.5" fill="#fbbf24" stroke="#fff7ed" stroke-width="1.5" filter="url(#glow)"/>
+  <text x="131" y="114" class="font lbl-tephro">Tephro extended · 99.6%</text>
+
+  <!-- Tephro default: 0.57 ms (98), 97.9% (131) -->
+  <circle cx="98" cy="131" r="7.5" fill="#f97316" stroke="#fff7ed" stroke-width="1.5" filter="url(#glow)"/>
+  <text x="111" y="139" class="font lbl-tephro">Tephro default · 97.9% · 0.57 ms</text>
+
+  <!-- Tephro compact: 0.57 ms (98), 92.6% (179) -->
+  <circle cx="98" cy="179" r="5.5" fill="#0b1220" stroke="#fb923c" stroke-width="2.2"/>
+  <text x="110" y="183" class="font" font-size="11" font-weight="600" fill="#fed7aa">Tephro compact · 92.6% · 0.57 ms</text>
+
+  <!-- Right Panel: Memory / Model Footprint -->
+  <rect x="562" y="68" width="378" height="340" rx="10" fill="#0b1220" stroke="#1e293b"/>
+  <text x="578" y="90" class="font panel-title">Memory / Model Footprint (Lower is Better)</text>
+  <text x="578" y="106" class="font axis">Log-scaled comparison of peak RAM or required model size</text>
+
+  <!-- Bars: x starts at 674, max width 134 (fits all labels comfortably inside x=934) -->
+  <!-- Tephro: 22 MB -->
+  <text x="578" y="140" class="font bar-name-hi">Tephro</text>
+  <rect x="674" y="128" width="19" height="16" rx="4" fill="url(#amberBar)"/>
+  <text x="701" y="140" class="font bar-val-hi">~22 MB RAM · 7.3 MB model</text>
+
+  <!-- AI-Memory-Book: 44 MB -->
+  <text x="578" y="172" class="font bar-name">AI-Memory-Book</text>
+  <rect x="674" y="160" width="36" height="15" rx="4" fill="#334155"/>
+  <text x="718" y="172" class="font bar-val">44 MB peak RAM</text>
+
+  <!-- CPersona: 122 MB -->
+  <text x="578" y="204" class="font bar-name">CPersona</text>
+  <rect x="674" y="192" width="60" height="15" rx="4" fill="#334155"/>
+  <text x="742" y="204" class="font bar-val">122 MB peak RAM</text>
+
+  <!-- ThreadAtlas: 133 MB -->
+  <text x="578" y="236" class="font bar-name">ThreadAtlas</text>
+  <rect x="674" y="224" width="63" height="15" rx="4" fill="#334155"/>
+  <text x="745" y="236" class="font bar-val">133 MB model + LLM</text>
+
+  <!-- Cognee: 535 MB -->
+  <text x="578" y="268" class="font bar-name">Cognee</text>
+  <rect x="674" y="256" width="96" height="15" rx="4" fill="#334155"/>
+  <text x="778" y="268" class="font bar-val">535 MB + graph</text>
+
+  <!-- MemOS: 1017 MB -->
+  <text x="578" y="300" class="font bar-name">MemOS</text>
+  <rect x="674" y="288" width="112" height="15" rx="4" fill="#334155"/>
+  <text x="794" y="300" class="font bar-val">1.0 GB (Neo4j+Qdrant)</text>
+
+  <!-- cachly: 2270 MB -->
+  <text x="578" y="332" class="font bar-name">cachly</text>
+  <rect x="674" y="320" width="132" height="15" rx="4" fill="#334155"/>
+  <text x="814" y="332" class="font bar-val">2.3 GB model</text>
+
+  <!-- Zero-infra highlights -->
+  <rect x="578" y="354" width="346" height="40" rx="8" fill="#172033" stroke="#f97316" stroke-opacity="0.35"/>
+  <text x="751" y="371" class="font" font-size="11.5" font-weight="700" fill="#fdba74" text-anchor="middle">Zero External Infrastructure</text>
+  <text x="751" y="386" class="font" font-size="10.5" fill="#cbd5e1" text-anchor="middle">No GPU · No Docker · No Vector DB · No LLM calls to index</text>
+
+  <!-- Footer -->
+  <text x="28" y="432" class="font foot">Sources: Tephro v0.6.0 benchmarks &amp; published OmniMemEval LoCoMo reports. Full tables &amp; methodology in docs/BENCHMARKS.md.</text>
+</svg>
