@@ -48,10 +48,11 @@
   <!-- Left Panel: Scatter Plot -->
   <rect x="20" y="68" width="528" height="340" rx="10" fill="#0b1220" stroke="#1e293b"/>
   <text x="36" y="90" class="font panel-title">Search Speed vs. Evidence Found</text>
+  <rect x="378" y="75" width="154" height="20" rx="10" fill="#271c15" stroke="#f97316" stroke-opacity="0.45"/>
+  <text x="455" y="89" class="font" font-size="10" font-weight="700" fill="#fdba74" text-anchor="middle">BEST = TOP-LEFT CORNER</text>
 
   <!-- Best-corner highlight -->
   <rect x="66" y="102" width="160" height="96" rx="6" fill="url(#bestZone)"/>
-  <text x="74" y="116" class="font" font-size="10" font-weight="700" fill="#fb923c" opacity="0.9">FASTER &amp; HIGHER RECALL</text>
 
   <!-- Gridlines Y (75%, 80%, 85%, 90%, 95%, 100%) -->
   <g stroke="#1e293b" stroke-width="1">
@@ -109,11 +110,11 @@
 
   <!-- Cognee: 339 ms (420), 92.8% (177) -->
   <circle cx="420" cy="177" r="5" fill="#64748b" stroke="#cbd5e1" stroke-width="1"/>
-  <text x="427" y="173" class="font lbl-comp">Cognee (339 ms)</text>
+  <text x="420" y="166" class="font lbl-comp" text-anchor="middle">Cognee (339 ms)</text>
 
   <!-- MemOS: 784 ms (462), 92.7% (178) -->
   <circle cx="462" cy="178" r="5" fill="#64748b" stroke="#cbd5e1" stroke-width="1"/>
-  <text x="462" y="195" class="font lbl-comp" text-anchor="middle">MemOS (784 ms)</text>
+  <text x="466" y="195" class="font lbl-comp" text-anchor="middle">MemOS (784 ms)</text>
 
   <!-- Maasv: 237 ms (402), 91.5% (189) -->
   <circle cx="402" cy="189" r="5" fill="#64748b" stroke="#cbd5e1" stroke-width="1"/>
@@ -121,11 +122,11 @@
 
   <!-- cachly: 1470 ms (494), 89.3% (208) -->
   <circle cx="494" cy="208" r="5" fill="#64748b" stroke="#cbd5e1" stroke-width="1"/>
-  <text x="524" y="224" class="font lbl-comp" text-anchor="end">cachly (1,470 ms)</text>
+  <text x="530" y="226" class="font lbl-comp" text-anchor="end">cachly (1.5 s)</text>
 
   <!-- ThreadAtlas: 499 ms (440), 88.1% (219) -->
   <circle cx="440" cy="219" r="5" fill="#64748b" stroke="#cbd5e1" stroke-width="1"/>
-  <text x="431" y="225" class="font lbl-comp" text-anchor="end">ThreadAtlas (499 ms)</text>
+  <text x="431" y="224" class="font lbl-comp" text-anchor="end">ThreadAtlas (499 ms)</text>
 
   <!-- CPersona: 8.45 ms (234), 76.0% (328) -->
   <circle cx="234" cy="328" r="5" fill="#64748b" stroke="#cbd5e1" stroke-width="1"/>

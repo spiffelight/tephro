@@ -22,6 +22,22 @@ jobs:
       - run: cargo test --release --manifest-path minimal/Cargo.toml --locked
       - run: cargo test --release --no-default-features --features simd,ivf-pq --lib
       - run: cargo check --all-targets
+        env:
+          RUSTFLAGS: "-D warnings"
+      - name: Verify version parity and README code fences
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re
+          cargo = re.search(r'^version\s*=\s*"([^"]+)"', pathlib.Path("Cargo.toml").read_text(), re.M).group(1)
+          py = re.search(r'^version\s*=\s*"([^"]+)"', pathlib.Path("python/pyproject.toml").read_text(), re.M).group(1)
+          js = json.loads(pathlib.Path("sdk/js/package.json").read_text())["version"]
+          assert cargo == py == js, f"version mismatch: Cargo.toml={cargo}, pyproject.toml={py}, sdk/js={js}"
+          for md in ("README.md", "sdk/js/README.md", "python/README.md"):
+              fences = [l for l in pathlib.Path(md).read_text(encoding="utf-8").splitlines() if l.strip().startswith("```")]
+              assert len(fences) % 2 == 0, f"unbalanced code fences ({len(fences)}) in {md}"
+          print(f"OK: versions aligned at {cargo}, README fences balanced")
+          PY
   python:
     strategy:
       fail-fast: false
